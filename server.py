@@ -1517,6 +1517,8 @@ class Handler(BaseHTTPRequestHandler):
                 if info:
                     info["stopAfter"] = bool(
                         e.get("stopAfter")) if isinstance(e, dict) else False
+                    info["excluded"] = bool(
+                        e.get("excluded")) if isinstance(e, dict) else False
                     if isinstance(e, dict):
                         ts, te = clean_trim(e.get("trimStart"),
                                             e.get("trimEnd"),

@@ -451,6 +451,24 @@ def test_record_layout_and_thumbnail_markup():
     # 재생 버튼 하나(재생/일시정지 토글) + 다음 파일 스킵, 별도 일시정지 버튼 없음
     assert 'id="btnPause"' not in html
     assert 'id="btnSkip"' in html and "스킵" in html
+    # VCR 조작부: 위 줄 되감기 → 재생 → 빨리감기 → 이전,
+    # 아래 줄 정지 → 다음 스킵을 크게 (vcr-main)
+    vcr_order = [html.index('id="%s"' % b) for b in
+                 ("btnRew", "btnPlay", "btnFf", "btnPrev", "btnStop", "btnSkip")]
+    assert vcr_order == sorted(vcr_order)
+    assert 'class="vcrrow vcr-main"' in html
+    assert html.index('class="vcrrow vcr-main"') < html.index('id="btnStop"')
+    assert ".vcr-main > button" in html and "min-height:76px" in html
+    # 목록 항목 선택 후 스킵하면 재생에서 제외 (다시 선택해 스킵하면 해제)
+    assert "let selected = -1" in html
+    assert "it.excluded = true" in html and "it.excluded = false" in html
+    assert "function nextPlayable" in html and "function prevPlayable" in html
+    assert "excluded:!!x.excluded" in html  # 플레이리스트 저장에 제외 포함
+    # 오디오 레벨은 비디오 좌(L)·우(R) 세로 미터, 하단 미터 없음
+    assert 'class="previewwrap videorow"' in html
+    assert html.index('id="meterL"') < html.index('id="video"')
+    assert html.index('id="video"') < html.index('id="meterR"')
+    assert "meterwrap" not in html
 
 
 def test_trim_segment():
@@ -463,15 +481,23 @@ def test_trim_segment():
     assert cmd[cmd.index("-t") + 1] == "55.000"
     assert "-t" not in server.stream_cmd("x.mp4", 0)
     html = (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
-    assert 'id="trimEditor"' in html and "✂ 상세" in html
     assert "segDur(x)" in html  # 전체/남은 시간은 구간 길이 기준
     assert "trimStart:trimStart(x)" in html  # 플레이리스트 저장에 구간 포함
-    # +/-는 상세 편집기가 아니라 플레이리스트 목록 행 안에 바로 보인다
+    # 길이 버튼은 시작/끝 구분 없이 -1초/+1초만, 목록 행 안에 바로 보인다
     assert 'class="trimline"' in html
-    for step in ("start:-1", "start:1", "end:-1", "end:1"):
-        assert html.count(f'data-trimstep="{step}"') == 1
-    assert "function stepTrim(i, which, delta)" in html
+    assert html.count('data-lenstep="-1"') == 1
+    assert html.count('data-lenstep="1"') == 1
+    assert "data-trimstep" not in html and 'id="trimEditor"' not in html
+    assert "function stepLength(i, delta)" in html
+    # 재생 탭에는 녹화 버튼이 없다 (녹화는 녹화 탭에서만)
+    assert 'id="btnRec"' not in html
+    assert 'id="btnRecCh1"' in html and 'id="btnRecCh2"' in html
+    # 현재 시각 표시 + 클립별 예정 시작 시각
+    assert 'id="playClock"' in html and 'id="sumNow"' in html
+    assert "현재 시각" in html and "예정 시작" in html
+    assert "function scheduledStarts()" in html and 'class="startcell' in html
+    assert "멈춤 후" in html  # 멈춤 항목 뒤는 시각 확정 불가 표시
     # 플레이리스트 목록은 고정 높이 안에서 스크롤되고, 다시 그려도 위치 유지
     assert "overflow-y:auto" in html and "keepScroll" in html
     # 재생 중 탐색기 드래그 추가: 재생 중인 항목 위치를 경로로 다시 찾는다
-    assert "playingPath" in html and "application/x-play-recoder-files" in html
+    assert "playingItem" in html and "application/x-play-recoder-files" in html
