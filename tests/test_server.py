@@ -64,3 +64,17 @@ def test_validate_ports():
         {"port_record_in": "A", "port_play_out": "A", "port_monitor_out": ""})
     assert server.validate_ports({"port_record_in": "", "port_play_out": "",
                                   "port_monitor_out": ""}) == ""
+
+
+def test_monitor_select_not_recording():
+    ok, msg = server.MONITOR.start(1, "__test__")
+    assert not ok and "녹화 중이 아닙니다" in msg
+    assert server.MONITOR.status()["running"] is False
+
+
+def test_validate_ports_two_record_inputs():
+    base = {"port_record_in": "A", "port_record_in2": "B",
+            "port_play_out": "C", "port_monitor_out": "D"}
+    assert server.validate_ports(base) == ""
+    dup = {**base, "port_record_in2": "A"}
+    assert "녹화 입력 2" in server.validate_ports(dup)

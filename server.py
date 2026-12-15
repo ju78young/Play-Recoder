@@ -10,7 +10,9 @@ Python 표준 라이브러리만 사용한다. 재생/녹화는 ffmpeg가 담당
 """
 import json
 import os
+import queue
 import re
+import socket
 import shutil
 import subprocess
 import sys
@@ -25,6 +27,10 @@ STATIC = BASE / "static"
 UPLOAD_DIR = BASE / "uploads"
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
+# 채널별 모니터 피드 로컬 포트: 녹화 피드 수신 19101/19102,
+# 모니터 출력 프로세스 연결 19201/19202 (둘 다 127.0.0.1 전용)
+MONITOR_FEED_BASE = 19100
+MONITOR_OUT_BASE = 19200
 
 
 def find_ffmpeg(name):
@@ -99,6 +105,120 @@ def list_decklink_devices():
     return devices, ""
 
 
+_decklink_out_cache = None
+
+
+def decklink_output_available():
+    """ffmpeg에 decklink 출력(muxer)이 있는지 확인한다 (결과 캐시)."""
+    global _decklink_out_cache
+    if _decklink_out_cache is None:
+        try:
+            r = subprocess.run([FFMPEG, "-hide_banner", "-muxers"],
+                               capture_output=True, text=True, timeout=20)
+            _decklink_out_cache = bool(
+                re.search(r"^\s*\S+\s+decklink\s", r.stdout, re.M))
+        except Exception:
+            _decklink_out_cache = False
+    return _decklink_out_cache
+
+
+_ndi_cache = None
+
+
+def ndi_available():
+    """ffmpeg 빌드에 libndi_newtek 입력이 있는지 확인한다 (결과 캐시)."""
+    global _ndi_cache
+    if _ndi_cache is None:
+        try:
+            r = subprocess.run([FFMPEG, "-hide_banner", "-formats"],
+                               capture_output=True, text=True, timeout=20)
+            _ndi_cache = "libndi_newtek" in (r.stdout + r.stderr)
+        except Exception:
+            _ndi_cache = False
+    return _ndi_cache
+
+
+NDI_UNAVAILABLE_MSG = ("이 ffmpeg에 NDI(libndi) 입력이 없습니다. "
+                       "libndi가 포함된 ffmpeg 빌드와 NDI Tools/런타임이 필요합니다.")
+
+
+def list_ndi_sources():
+    """NDI 소스 목록. libndi가 없으면 빈 목록 + 안내."""
+    if not ndi_available():
+        return [], NDI_UNAVAILABLE_MSG
+    try:
+        r = subprocess.run(
+            [FFMPEG, "-hide_banner", "-f", "libndi_newtek",
+             "-find_sources", "1", "-i", "dummy"],
+            capture_output=True, text=True, timeout=20)
+        text = r.stderr + r.stdout
+    except Exception as e:
+        return [], f"NDI 소스 조회 실패: {e}"
+    sources = []
+    for line in text.splitlines():
+        m = re.search(r"'([^']+\([^']+\))'", line)
+        if m and m.group(1) not in sources:
+            sources.append(m.group(1))
+    if not sources:
+        return [], "보이는 NDI 소스가 없습니다. 같은 네트워크에서 NDI 송출이 켜져 있는지 확인하세요."
+    return sources, ""
+
+
+SOURCE_KINDS = ("decklink", "ndi", "url", "test")
+URL_SCHEMES = ("http", "https", "rtsp", "rtmp", "rtmps", "srt", "udp")
+
+
+def source_input_args(kind, device="", url="", channel=1, resolution="hd",
+                      preview=False):
+    """소스 종류별 ffmpeg 입력 인자. (인자 목록, 오류 메시지) 반환.
+
+    OBS처럼 채널마다 소스 종류를 고른다:
+    decklink=SDI 입력 포트, ndi=NDI 소스 이름, url=인터넷 스트림 주소,
+    test=테스트 신호. device가 '__test__'면 예전 방식 호환으로 test로 본다.
+    """
+    if device == "__test__":
+        kind = "test"
+    if kind not in SOURCE_KINDS:
+        kind = "decklink"
+    if kind == "test":
+        # 실제 입력처럼 실시간 속도로 나오게 -re를 붙인다
+        if preview:
+            return (["-re", "-f", "lavfi", "-i",
+                     "testsrc2=size=1280x720:rate=30000/1001",
+                     "-re", "-f", "lavfi", "-i",
+                     "sine=frequency=1000:sample_rate=48000"], "")
+        w, h = RESOLUTIONS.get(resolution, RESOLUTIONS["hd"])
+        return (["-re", "-f", "lavfi", "-i",
+                 f"testsrc2=size={w}x{h}:rate=30000/1001,format=yuv422p",
+                 "-re", "-f", "lavfi", "-i",
+                 f"sine=frequency={1000 if channel == 1 else 660}"
+                 ":sample_rate=48000"], "")
+    if kind == "decklink":
+        if not device:
+            return None, "덱링크 입력 포트를 골라 주세요."
+        return ["-f", "decklink", "-i", device], ""
+    if kind == "ndi":
+        if not ndi_available():
+            return None, NDI_UNAVAILABLE_MSG
+        name = (device or "").strip()
+        if not name:
+            return None, "NDI 소스 이름을 넣어 주세요. 예: PC이름 (OBS)"
+        return ["-f", "libndi_newtek", "-i", name], ""
+    # url: 인터넷 스트림 (HLS/RTSP/RTMP/SRT 등)
+    addr = (url or "").strip()
+    scheme = addr.split("://", 1)[0].lower() if "://" in addr else ""
+    if scheme not in URL_SCHEMES:
+        return None, ("스트림 주소를 넣어 주세요. "
+                      "예: https://…/index.m3u8, rtsp://…, srt://…")
+    pre = []
+    if scheme in ("http", "https"):
+        pre = ["-reconnect", "1", "-reconnect_streamed", "1",
+               "-reconnect_delay_max", "5"]
+    elif scheme == "rtsp":
+        pre = ["-rtsp_transport", "tcp"]
+    return [*pre, "-i", addr], ""
+
+
 
 RESOLUTIONS = {"sd": (720, 480), "hd": (1920, 1080), "4k": (3840, 2160)}
 GPU_ENCODERS = {"nvenc": "h264_nvenc", "qsv": "h264_qsv",
@@ -164,29 +284,157 @@ def h264_encoder_args(gpu, bitrate="25M", realtime=False):
 
 
 class Recorder:
-    def __init__(self):
+    """채널 하나를 녹화한다. 2채널 동시 녹화는 Recorder 두 개로 한다.
+
+    녹화 중에는 같은 ffmpeg 한 개가 입력을 한 번만 열어 세 갈래로 나눈다:
+    녹화 파일 + 브라우저 미리보기(fMP4) + 덱링크 모니터 출력.
+    같은 입력 포트를 미리보기/모니터용으로 또 열면 카드가 막으므로,
+    반드시 한 파이프라인에서 갈라야 녹화 중에도 미리보기와 모니터가 산다.
+    """
+
+    def __init__(self, channel=1):
+        self.channel = channel
         self.proc = None
         self.started = 0.0
         self.outfile = ""
         self.codec = ""
+        self.device = ""
+        self.source_kind = ""
         self.error = ""
         self.lock = threading.Lock()
+        # 미리보기 구독자(브라우저 연결)들과 fMP4 초기화 세그먼트(ftyp+moov)
+        self._subs = []
+        self._subs_lock = threading.Lock()
+        self._init_seg = b""
+        self._init_ready = threading.Event()
+        self.monitor_device = ""
+        self.monitor_feed = False
+        self.monitor_error = ""
 
     def status(self):
         with self.lock:
             running = self.proc is not None and self.proc.poll() is None
             return {
+                "channel": self.channel,
                 "recording": running,
                 "elapsed": (time.time() - self.started) if running else 0,
                 "outfile": self.outfile,
                 "codec": self.codec,
+                "device": self.device,
+                "source_kind": self.source_kind,
                 "error": self.error,
+                "preview_clients": len(self._subs),
+                "monitor_feed": bool(running and self.monitor_feed),
+                "monitor_device": self.monitor_device if running else "",
+                "monitor_error": self.monitor_error,
             }
 
-    def start(self, device, codec, folder, name, resolution="hd", gpu="auto"):
+    # --- 미리보기 스트림 구독 (녹화 중 미리보기) ---
+    def subscribe_preview(self):
+        """미리보기 연결 하나를 등록한다. (큐, 초기화 세그먼트) 반환."""
+        q = queue.Queue(maxsize=300)
+        with self._subs_lock:
+            self._subs.append(q)
+            init = self._init_seg
+        return q, init
+
+    def unsubscribe_preview(self, q):
+        with self._subs_lock:
+            if q in self._subs:
+                self._subs.remove(q)
+
+    def _broadcast_preview(self, chunk):
+        with self._subs_lock:
+            subs = list(self._subs)
+        for q in subs:
+            try:
+                q.put_nowait(chunk)
+            except queue.Full:
+                # 느린 연결은 오래된 조각을 버리고 최신 화면을 따라간다
+                try:
+                    q.get_nowait()
+                    q.put_nowait(chunk)
+                except Exception:
+                    pass
+
+    def _preview_reader(self, proc):
+        """ffmpeg stdout(fMP4)을 읽어 구독자들에게 나눠준다.
+
+        늦게 붙은 브라우저도 재생할 수 있게 ftyp+moov(초기화 세그먼트)를
+        따로 보관했다가 새 구독자에게 먼저 보낸다.
+        """
+        # MP4 박스 단위로 잘라 보낸다. 늦게 붙은 브라우저가 조각 중간부터
+        # 받으면 재생을 못 하므로, 항상 박스 경계(moof 시작)부터 받게 한다.
+        buf = bytearray()
+        init_done = False
+        try:
+            while True:
+                chunk = proc.stdout.read(65536)
+                if not chunk:
+                    break
+                buf += chunk
+                while len(buf) >= 8:
+                    size = int.from_bytes(buf[0:4], "big")
+                    typ = bytes(buf[4:8])
+                    header = 8
+                    if size == 1:
+                        if len(buf) < 16:
+                            break
+                        size = int.from_bytes(buf[8:16], "big")
+                        header = 16
+                    elif size == 0:
+                        size = len(buf)
+                    if size < header:
+                        # 박스 형식이 아니면 그냥 흘려보낸다 (녹화는 유지)
+                        init_done = True
+                        self._init_ready.set()
+                        self._broadcast_preview(bytes(buf))
+                        buf = bytearray()
+                        break
+                    if len(buf) < size:
+                        break
+                    box = bytes(buf[:size])
+                    del buf[:size]
+                    if not init_done:
+                        with self._subs_lock:
+                            self._init_seg += box
+                        if typ == b"moov":
+                            init_done = True
+                            self._init_ready.set()
+                        continue
+                    self._broadcast_preview(box)
+                if not init_done and len(buf) > 4 * 1024 * 1024:
+                    init_done = True
+                    self._init_ready.set()
+                    self._broadcast_preview(bytes(buf))
+                    buf = bytearray()
+        except Exception:
+            pass
+        finally:
+            self._init_ready.set()
+            self._broadcast_preview(None)  # 연결 종료 신호
+
+    def start(self, device, codec, folder, name, resolution="hd", gpu="auto",
+              source_kind="decklink", source_url="", monitor_device=""):
         with self.lock:
             if self.proc is not None and self.proc.poll() is None:
-                return False, "이미 녹화 중입니다."
+                return False, f"채널 {self.channel}은 이미 녹화 중입니다."
+            if device == "__test__":
+                source_kind = "test"
+            # 같은 덱링크 입력 포트를 두 채널이 동시에 열 수 없으므로 막는다
+            # (NDI·인터넷 주소·테스트 신호는 같은 소스 동시 사용 허용)
+            if source_kind == "decklink" and device:
+                for other in RECORDERS.values():
+                    if other is not self and other.device == device \
+                            and getattr(other, "source_kind", "") == "decklink" \
+                            and other.proc is not None \
+                            and other.proc.poll() is None:
+                        return False, (f"채널 {other.channel}이 같은 입력 포트로 "
+                                       f"녹화 중입니다: {device}")
+            src, src_err = source_input_args(
+                source_kind, device, source_url, self.channel, resolution)
+            if src_err:
+                return False, src_err
             folder_p = Path(folder).expanduser()
             try:
                 folder_p.mkdir(parents=True, exist_ok=True)
@@ -194,6 +442,7 @@ class Recorder:
                 return False, f"저장 폴더를 만들 수 없습니다: {e}"
             stamp = time.strftime("%Y%m%d_%H%M%S")
             base = re.sub(r'[\\/:*?"<>|]', "_", (name or "").strip()) or f"REC_{stamp}"
+            base = f"{base}_CH{self.channel}"  # 파일 이름에 채널 구분
             ext = ".mxf" if codec == "xdcam" else ".mp4"
             outfile = folder_p / (base + ext)
             n = 1
@@ -201,23 +450,24 @@ class Recorder:
                 outfile = folder_p / f"{base}_{n}{ext}"
                 n += 1
 
-            if device == "__test__":
-                # 덱링크 없이 코덱 경로를 확인하는 테스트 신호
-                w, h = RESOLUTIONS.get(resolution, RESOLUTIONS["hd"])
-                src = ["-f", "lavfi", "-i",
-                       f"testsrc2=size={w}x{h}:rate=30000/1001,format=yuv422p",
-                       "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000",
-                       "-shortest"]
-                # lavfi 두 입력은 -shortest로 끝나지 않으므로 정지 명령으로 끝낸다
-                src = src[:-1]
-            else:
-                src = ["-f", "decklink", "-i", device]
+            # 모니터 출력: 포트 배정(입력 CH1·CH2 / 모니터 출력 1 / 재생 출력 1)
+            # 에서 모니터 출력이 배정돼 있으면, 각 채널은 자기 신호를 로컬
+            # UDP 피드로 내보내고 모니터 출력 프로세스가 선택된 채널(CH1/CH2
+            # 전환 가능)을 받아 덱링크 모니터 포트로 내보낸다. 채널 전환 시
+            # 녹화 파이프라인은 건드리지 않고 모니터 프로세스만 갈아끼운다.
+            monitor_device = (monitor_device or "").strip()
+            monitor_error = ""
+            monitor_feed = bool(monitor_device)
+            if monitor_feed:
+                ok_feed, feed_err = FEED_BROKERS[self.channel].ensure()
+                if not ok_feed:
+                    monitor_feed = False
+                    monitor_error = feed_err
 
             w, h = RESOLUTIONS.get(resolution, RESOLUTIONS["hd"])
-            scale = ["-vf", f"scale={w}:{h}"] if device != "__test__" else []
             if codec == "xdcam":
                 # XDCAM HD422는 HD 규격이라 4K 선택 시에도 1920x1080으로 저장
-                scale = ["-vf", "scale=1920:1080"] if device != "__test__" else []
+                rec_scale = "scale=1920:1080"
                 enc = ["-c:v", "mpeg2video", "-pix_fmt", "yuv422p",
                        "-b:v", "50M", "-minrate", "50M", "-maxrate", "50M",
                        "-bufsize", "17825792", "-g", "15", "-bf", "2",
@@ -225,26 +475,73 @@ class Recorder:
                        "-c:a", "pcm_s24le", "-ar", "48000", "-ac", "2",
                        "-f", "mxf"]
             else:
+                rec_scale = f"scale={w}:{h}"
                 bitrate = {"sd": "8M", "hd": "25M", "4k": "80M"}.get(resolution, "25M")
                 venc, used_gpu = h264_encoder_args(gpu, bitrate)
                 enc = [*venc, "-g", "60",
                        "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
                        "-movflags", "+faststart", "-f", "mp4"]
-            cmd = [FFMPEG, "-hide_banner", "-y", *src, *scale, *enc, str(outfile)]
+
+            # 입력을 한 번만 열어 녹화/미리보기/모니터로 가른다.
+            # 테스트 신호는 영상·소리가 따로 들어오므로 소리는 두 번째 입력.
+            audio_in = "1:a" if source_kind == "test" else "0:a"
+            branches = 3 if monitor_feed else 2
+            vlabels = "".join(f"[v{i}]" for i in range(branches))
+            alabels = "".join(f"[a{i}]" for i in range(branches))
+            filt = (f"[0:v]split={branches}{vlabels};"
+                    f"[{audio_in}]asplit={branches}{alabels};"
+                    f"[v0]{rec_scale}[vrec];"
+                    "[v1]scale='min(1280,iw)':-2[vprev]")
+            if monitor_feed:
+                filt += ";[v2]scale='min(1280,iw)':-2[vmon]"
+            prev_enc, _u = h264_encoder_args(gpu, "8M", realtime=True)
+            cmd = [FFMPEG, "-hide_banner", "-y", *src,
+                   "-filter_complex", filt,
+                   # 1) 녹화 파일
+                   "-map", "[vrec]", "-map", "[a0]", *enc, str(outfile),
+                   # 2) 브라우저 미리보기 (stdout fMP4)
+                   "-map", "[vprev]", "-map", "[a1]", *prev_enc, "-g", "30",
+                   "-sc_threshold", "0",
+                   "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
+                   "-f", "mp4",
+                   "-movflags",
+                   "frag_keyframe+empty_moov+default_base_moof+faststart",
+                   "pipe:1"]
+            if monitor_feed:
+                # 3) 모니터 피드: 선택된 채널만 모니터 출력 프로세스가 받아
+                # 덱링크 모니터 포트로 내보낸다 (전환해도 녹화는 그대로)
+                mon_enc, _u2 = h264_encoder_args(gpu, "8M", realtime=True)
+                cmd += ["-map", "[vmon]", "-map", "[a2]", *mon_enc,
+                        "-g", "30", "-sc_threshold", "0",
+                        "-c:a", "aac", "-b:a", "128k", "-ar", "48000",
+                        "-ac", "2", "-f", "mpegts",
+                        f"tcp://127.0.0.1:{MONITOR_FEED_BASE + self.channel}"]
+            with self._subs_lock:
+                self._init_seg = b""
+            self._init_ready.clear()
             try:
                 self.proc = subprocess.Popen(
                     cmd, stdin=subprocess.PIPE,
-                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             except Exception as e:
                 return False, f"ffmpeg 실행 실패: {e}"
             self.started = time.time()
             self.outfile = str(outfile)
             self.codec = codec
+            self.device = device
+            self.source_kind = source_kind
             self.error = ""
+            self.monitor_device = monitor_device
+            self.monitor_feed = monitor_feed
+            self.monitor_error = monitor_error
             threading.Thread(target=self._watch, args=(self.proc,), daemon=True).start()
+            threading.Thread(target=self._preview_reader,
+                             args=(self.proc,), daemon=True).start()
             # 바로 죽었는지 짧게 확인
             time.sleep(0.8)
             if self.proc.poll() is not None:
+                self.monitor_feed = False
+                self.monitor_device = ""
                 err = self.error.strip().splitlines()
                 return False, "녹화 시작 실패: " + (err[-1] if err else "알 수 없는 오류")
             return True, str(outfile)
@@ -253,6 +550,8 @@ class Recorder:
         tail = []
         try:
             for line in proc.stderr:
+                if isinstance(line, bytes):
+                    line = line.decode("utf-8", "replace")
                 tail.append(line.rstrip())
                 tail = tail[-20:]
         except Exception:
@@ -266,9 +565,9 @@ class Recorder:
             proc = self.proc
             outfile = self.outfile
         if proc is None or proc.poll() is not None:
-            return False, "녹화 중이 아닙니다.", outfile
+            return False, f"채널 {self.channel}은 녹화 중이 아닙니다.", outfile
         try:
-            proc.stdin.write("q")
+            proc.stdin.write(b"q")
             proc.stdin.flush()
         except Exception:
             proc.terminate()
@@ -276,10 +575,256 @@ class Recorder:
             proc.wait(timeout=15)
         except subprocess.TimeoutExpired:
             proc.kill()
-        return True, "녹화를 마쳤습니다.", outfile
+        with self.lock:
+            # 녹화가 끝나면 미리보기 스트림과 모니터 피드도 함께 끝난다
+            self.monitor_feed = False
+            self.monitor_device = ""
+        return True, f"채널 {self.channel} 녹화를 마쳤습니다.", outfile
 
 
-RECORDER = Recorder()
+RECORDERS = {1: Recorder(1), 2: Recorder(2)}
+RECORDER = RECORDERS[1]  # 기존 코드 호환용 (채널 1)
+
+class FeedBroker:
+    """채널 하나의 모니터 피드를 중계한다.
+
+    녹화 ffmpeg가 MPEG-TS 피드를 여기로 보내고(항상 받아서 버리거나 전달),
+    모니터 출력 프로세스가 연결하면 그쪽으로 흘려보낸다. 모니터가 없거나
+    채널을 전환해도 녹화 쪽은 막히지 않는다.
+    """
+
+    def __init__(self, channel):
+        self.channel = channel
+        self.in_sock = None
+        self.out_sock = None
+        self.client = None
+        self.lock = threading.Lock()
+        self.started = False
+
+    def ensure(self):
+        with self.lock:
+            if self.started:
+                return True, ""
+            try:
+                self.in_sock = self._listen(MONITOR_FEED_BASE + self.channel)
+                self.out_sock = self._listen(MONITOR_OUT_BASE + self.channel)
+            except OSError as e:
+                return False, f"모니터 피드 포트를 열 수 없습니다: {e}"
+            self.started = True
+            threading.Thread(target=self._accept_feed, daemon=True).start()
+            threading.Thread(target=self._accept_client, daemon=True).start()
+            return True, ""
+
+    @staticmethod
+    def _listen(port):
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind(("127.0.0.1", port))
+        s.listen(2)
+        return s
+
+    def _accept_feed(self):
+        while True:
+            try:
+                conn, _ = self.in_sock.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._pump, args=(conn,),
+                             daemon=True).start()
+
+    def _accept_client(self):
+        while True:
+            try:
+                conn, _ = self.out_sock.accept()
+            except OSError:
+                return
+            conn.settimeout(2)
+            with self.lock:
+                old, self.client = self.client, conn
+            if old is not None:
+                try:
+                    old.close()
+                except OSError:
+                    pass
+
+    def _pump(self, conn):
+        try:
+            while True:
+                data = conn.recv(65536)
+                if not data:
+                    break
+                with self.lock:
+                    client = self.client
+                if client is None:
+                    continue  # 모니터가 없으면 버린다 (녹화는 안 막힘)
+                try:
+                    client.sendall(data)
+                except OSError:
+                    with self.lock:
+                        if self.client is client:
+                            self.client = None
+                    try:
+                        client.close()
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+
+FEED_BROKERS = {1: FeedBroker(1), 2: FeedBroker(2)}
+
+
+class MonitorManager:
+    """덱링크 모니터 출력 1개를 관리한다.
+
+    포트 배정: 녹화 입력 CH1, 녹화 입력 CH2, 모니터 출력 1, 재생 출력 1.
+    미리보기 2개는 화면에서 둘 다 보이고, 모니터 출력으로는 선택한
+    채널(CH1/CH2 전환)의 신호만 나간다. 전환은 이 프로세스만 갈아끼우므로
+    녹화 중인 두 채널 모두 끊기지 않는다.
+    """
+
+    def __init__(self):
+        self.proc = None
+        self.channel = 0          # 지금 모니터로 나가는 채널 (0=없음)
+        self.selected = 1         # 사용자가 고른 채널
+        self.device = ""
+        self.error = ""
+        self.lock = threading.Lock()
+
+    def status(self):
+        with self.lock:
+            running = self.proc is not None and self.proc.poll() is None
+            return {"running": running,
+                    "channel": self.channel if running else 0,
+                    "selected": self.selected,
+                    "device": self.device if running else "",
+                    "error": self.error}
+
+    def _stop_locked(self):
+        proc, self.proc = self.proc, None
+        self.channel = 0
+        self.device = ""
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.stdin.write(b"q")
+                proc.stdin.flush()
+                proc.wait(timeout=5)
+            except Exception:
+                proc.kill()
+
+    def stop(self):
+        with self.lock:
+            self._stop_locked()
+        return True, "모니터 출력을 멈췄습니다."
+
+    def start(self, channel, device):
+        """선택 채널의 피드를 받아 모니터 포트로 내보낸다."""
+        with self.lock:
+            self.selected = channel
+            rec = RECORDERS.get(channel)
+            if not device:
+                self._stop_locked()
+                self.error = "모니터 출력 포트가 배정되지 않았습니다."
+                return False, self.error
+            if rec is None or rec.proc is None or rec.proc.poll() is not None:
+                self._stop_locked()
+                self.error = f"채널 {channel}이 녹화 중이 아닙니다."
+                return False, self.error
+            if not rec.monitor_feed:
+                self._stop_locked()
+                self.error = ("녹화 시작 때 모니터 출력이 배정돼 있지 않아 "
+                              "피드가 없습니다. 포트 배정 후 다시 녹화하세요.")
+                return False, self.error
+            if device != "__test__" and rec.source_kind == "decklink" \
+                    and device == rec.device:
+                self._stop_locked()
+                self.error = "모니터 출력 포트가 녹화 입력과 같습니다."
+                return False, self.error
+            if device != "__test__" and not decklink_output_available():
+                self._stop_locked()
+                self.error = ("이 ffmpeg에 decklink 출력이 없어 모니터 출력을 "
+                              "할 수 없습니다. 녹화와 미리보기는 계속됩니다.")
+                return False, self.error
+            if self.proc is not None and self.proc.poll() is None \
+                    and self.channel == channel and self.device == device:
+                return True, f"채널 {channel} 모니터 출력 중입니다."
+            self._stop_locked()
+            src = ["-fflags", "nobuffer", "-flags", "low_delay",
+                   "-probesize", "1000000", "-analyzeduration", "1000000",
+                   "-i", f"tcp://127.0.0.1:{MONITOR_OUT_BASE + channel}"]
+            if device == "__test__":
+                # 하드웨어 없이 모니터 출력 경로를 확인하는 널 출력
+                cmd = [FFMPEG, "-hide_banner", "-loglevel", "error",
+                       *src, "-f", "null", "-"]
+            else:
+                cmd = [FFMPEG, "-hide_banner", "-loglevel", "error",
+                       *src, "-vf", "scale=1920:1080",
+                       "-c:v", "rawvideo", "-pix_fmt", "uyvy422",
+                       "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2",
+                       "-f", "decklink", device]
+            try:
+                proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
+                                        stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.PIPE)
+            except Exception as e:
+                self.error = f"ffmpeg 실행 실패: {e}"
+                return False, self.error
+            self.proc = proc
+            self.channel = channel
+            self.device = device
+            self.error = ""
+            threading.Thread(target=self._watch, args=(proc,),
+                             daemon=True).start()
+            time.sleep(0.8)
+            if proc.poll() is not None:
+                err = self.error.strip().splitlines()
+                self._stop_locked()
+                self.error = ("모니터 출력 시작 실패: "
+                              + (err[-1] if err else "장치를 확인하세요."))
+                return False, self.error
+            return True, f"채널 {channel} 신호를 모니터 출력({device})으로 보냅니다."
+
+    def _watch(self, proc):
+        tail = []
+        try:
+            for line in proc.stderr:
+                tail.append(line.decode("utf-8", "replace").rstrip())
+                tail = tail[-10:]
+        except Exception:
+            pass
+        with self.lock:
+            if tail and self.proc is proc:
+                self.error = "\n".join(tail)
+
+    def on_record_start(self, channel, device):
+        """녹화 시작 시 모니터 출력 자동 시작.
+
+        모니터가 이미 다른 채널을 내보내는 중이면 그대로 두고,
+        아니면 지금 시작한 채널로 맞춰 내보낸다.
+        """
+        st = self.status()
+        if st["running"]:
+            return True, f"모니터 출력은 채널 {st['channel']} 유지 중입니다."
+        return self.start(channel, device)
+
+    def on_record_stop(self, channel, device):
+        """모니터로 나가던 채널이 멈추면 다른 녹화 채널로 넘기고, 없으면 정지."""
+        st = self.status()
+        if st["running"] and st["channel"] != channel:
+            return True, "모니터 출력 유지 중입니다."
+        for ch, rec in RECORDERS.items():
+            if ch != channel and rec.proc is not None \
+                    and rec.proc.poll() is None and rec.monitor_feed:
+                return self.start(ch, device)
+        return self.stop()
+
+
+MONITOR = MonitorManager()
 
 
 def stream_cmd(path, start, resolution="hd", gpu="auto"):
@@ -354,14 +899,32 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path == "/api/decklink/devices":
             devices, note = list_decklink_devices()
             self._json({"devices": devices, "note": note})
+        elif u.path == "/api/ndi/sources":
+            sources, note = list_ndi_sources()
+            self._json({"available": ndi_available(),
+                        "sources": sources, "note": note})
         elif u.path == "/api/gpu":
             self._json(detect_gpu())
         elif u.path == "/api/record/status":
-            self._json(RECORDER.status())
+            channels = {str(ch): r.status() for ch, r in RECORDERS.items()}
+            running = [c for c in channels.values() if c["recording"]]
+            self._json({
+                "channels": channels,
+                "recording": bool(running),
+                "elapsed": max((c["elapsed"] for c in running), default=0),
+                "monitor": MONITOR.status(),
+            })
         elif u.path == "/api/settings":
             self._json(load_settings())
         elif u.path == "/api/output/status":
-            self._json(OUTPUTTER.status())
+            status = OUTPUTTER.status()
+            mon = MONITOR.status()
+            if mon["running"]:
+                status["monitor"] = {
+                    "running": True, "device": mon["device"],
+                    "source": f"record{mon['channel']}",
+                    "channel": mon["channel"], "error": mon["error"]}
+            self._json(status)
         elif u.path == "/api/upload/status":
             self._json({"jobs": UPLOADER.status(),
                         "rclone": bool(shutil.which("rclone"))})
@@ -421,14 +984,54 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 pass
 
+    def _preview_from_recorder(self, rec):
+        """녹화 중인 채널의 미리보기 스트림을 브라우저로 흘려보낸다."""
+        q, init = rec.subscribe_preview()
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            if not init:
+                rec._init_ready.wait(timeout=10)
+                with rec._subs_lock:
+                    init = rec._init_seg
+            if init:
+                self.wfile.write(init)
+            while True:
+                try:
+                    chunk = q.get(timeout=5)
+                except queue.Empty:
+                    if rec.proc is None or rec.proc.poll() is not None:
+                        break
+                    continue
+                if chunk is None:
+                    break
+                self.wfile.write(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            rec.unsubscribe_preview(q)
+
     def _preview(self, q):
         device = q.get("device", ["__test__"])[0]
-        if device == "__test__":
-            src = ["-f", "lavfi", "-i",
-                   "testsrc2=size=1280x720:rate=30000/1001",
-                   "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000"]
-        else:
-            src = ["-f", "decklink", "-i", device]
+        kind = q.get("kind", ["decklink"])[0]
+        url = q.get("url", [""])[0]
+        try:
+            channel = int(q.get("channel", ["1"])[0])
+        except ValueError:
+            channel = 1
+        rec = RECORDERS.get(channel)
+        if rec is not None and rec.proc is not None \
+                and rec.proc.poll() is None:
+            # 녹화 중: 입력을 또 열지 않고 녹화 파이프라인의 미리보기를 받는다
+            self._preview_from_recorder(rec)
+            return
+        src, src_err = source_input_args(kind, device, url, channel,
+                                         preview=True)
+        if src_err:
+            self._json({"ok": False, "message": src_err}, 400)
+            return
         st = load_settings()
         venc, _u = h264_encoder_args(st["gpu"], "8M", realtime=True)
         cmd = [FFMPEG, "-hide_banner", "-loglevel", "error", *src,
@@ -462,21 +1065,53 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/api/record/start":
             d = self._body_json()
             st = load_settings()
-            ok, msg = RECORDER.start(d.get("device", ""), d.get("codec", "h264"),
-                                     d.get("folder", ""), d.get("name", ""),
-                                     d.get("resolution", st["resolution"]),
-                                     d.get("gpu", st["gpu"]))
-            self._json({"ok": ok, "message": msg,
-                        "outfile": RECORDER.outfile if ok else ""})
+            ch = d.get("channel", 1)
+            rec = RECORDERS.get(ch)
+            if rec is None:
+                self._json({"ok": False, "message": "채널은 1 또는 2입니다."})
+                return
+            ok, msg = rec.start(d.get("device", ""), d.get("codec", "h264"),
+                                d.get("folder", ""), d.get("name", ""),
+                                d.get("resolution", st["resolution"]),
+                                d.get("gpu", st["gpu"]),
+                                d.get("source_kind", "decklink"),
+                                d.get("source_url", ""),
+                                monitor_device=st.get("port_monitor_out", ""))
+            mon_ok, mon_msg = (False, "")
+            if ok:
+                OUTPUTTER.stop("monitor")  # 수동 모니터와 포트 충돌 방지
+                mon_ok, mon_msg = MONITOR.on_record_start(
+                    ch, st.get("port_monitor_out", ""))
+                save_settings({"monitor_channel": MONITOR.selected})
+            mon = MONITOR.status()
+            self._json({"ok": ok, "message": msg, "channel": ch,
+                        "outfile": rec.outfile if ok else "",
+                        "monitor_active": mon["running"],
+                        "monitor_channel": mon["channel"],
+                        "monitor_device": mon["device"],
+                        "monitor_error": "" if mon_ok else mon_msg})
         elif u.path == "/api/record/stop":
-            self._body_json()
-            ok, msg, outfile = RECORDER.stop()
+            d = self._body_json()
+            ch = d.get("channel", 1)
+            rec = RECORDERS.get(ch)
+            if rec is None:
+                self._json({"ok": False, "message": "채널은 1 또는 2입니다."})
+                return
+            ok, msg, outfile = rec.stop()
+            if ok:
+                # 모니터로 나가던 채널이면 다른 채널로 넘기거나 출력 정지
+                MONITOR.on_record_stop(
+                    ch, load_settings().get("port_monitor_out", ""))
+                save_settings({"monitor_channel": MONITOR.selected})
             info = probe(outfile) if ok and outfile and Path(outfile).exists() else None
+            if info:
+                info["channel"] = ch
             uploaded = False
             if ok and outfile and load_settings()["drive_enabled"]:
                 UPLOADER.enqueue(outfile)
                 uploaded = True
-            self._json({"ok": ok, "message": msg, "outfile": outfile,
+            self._json({"ok": ok, "message": msg, "channel": ch,
+                        "outfile": outfile,
                         "info": info, "upload_queued": uploaded})
         elif u.path == "/api/settings":
             d = self._body_json()
@@ -487,10 +1122,32 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "message": problem, **load_settings()})
                 return
             self._json({"ok": True, **save_settings(allowed)})
+        elif u.path == "/api/monitor/select":
+            d = self._body_json()
+            ch = d.get("channel", 1)
+            if ch not in RECORDERS:
+                self._json({"ok": False, "message": "채널은 1 또는 2입니다.",
+                            "monitor": MONITOR.status()})
+                return
+            save_settings({"monitor_channel": ch})
+            OUTPUTTER.stop("monitor")
+            ok, msg = MONITOR.start(
+                ch, load_settings().get("port_monitor_out", ""))
+            self._json({"ok": ok, "message": msg,
+                        "monitor": MONITOR.status()})
         elif u.path == "/api/output/start":
             d = self._body_json()
             settings = load_settings()
             kind = d.get("kind", "play")
+            if kind == "monitor":
+                # 녹화 중이면 모니터 출력이 이미 나가고 있다 (같은 포트 중복 방지)
+                mon = MONITOR.status()
+                if mon["running"]:
+                    self._json({"ok": True, "message":
+                                f"채널 {mon['channel']} 녹화 신호가 모니터 출력 "
+                                f"({mon['device']})으로 나가고 있습니다. "
+                                "채널 전환은 녹화 탭에서 하세요."})
+                    return
             if kind == "play":
                 device = settings["port_play_out"]
                 source = "play"
@@ -503,6 +1160,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": ok, "message": msg})
         elif u.path == "/api/output/stop":
             d = self._body_json()
+            if d.get("kind", "play") == "monitor":
+                MONITOR.stop()
             ok, msg = OUTPUTTER.stop(d.get("kind", "play"))
             self._json({"ok": ok, "message": msg})
         elif u.path == "/api/upload/retry":
@@ -567,13 +1226,18 @@ DEFAULT_SETTINGS = {
     "drive_enabled": False,
     "rclone_remote": "gdrive:",   # rclone config로 사용자가 자기 계정 연결
     "drive_folder": "SDI녹화",
-    # 덱링크 포트 배정 (Duo 2 기준 4포트 중 3개 사용)
-    "port_record_in": "",     # 녹화 입력 1
+    # 덱링크 포트 배정 (Duo 2 기준 4포트: 녹화 입력 2 + 재생 출력 + 모니터 출력)
+    "port_record_in": "",     # 녹화 입력 1 (채널 1)
+    "port_record_in2": "",    # 녹화 입력 2 (채널 2)
     "port_play_out": "",      # 재생 출력 1
     "port_monitor_out": "",   # 모니터 출력 1
     "monitor_source": "play",  # play=재생 화면, record=녹화 입력
+    "monitor_channel": 1,     # 모니터 출력으로 내보낼 녹화 채널 (1/2 전환)
     "resolution": "hd",       # sd / hd / 4k
     "gpu": "auto",            # auto / nvenc / qsv / videotoolbox / cpu
+    # 채널별 입력 소스 (OBS식 소스 선택: decklink/ndi/url/test)
+    "source1_kind": "decklink", "source1_ndi": "", "source1_url": "",
+    "source2_kind": "decklink", "source2_ndi": "", "source2_url": "",
 }
 
 
@@ -753,8 +1417,8 @@ OUTPUTTER = Outputter()
 def validate_ports(settings):
     """포트 중복 배정 검사. 빈 값(미사용)은 허용."""
     used = {}
-    labels = {"port_record_in": "녹화 입력", "port_play_out": "재생 출력",
-              "port_monitor_out": "모니터 출력"}
+    labels = {"port_record_in": "녹화 입력 1", "port_record_in2": "녹화 입력 2",
+              "port_play_out": "재생 출력", "port_monitor_out": "모니터 출력"}
     for key, label in labels.items():
         dev = (settings.get(key) or "").strip()
         if not dev or dev == "__test__":

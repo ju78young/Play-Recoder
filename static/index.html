@@ -16,9 +16,20 @@
   .rec-dot { width:16px; height:16px; border-radius:50%; background:#e02020;
              animation:blink 1s steps(2) infinite; }
   @keyframes blink { 50% { opacity:.25; } }
-  main { display:flex; gap:14px; padding:14px; align-items:flex-start; max-width:1920px; margin:0 auto; }
-  .left { flex:1 1 auto; min-width:0; order:2; }
-  .right { width:460px; flex:0 0 460px; order:1; display:flex; flex-direction:column; gap:14px; }
+  main { display:flex; gap:0; padding:14px; align-items:flex-start; max-width:1920px; margin:0 auto; }
+  .left { flex:1 1 auto; min-width:0; order:3; }
+  .right { flex:0 0 var(--list-ratio,52%); min-width:0; order:1; display:flex; flex-direction:column; gap:14px; }
+  /* 목록↔미리보기 경계: 드래그해서 비율 조절 */
+  .splitter { order:2; flex:0 0 14px; cursor:col-resize;
+              position:sticky; top:14px; height:calc(100vh - 28px);
+              display:flex; align-items:center; justify-content:center;
+              touch-action:none; border-radius:7px; }
+  .splitter::before { content:""; width:6px; height:140px; border-radius:3px;
+                      background:#93a7c9; }
+  .splitter:hover::before, .splitter.dragging::before { background:#2563eb; }
+  .splitter:focus-visible { outline:3px solid #f59e0b; outline-offset:-3px; }
+  body.splitting { cursor:col-resize; user-select:none; }
+  body.splitting video { pointer-events:none; }
   .card { background:#fff; border:1px solid #d8dee9; border-radius:14px; padding:14px; }
   video { width:100%; aspect-ratio:16/9; background:#000; border-radius:10px; }
   .now { font-size:19px; font-weight:700; margin:10px 2px 2px; word-break:break-all; }
@@ -89,9 +100,23 @@
   .bigrec button .dot { display:block; width:44px; height:44px; margin:0 auto 4px;
                         border-radius:50%; background:#e02020; }
   .bigrec button.recording { background:#5b1a1a; outline:4px solid #e02020; }
+  .chanpanels { display:grid; grid-template-columns:1fr 1fr; gap:14px; margin:6px 0 4px; }
+  @media (max-width:700px){ .chanpanels{grid-template-columns:1fr} }
+  .chanpanel { border:2px solid #d8dee9; border-radius:14px; padding:14px; background:#fbfcfe; }
+  .chanpanel.recording { border-color:#e02020; background:#fff5f5; }
+  .chanpanel h3 { margin:0; font-size:21px; display:flex; align-items:center; gap:9px; }
+  .chbadge { background:#1e3a5f; color:#fff; border-radius:7px; padding:2px 11px; font-size:16px; }
+  .chanpanel.recording .chbadge { background:#dc2626; }
+  .chanpanel .bigrec { margin:10px 0 2px; }
+  .chanpanel .bigrec button { width:88px; height:88px; font-size:16px; }
+  .chanpanel .bigrec button .dot { width:34px; height:34px; }
+  .chstate { font-size:18px; font-weight:700; }
+  .chfile { font-size:13px; color:#5b6b8c; word-break:break-all; min-height:17px; margin-top:4px; }
+  .listch { background:#1e3a5f; color:#fff; border-radius:6px; padding:1px 8px;
+            font-size:12px; font-weight:700; margin-right:6px; }
   .upjob { display:flex; justify-content:space-between; gap:10px; padding:9px 10px;
            border:1px solid #d8dee9; border-radius:9px; margin-bottom:7px; font-size:15px; }
-  @media (max-width:900px){ main{flex-direction:column} .right{width:100%;flex:none} }
+  @media (max-width:900px){ main{flex-direction:column} .right{width:100%;flex:none} .splitter{display:none} }
 
   .statusbar{display:flex;gap:10px;align-items:center;margin-left:auto;font-weight:700}
   .pill{padding:7px 14px;border-radius:999px;background:#e2e8f0;color:#475569;font-size:15px}
@@ -111,6 +136,14 @@
   .meterwrap{display:flex;gap:6px;align-items:flex-end;height:64px;background:#101623;border-radius:9px;padding:8px}
   .meter{flex:1;background:#1f2937;height:100%;position:relative;border-radius:4px;overflow:hidden}
   .meter>div{position:absolute;bottom:0;left:0;right:0;height:0;background:linear-gradient(to top,#22c55e 65%,#eab308 82%,#ef4444 95%)}
+  .previewgrid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  @media (max-width:700px){.previewgrid{grid-template-columns:1fr}}
+  .previewpane{border:2px solid #d8dee9;border-radius:14px;padding:12px;background:#fbfcfe;min-width:0}
+  .previewpane.recording{border-color:#e02020;background:#fff5f5}
+  .previewpane h3{margin:0 0 10px;font-size:20px;display:flex;align-items:center;gap:9px}
+  .previewpane.recording .chbadge{background:#dc2626}
+  .previewpane .row{margin-top:10px}
+  .previewpane .row button{flex:1}
   .previewwrap{position:relative}
   .onairtag{position:absolute;top:12px;left:12px;background:#dc2626;color:#fff;font-weight:800;padding:6px 14px;border-radius:6px;display:none;letter-spacing:1px}
   .onairtag.on{display:block}
@@ -120,8 +153,32 @@
   .vcr button,.row button,.wide{min-height:48px}
   #list .del{min-width:36px;min-height:40px}
   video{max-height:62vh;object-fit:contain}
-  @media (max-width:1100px){.right{width:380px;flex-basis:380px}}
   @media (max-width:900px){.left,.right{order:initial;width:100%}}
+  /* 녹화 탭: 좌측 목록 없이 전체 폭 2단 (1단 미리보기 2개 고정, 2단 버튼·설정만 스크롤) */
+  #pageRec{flex-direction:column;height:calc(100dvh - 130px);overflow:hidden}
+  .recfull{width:100%;min-width:0;height:100%;min-height:0;
+           display:flex;flex-direction:column}
+  .rec-preview{flex:0 0 auto}
+  .rec-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;
+              overscroll-behavior:contain;padding-right:4px}
+  .recfull .previewpane video{height:34vh;object-fit:contain}
+  /* 소스 선택 (OBS식: 종류를 고르면 맞는 입력 칸만 표시) */
+  .srckinds{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:10px}
+  .srckinds button{font-size:16px;font-weight:700;padding:12px 4px;border:2px solid #c4cede;
+                   border-radius:10px;background:#eef2f8;color:#33415e;cursor:pointer;min-height:48px}
+  .srckinds button.on{background:#2563eb;border-color:#2563eb;color:#fff}
+  .srcfield{display:none}
+  .srcfield.on{display:block}
+  .srclabel{font-size:14px;font-weight:700;color:#475569;background:#e2e8f0;
+            border-radius:999px;padding:3px 12px;margin-left:auto}
+  /* 덱링크 모니터 출력 채널 전환 (CH1/CH2) */
+  .monswitch{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px;
+             background:#20293d;border-radius:12px;padding:12px 14px;color:#fff}
+  .monswitch .lbl{font-size:17px;font-weight:700}
+  .monswitch button{font-size:19px;font-weight:800;padding:12px 30px;border:2px solid #46598a;
+                    border-radius:10px;background:#39466a;color:#fff;cursor:pointer;min-height:52px}
+  .monswitch button.on{background:#dc2626;border-color:#dc2626}
+  .monswitch .state{font-size:15px;color:#c6d2ea}
 </style>
 </head>
 <body>
@@ -186,6 +243,8 @@
       <div class="drop" id="drop">파일을 여기에 끌어다 놓아도 됩니다</div>
     </div>
   </section>
+  <div class="splitter" role="separator" aria-orientation="vertical" tabindex="0"
+       title="끌어서 목록·미리보기 크기 조절 (두 번 누르면 기본 크기)"></div>
 
   <aside class="right">
     <div class="card">
@@ -207,35 +266,119 @@
   </aside>
 </main>
 <main class="tabpage" id="pageRec">
-  <aside class="right">
-    <div class="card">
-      <h2>목록</h2>
-      <div class="plhead"><span>번호</span><span>파일명</span><span>길이</span><span>상태</span><span></span></div>
-      <ul id="recList"></ul>
-      <div class="note">녹화한 파일이 이 목록에 추가됩니다.</div>
-    </div>
-  </aside>
-  <section class="left">
-    <div class="card" style="margin-bottom:14px">
+  <section class="recfull">
+    <div class="card rec-preview" style="margin-bottom:14px">
       <h2>입력 미리보기</h2>
-      <div class="previewwrap"><video id="recPreview" playsinline muted></video><div class="onairtag" id="recTag">● REC</div></div>
-      <div class="row" style="margin-top:10px">
-        <button id="btnPreview">미리보기 켜기</button>
-        <button id="btnPreviewOff" style="background:#475569">미리보기 끄기</button>
-      </div>
-      <div class="note">선택한 입력 장치의 신호를 보여줍니다. 녹화 중에는 미리보기가 꺼질 수 있습니다.</div>
-    </div>
-    <div class="card">
-      <h2>덱링크 녹화</h2>
-      <div class="bigrec">
-        <button id="btnRec2"><span class="dot"></span>녹화</button>
-        <div>
-          <div style="font-size:19px;font-weight:700" id="recState">녹화 대기</div>
-          <div class="note">빨간 버튼을 누르면 녹화 시작, 다시 누르면 정지합니다.</div>
+      <div class="previewgrid">
+        <div class="previewpane" id="previewPane1">
+          <h3><span class="chbadge">CH1</span>채널 1 미리보기<span class="srclabel" id="srcLabel1">덱링크</span></h3>
+          <div class="previewwrap"><video id="recPreview1" playsinline muted></video><div class="onairtag" id="recTag1">● REC CH1</div></div>
+          <div class="row">
+            <button id="btnPreview1">미리보기 켜기</button>
+            <button id="btnPreviewOff1" style="background:#475569">끄기</button>
+          </div>
+          <div class="note" id="monitorState1"></div>
+        </div>
+        <div class="previewpane" id="previewPane2">
+          <h3><span class="chbadge">CH2</span>채널 2 미리보기<span class="srclabel" id="srcLabel2">덱링크</span></h3>
+          <div class="previewwrap"><video id="recPreview2" playsinline muted></video><div class="onairtag" id="recTag2">● REC CH2</div></div>
+          <div class="row">
+            <button id="btnPreview2">미리보기 켜기</button>
+            <button id="btnPreviewOff2" style="background:#475569">끄기</button>
+          </div>
+          <div class="note" id="monitorState2"></div>
         </div>
       </div>
-      <label class="f">입력 장치</label>
-      <select id="device"></select>
+      <div class="note">미리보기 2개는 둘 다 보입니다. 녹화를 시작하면 미리보기가 자동으로 켜져 녹화 내내 재생되고, 덱링크 모니터 출력으로는 아래에서 고른 채널 신호가 나갑니다.</div>
+      <div class="monswitch">
+        <span class="lbl">🖥 덱링크 모니터 출력</span>
+        <button id="btnMonCh1" class="on">CH1</button>
+        <button id="btnMonCh2">CH2</button>
+        <span class="state" id="monState">모니터 출력 대기</span>
+      </div>
+    </div>
+    <div class="rec-scroll" id="recScroll" tabindex="0" aria-label="녹화 버튼과 설정">
+    <div class="card">
+      <h2>녹화 (2채널 동시 녹화)</h2>
+      <div class="note">채널마다 소스 종류(덱링크·NDI·인터넷 주소·테스트 신호)를 골라
+        따로 시작·정지할 수 있습니다.
+        코덱·해상도·GPU·저장 폴더는 두 채널 공통입니다.
+        파일 이름 끝에 _CH1, _CH2가 붙어 구분됩니다.</div>
+      <div class="chanpanels">
+        <div class="chanpanel" id="chanPanel1">
+          <h3><span class="chbadge">CH1</span>채널 1</h3>
+          <div class="bigrec">
+            <button id="btnRecCh1"><span class="dot"></span>녹화</button>
+            <div>
+              <div class="chstate" id="recState1">녹화 대기</div>
+              <div class="note">누르면 시작, 다시 누르면 정지</div>
+            </div>
+          </div>
+          <label class="f">입력 소스 (채널 1)</label>
+          <div class="srckinds" id="srcKinds1">
+            <button data-kind="decklink" class="on">🎥 덱링크</button>
+            <button data-kind="ndi">🌐 NDI</button>
+            <button data-kind="url">🔗 인터넷 주소</button>
+            <button data-kind="test">🧪 테스트 신호</button>
+          </div>
+          <div class="srcfield on" data-ch="1" data-kind="decklink">
+            <label class="f">덱링크 입력 포트</label>
+            <select id="device1"></select>
+          </div>
+          <div class="srcfield" data-ch="1" data-kind="ndi">
+            <label class="f">NDI 소스 이름</label>
+            <input type="text" class="full" id="ndiName1" list="ndiList"
+                   placeholder="예: PC이름 (OBS)">
+            <div class="note" id="ndiNote1"></div>
+          </div>
+          <div class="srcfield" data-ch="1" data-kind="url">
+            <label class="f">스트림 주소 (HLS·RTSP·RTMP·SRT)</label>
+            <input type="text" class="full" id="srcUrl1"
+                   placeholder="예: https://…/index.m3u8">
+          </div>
+          <div class="srcfield" data-ch="1" data-kind="test">
+            <div class="note">하드웨어 없이 코덱·녹화 경로를 확인하는 테스트 신호입니다.</div>
+          </div>
+          <div class="chfile" id="recFile1"></div>
+        </div>
+        <div class="chanpanel" id="chanPanel2">
+          <h3><span class="chbadge">CH2</span>채널 2</h3>
+          <div class="bigrec">
+            <button id="btnRecCh2"><span class="dot"></span>녹화</button>
+            <div>
+              <div class="chstate" id="recState2">녹화 대기</div>
+              <div class="note">누르면 시작, 다시 누르면 정지</div>
+            </div>
+          </div>
+          <label class="f">입력 소스 (채널 2)</label>
+          <div class="srckinds" id="srcKinds2">
+            <button data-kind="decklink" class="on">🎥 덱링크</button>
+            <button data-kind="ndi">🌐 NDI</button>
+            <button data-kind="url">🔗 인터넷 주소</button>
+            <button data-kind="test">🧪 테스트 신호</button>
+          </div>
+          <div class="srcfield on" data-ch="2" data-kind="decklink">
+            <label class="f">덱링크 입력 포트</label>
+            <select id="device2"></select>
+          </div>
+          <div class="srcfield" data-ch="2" data-kind="ndi">
+            <label class="f">NDI 소스 이름</label>
+            <input type="text" class="full" id="ndiName2" list="ndiList"
+                   placeholder="예: PC이름 (OBS)">
+            <div class="note" id="ndiNote2"></div>
+          </div>
+          <div class="srcfield" data-ch="2" data-kind="url">
+            <label class="f">스트림 주소 (HLS·RTSP·RTMP·SRT)</label>
+            <input type="text" class="full" id="srcUrl2"
+                   placeholder="예: https://…/index.m3u8">
+          </div>
+          <div class="srcfield" data-ch="2" data-kind="test">
+            <div class="note">하드웨어 없이 코덱·녹화 경로를 확인하는 테스트 신호입니다.</div>
+          </div>
+          <div class="chfile" id="recFile2"></div>
+        </div>
+      </div>
+      <datalist id="ndiList"></datalist>
       <div class="note" id="deviceNote"></div>
       <button class="wide" id="btnDevices" style="background:#475569">장치 다시 찾기</button>
       <label class="f">저장 코덱</label>
@@ -266,13 +409,16 @@
       <input type="text" class="full" id="recName" placeholder="예: 뉴스녹화">
       <label class="check"><input type="checkbox" id="addAfter" checked>
         녹화 끝나면 목록에 바로 추가</label>
-      <div class="note">재생 탭 VCR 조작부의 빨간 녹화 버튼으로도 시작·정지할 수 있습니다.</div>
+      <div class="note">재생 탭 VCR 조작부의 빨간 녹화 버튼은 채널 1 시작·정지입니다.</div>
     </div>
     <div class="card" style="margin-top:14px">
       <h2>덱링크 포트 배정</h2>
-      <div class="note">Duo 2 기준 4포트 중 3개를 씁니다. 같은 포트를 두 곳에 배정할 수 없습니다.</div>
-      <label class="f">녹화 입력 1</label>
+      <div class="note">4채널 덱링크(Duo 2) 포트 배정: 녹화 입력 CH1 + 녹화 입력 CH2 +
+        모니터 출력 1개 + 재생 출력 1개. 같은 포트를 두 곳에 배정할 수 없습니다.</div>
+      <label class="f">녹화 입력 1 (채널 1)</label>
       <select id="portRecordIn"></select>
+      <label class="f">녹화 입력 2 (채널 2)</label>
+      <select id="portRecordIn2"></select>
       <label class="f">재생 출력 1</label>
       <select id="portPlayOut"></select>
       <label class="f">모니터 출력 1</label>
@@ -284,9 +430,10 @@
       </select>
       <button class="wide" id="btnPortsSave">포트 배정 저장</button>
       <div class="note" id="portMsg"></div>
-      <div class="note">모니터 출력을 녹화 입력으로 두면 녹화 중에도 입력 신호를
-        별도 모니터로 볼 수 있습니다. 단, 녹화와 같은 입력 포트를 동시에 여는 것은
-        카드·드라이버에 따라 막힐 수 있어 실기 확인이 필요합니다.</div>
+      <div class="note">녹화를 시작하면 모니터 출력이 자동으로 켜지고, 미리보기 위
+        CH1/CH2 버튼으로 모니터에 내보낼 채널을 전환할 수 있습니다. 전환해도
+        녹화는 끊기지 않습니다. 모니터로 나가던 채널이 멈추면 다른 녹화 채널로
+        넘어가고, 둘 다 멈추면 출력도 멈춥니다.</div>
     </div>
     <div class="card" style="margin-top:14px">
       <h2>구글 드라이브 자동 업로드</h2>
@@ -302,6 +449,7 @@
       <div id="uploadJobs"><div class="note">아직 업로드한 파일이 없습니다.</div></div>
       <button class="wide" id="btnRetry" style="background:#475569">실패한 업로드 다시 시도</button>
     </div>
+    </div>
   </section>
 </main>
 
@@ -313,6 +461,11 @@ let current = -1;
 let offset = 0;        // 스트림 시작 지점(초)
 let seeking = false;
 
+function channelOf(it){
+  if (it.channel) return it.channel;
+  const m = /_CH([12])(?:_|\.)/.exec(it.name || "");
+  return m ? Number(m[1]) : 0;
+}
 function fmt(s){
   s = Math.max(0, Math.floor(s || 0));
   const h = Math.floor(s/3600), m = Math.floor(s%3600/60), sec = s%60;
@@ -334,7 +487,7 @@ function render(){
       : '<span class="st wait">대기</span>';
     li.innerHTML = `<span class="grip">${i+1}</span>
       <div class="meta"><div class="name"></div>
-      <div class="sub">${it.codec || ""} ${it.width ? it.width+"×"+it.height : ""}</div></div>
+      <div class="sub">${channelOf(it) ? '<span class="listch">CH'+channelOf(it)+'</span>' : ""}${it.codec || ""} ${it.width ? it.width+"×"+it.height : ""}</div></div>
       <span class="durcell">${fmt(it.duration)}</span>${st}
       <button class="del" title="목록에서 빼기">✕</button>`;
     li.querySelector(".name").textContent = it.name;
@@ -373,9 +526,9 @@ function render(){
   if (rl) rl.innerHTML = items.map((it,i)=>
     `<li class="${i===current?'playing':''}"><span class="grip">${i+1}</span>
      <div class="meta"><div class="name">${it.name}</div>
-     <div class="sub">${it.codec||""} ${it.width?it.width+"×"+it.height:""}</div></div>
+     <div class="sub">${channelOf(it)?'<span class="listch">CH'+channelOf(it)+'</span>':""}${it.codec||""} ${it.width?it.width+"×"+it.height:""}</div></div>
      <span class="durcell">${fmt(it.duration)}</span>
-     <span class="st ${i===current?'play':'wait'}">${i===current?'▶ 재생중':'대기'}</span><span></span></li>`).join("");
+     <span class="st ${i===current?'play':'wait'}">${i===current?'▶ 재생중':(channelOf(it)?'CH'+channelOf(it)+' 녹화':'대기')}</span><span></span></li>`).join("");
   $("nextBox").textContent = "다음 파일: " + (items[current+1] ? items[current+1].name : "없음");
 }
 
@@ -473,19 +626,24 @@ drop.addEventListener("drop", async e => {
 });
 
 /* 녹화 */
-let recording = false;
+let recording = { 1:false, 2:false };
 async function loadDevices(){
   const r = await fetch("/api/decklink/devices");
   const d = await r.json();
-  const sel = $("device"); sel.innerHTML = "";
-  d.devices.forEach(name => {
-    const o = document.createElement("option");
-    o.value = name; o.textContent = name; sel.appendChild(o);
+  ["device1","device2"].forEach(id => {
+    const sel = $(id); const prev = sel.value; sel.innerHTML = "";
+    d.devices.forEach(name => {
+      const o = document.createElement("option");
+      o.value = name; o.textContent = name; sel.appendChild(o);
+    });
+    if (!d.devices.length) {
+      const none = document.createElement("option");
+      none.value = ""; none.textContent = "(덱링크 장치 없음)";
+      sel.appendChild(none);
+    }
+    if (prev) sel.value = prev;
   });
-  const test = document.createElement("option");
-  test.value = "__test__"; test.textContent = "테스트 신호 (덱링크 없을 때 확인용)";
-  sel.appendChild(test);
-  ["portRecordIn","portPlayOut","portMonitorOut"].forEach(id => {
+  ["portRecordIn","portRecordIn2","portPlayOut","portMonitorOut"].forEach(id => {
     const s = $(id); const prev = s.value; s.innerHTML = "";
     const none = document.createElement("option");
     none.value = ""; none.textContent = "(사용 안 함)"; s.appendChild(none);
@@ -501,13 +659,78 @@ async function loadDevices(){
   loadPorts();
   $("deviceNote").innerHTML = d.note
     ? '<span class="warn">' + d.note + "</span>" : "";
+  loadNdi();
 }
 $("btnDevices").onclick = loadDevices;
 
-async function toggleRecord(){
-  if (!recording) {
+/* 채널별 입력 소스 (OBS식 소스 선택) */
+const SRC_LABELS = { decklink:"덱링크", ndi:"NDI", url:"인터넷 주소", test:"테스트 신호" };
+let srcKind = { 1:"decklink", 2:"decklink" };
+function setSourceKind(ch, kind, save){
+  if (!SRC_LABELS[kind]) kind = "decklink";
+  srcKind[ch] = kind;
+  document.querySelectorAll("#srcKinds" + ch + " button").forEach(b =>
+    b.classList.toggle("on", b.dataset.kind === kind));
+  document.querySelectorAll('.srcfield[data-ch="' + ch + '"]').forEach(f =>
+    f.classList.toggle("on", f.dataset.kind === kind));
+  $("srcLabel" + ch).textContent = SRC_LABELS[kind];
+  if (save) saveSources();
+}
+function sourceParams(ch){
+  const kind = srcKind[ch];
+  return {
+    source_kind: kind,
+    device: kind === "decklink" ? $("device" + ch).value
+          : kind === "ndi" ? $("ndiName" + ch).value.trim()
+          : kind === "test" ? "__test__" : "",
+    source_url: kind === "url" ? $("srcUrl" + ch).value.trim() : ""
+  };
+}
+let saveSrcTimer = null;
+function saveSources(){
+  clearTimeout(saveSrcTimer);
+  saveSrcTimer = setTimeout(() => {
+    fetch("/api/settings", { method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({
+        source1_kind:srcKind[1], source1_ndi:$("ndiName1").value.trim(),
+        source1_url:$("srcUrl1").value.trim(),
+        source2_kind:srcKind[2], source2_ndi:$("ndiName2").value.trim(),
+        source2_url:$("srcUrl2").value.trim() }) }).catch(()=>{});
+  }, 400);
+}
+[1, 2].forEach(ch => {
+  document.querySelectorAll("#srcKinds" + ch + " button").forEach(b =>
+    b.onclick = () => setSourceKind(ch, b.dataset.kind, true));
+  ["ndiName" + ch, "srcUrl" + ch].forEach(id =>
+    $(id).addEventListener("input", saveSources));
+});
+async function loadNdi(){
+  try {
+    const r = await fetch("/api/ndi/sources");
+    const d = await r.json();
+    const list = $("ndiList"); list.innerHTML = "";
+    (d.sources || []).forEach(name => {
+      const o = document.createElement("option"); o.value = name;
+      list.appendChild(o);
+    });
+    [1, 2].forEach(ch => {
+      $("ndiNote" + ch).innerHTML = d.note
+        ? '<span class="warn">' + d.note + "</span>"
+        : "보이는 NDI 소스 " + d.sources.length + "개 — 목록에서 고르거나 이름을 직접 넣으세요.";
+    });
+  } catch(e) {}
+}
+
+async function toggleRecord(ch){
+  ch = ch || 1;
+  if (!recording[ch]) {
+    // 미리보기가 입력 포트를 잡고 있으면 녹화가 포트를 못 여므로 먼저 놓고,
+    // 녹화가 시작되면 녹화 파이프라인의 미리보기로 다시 붙는다
+    stopPreview(ch);
     const body = {
-      device: $("device").value,
+      channel: ch,
+      ...sourceParams(ch),
       codec: $("codec").value,
       folder: $("recFolder").value.trim() || "recordings",
       name: $("recName").value.trim(),
@@ -517,31 +740,73 @@ async function toggleRecord(){
     const r = await fetch("/api/record/start", { method:"POST",
       headers:{"Content-Type":"application/json"}, body:JSON.stringify(body) });
     const d = await r.json();
-    msg(d.ok ? "녹화 시작: " + d.outfile : d.message);
+    msg(d.ok ? "채널 " + ch + " 녹화 시작: " + d.outfile
+      + (d.monitor_active ? " · 모니터 출력 CH" + d.monitor_channel
+         + " (" + d.monitor_device + ")" : "")
+      + (d.monitor_error ? " · " + d.monitor_error : "")
+      : d.message);
+    // 녹화 중 미리보기 자동 켜짐
+    startPreview(ch);
   } else {
     const r = await fetch("/api/record/stop", { method:"POST",
-      headers:{"Content-Type":"application/json"}, body:"{}" });
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({ channel: ch }) });
     const d = await r.json();
     msg(d.message + (d.outfile ? " " + d.outfile : ""));
     if (d.ok && d.info && $("addAfter").checked) { items.push(d.info); render(); }
+    // 녹화가 끝나면 모니터 출력은 멈추고, 미리보기는 입력 신호로 이어진다
+    startPreview(ch);
   }
   pollRecord();
 }
-$("btnRec").onclick = toggleRecord;
+$("btnRec").onclick = () => toggleRecord(1);
+$("btnRecCh1").onclick = () => toggleRecord(1);
+$("btnRecCh2").onclick = () => toggleRecord(2);
 
 async function pollRecord(){
   try {
     const r = await fetch("/api/record/status");
     const d = await r.json();
-    recording = d.recording;
-    $("recInd").classList.toggle("on", recording);
-    $("btnRec").classList.toggle("recording", recording);
-    $("btnRec2").classList.toggle("recording", recording);
-    $("recState").textContent = recording ? "녹화 중 " + fmt(d.elapsed) : "녹화 대기";
-    $("pillRec").textContent = recording ? "● REC " + fmt(d.elapsed) : "녹화 대기";
-    $("pillRec").classList.toggle("rec", recording);
-    $("recTag").classList.toggle("on", recording);
-    if (recording) $("recElapsed").textContent = fmt(d.elapsed);
+    const chans = d.channels || {};
+    const onList = [];
+    [1, 2].forEach(ch => {
+      const c = chans[ch] || {};
+      recording[ch] = !!c.recording;
+      $("btnRecCh" + ch).classList.toggle("recording", recording[ch]);
+      $("chanPanel" + ch).classList.toggle("recording", recording[ch]);
+      $("previewPane" + ch).classList.toggle("recording", recording[ch]);
+      $("recTag" + ch).classList.toggle("on", recording[ch]);
+      $("recState" + ch).textContent = recording[ch]
+        ? "● 녹화 중 " + fmt(c.elapsed) : "녹화 대기";
+      $("recFile" + ch).textContent = c.outfile || "";
+      const mon = d.monitor || {};
+      $("monitorState" + ch).textContent =
+        (mon.running && mon.channel === ch)
+          ? "🖥 이 채널이 모니터 출력으로 나가고 있습니다 (" + mon.device + ")"
+          : "";
+      $("btnPreviewOff" + ch).disabled = recording[ch];
+      if (recording[ch]) {
+        onList.push("CH" + ch + " " + fmt(c.elapsed));
+        // 녹화 중 미리보기가 꺼졌거나 끊겼으면 다시 붙인다
+        const v = $("recPreview" + ch);
+        if ((!previewOn[ch] || v.ended || !v.src)
+            && Date.now() > previewRetryAt[ch]) startPreview(ch);
+        else if (v.paused && previewOn[ch]) v.play().catch(()=>{});
+      }
+    });
+    const mon = d.monitor || {};
+    [1, 2].forEach(ch =>
+      $("btnMonCh" + ch).classList.toggle("on",
+        (mon.running ? mon.channel : mon.selected) === ch));
+    $("monState").textContent = mon.running
+      ? "CH" + mon.channel + " 출력 중 (" + mon.device + ")"
+      : (mon.error || "모니터 출력 대기");
+    const anyRec = onList.length > 0;
+    $("recInd").classList.toggle("on", anyRec);
+    $("btnRec").classList.toggle("recording", recording[1]);
+    $("pillRec").textContent = anyRec ? "● REC " + onList.join(" · ") : "녹화 대기";
+    $("pillRec").classList.toggle("rec", anyRec);
+    if (anyRec) $("recElapsed").textContent = onList.join(" · ");
   } catch(e) {}
 }
 setInterval(pollRecord, 1000);
@@ -556,7 +821,6 @@ function showTab(rec){
 }
 $("tabPlay").onclick = () => showTab(false);
 $("tabRec").onclick = () => showTab(true);
-$("btnRec2").onclick = toggleRecord;
 
 /* 플레이리스트 저장/불러오기 */
 async function refreshPlaylists(){
@@ -596,6 +860,11 @@ async function loadSettings(){
   if (d.gpu) $("gpu").value = d.gpu;
   $("rcloneRemote").value = d.rclone_remote || "gdrive:";
   $("driveFolder").value = d.drive_folder || "";
+  [1, 2].forEach(ch => {
+    $("ndiName" + ch).value = d["source" + ch + "_ndi"] || "";
+    $("srcUrl" + ch).value = d["source" + ch + "_url"] || "";
+    setSourceKind(ch, d["source" + ch + "_kind"] || "decklink", false);
+  });
 }
 $("btnDriveSave").onclick = async () => {
   await fetch("/api/settings", { method:"POST",
@@ -632,16 +901,19 @@ async function loadPorts(){
   const r = await fetch("/api/settings");
   const d = await r.json();
   $("portRecordIn").value = d.port_record_in || "";
+  $("portRecordIn2").value = d.port_record_in2 || "";
   $("portPlayOut").value = d.port_play_out || "";
   $("portMonitorOut").value = d.port_monitor_out || "";
   $("monitorSource").value = d.monitor_source || "play";
-  if (d.port_record_in) $("device").value = d.port_record_in;
+  if (d.port_record_in) $("device1").value = d.port_record_in;
+  if (d.port_record_in2) $("device2").value = d.port_record_in2;
 }
 $("btnPortsSave").onclick = async () => {
   const r = await fetch("/api/settings", { method:"POST",
     headers:{"Content-Type":"application/json"},
     body:JSON.stringify({
       port_record_in:$("portRecordIn").value,
+      port_record_in2:$("portRecordIn2").value,
       port_play_out:$("portPlayOut").value,
       port_monitor_out:$("portMonitorOut").value,
       monitor_source:$("monitorSource").value }) });
@@ -649,7 +921,8 @@ $("btnPortsSave").onclick = async () => {
   $("portMsg").innerHTML = d.ok
     ? "포트 배정을 저장했습니다."
     : '<span class="warn">' + d.message + "</span>";
-  if (d.ok && $("portRecordIn").value) $("device").value = $("portRecordIn").value;
+  if (d.ok && $("portRecordIn").value) $("device1").value = $("portRecordIn").value;
+  if (d.ok && $("portRecordIn2").value) $("device2").value = $("portRecordIn2").value;
 };
 let outState = { play:false, monitor:false };
 async function toggleOutput(kind, btn){
@@ -710,15 +983,99 @@ $("btnQualitySave").onclick = async () => {
   } catch(e) {}
 })();
 
-$("btnPreview").onclick = () => {
-  const v = $("recPreview");
-  v.src = "/preview?device=" + encodeURIComponent($("device").value);
+/* 입력 미리보기: 녹화 중에는 녹화 파이프라인에서 받아 계속 재생된다 */
+let previewOn = { 1:false, 2:false };
+let previewRetryAt = { 1:0, 2:0 };
+function startPreview(ch){
+  const v = $("recPreview" + ch);
+  const p = sourceParams(ch);
+  previewOn[ch] = true;
+  previewRetryAt[ch] = Date.now() + 4000;
+  v.src = "/preview?channel=" + ch
+    + "&kind=" + encodeURIComponent(p.source_kind)
+    + "&device=" + encodeURIComponent(p.device)
+    + "&url=" + encodeURIComponent(p.source_url)
+    + "&_=" + Date.now();
   v.play().catch(()=>{});
-};
-$("btnPreviewOff").onclick = () => {
-  const v = $("recPreview");
+}
+function stopPreview(ch){
+  const v = $("recPreview" + ch);
+  previewOn[ch] = false;
   v.pause(); v.removeAttribute("src"); v.load();
-};
+}
+/* 덱링크 모니터 출력 채널 전환 (녹화는 끊기지 않음) */
+[1, 2].forEach(ch => {
+  $("btnMonCh" + ch).onclick = async () => {
+    const r = await fetch("/api/monitor/select", { method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({ channel: ch }) });
+    const d = await r.json();
+    msg(d.message);
+    pollRecord();
+  };
+});
+[1, 2].forEach(ch => {
+  $("btnPreview" + ch).onclick = () => startPreview(ch);
+  $("recPreview" + ch).addEventListener("error", () => {
+    if (!recording[ch])
+      msg("채널 " + ch + " 미리보기를 열 수 없습니다. 소스 설정을 확인하세요.");
+  }, true);
+  $("btnPreviewOff" + ch).onclick = () => {
+    if (recording[ch]) {
+      msg("녹화 중에는 미리보기가 계속 켜져 있습니다.");
+      return;
+    }
+    stopPreview(ch);
+  };
+});
+
+/* 목록↔미리보기 크기 조절 (경계 드래그, 비율 저장) */
+(function(){
+  const KEY = "playRecoderListRatio";
+  const DEFAULT = 52, MIN = 25, MAX = 70;   // 목록 너비 % (미리보기는 나머지)
+  let ratio = parseFloat(localStorage.getItem(KEY));
+  if (!(ratio >= MIN && ratio <= MAX)) ratio = DEFAULT;
+  function apply(save){
+    document.documentElement.style.setProperty("--list-ratio", ratio + "%");
+    document.querySelectorAll(".splitter").forEach(s =>
+      s.setAttribute("aria-valuenow", Math.round(ratio)));
+    if (save) localStorage.setItem(KEY, String(ratio));
+  }
+  apply(false);
+  document.querySelectorAll(".splitter").forEach(sp => {
+    sp.setAttribute("aria-label", "목록과 미리보기 크기 조절");
+    sp.addEventListener("pointerdown", e => {
+      e.preventDefault();
+      sp.setPointerCapture(e.pointerId);
+      sp.classList.add("dragging");
+      document.body.classList.add("splitting");
+      const main = sp.closest("main");
+      const move = ev => {
+        const r = main.getBoundingClientRect();
+        const inner = r.width - 28;               // 좌우 padding 14px씩
+        ratio = Math.min(MAX, Math.max(MIN,
+          (ev.clientX - r.left - 14) / inner * 100));
+        apply(false);
+      };
+      const up = () => {
+        sp.classList.remove("dragging");
+        document.body.classList.remove("splitting");
+        sp.removeEventListener("pointermove", move);
+        sp.removeEventListener("pointerup", up);
+        sp.removeEventListener("pointercancel", up);
+        apply(true);
+      };
+      sp.addEventListener("pointermove", move);
+      sp.addEventListener("pointerup", up);
+      sp.addEventListener("pointercancel", up);
+    });
+    sp.addEventListener("dblclick", () => { ratio = DEFAULT; apply(true); });
+    sp.addEventListener("keydown", e => {
+      if (e.key === "ArrowLeft")  { ratio = Math.max(MIN, ratio - 2); apply(true); e.preventDefault(); }
+      if (e.key === "ArrowRight") { ratio = Math.min(MAX, ratio + 2); apply(true); e.preventDefault(); }
+    });
+  });
+})();
 </script>
 </body>
 </html>
