@@ -24,8 +24,13 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-BASE = Path(__file__).resolve().parent
-STATIC = BASE / "static"
+import sys
+if getattr(sys, "frozen", False):
+    BASE = Path(sys.executable).resolve().parent
+    STATIC = Path(getattr(sys, "_MEIPASS", BASE)) / "static"
+else:
+    BASE = Path(__file__).resolve().parent
+    STATIC = BASE / "static"
 UPLOAD_DIR = BASE / "uploads"
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
