@@ -128,3 +128,66 @@ def test_list_storage_devices():
     devs = server.list_storage_devices()
     assert devs and all(d["free"] >= 0 and d["total"] > 0 for d in devs)
     assert all(d["path"] and d["label"] for d in devs)
+
+
+def test_hyperdeck_parse_host():
+    assert server.parse_hyperdeck_host("192.168.100.11") == ("192.168.100.11", 9993)
+    assert server.parse_hyperdeck_host("192.168.100.12:9993") == ("192.168.100.12", 9993)
+    assert server.parse_hyperdeck_host("") == ("", 9993)
+
+
+def test_hyperdeck_protocol_mock():
+    """가짜 하이퍼덱(TCP)으로 연결·상태·녹화/정지 명령을 검증한다."""
+    import socket
+    import threading
+
+    state = {"status": "stopped"}
+    srv = socket.socket()
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 0))
+    port = srv.getsockname()[1]
+    srv.listen(1)
+
+    def serve():
+        conn, _ = srv.accept()
+        f = conn.makefile("r", encoding="utf-8", newline="\n")
+        conn.sendall(b"500 connection info:\nprotocol version: 1.11\n"
+                     b"model: HyperDeck Studio Pro\n\n")
+        for line in f:
+            cmd = line.strip()
+            if cmd == "transport info":
+                body = (f"208 transport info:\nstatus: {state['status']}\n"
+                        "speed: 100\nslot id: 1\nclip id: 1\n"
+                        "display timecode: 01:02:03:04\ntimecode: 01:02:03:04\n\n")
+            elif cmd == "slot info":
+                body = ("202 slot info:\nslot id: 1\nstatus: mounted\n"
+                        "volume name: SSD1\nrecording time: 3661\n"
+                        "video format: 1080i59.94\n\n")
+            elif cmd in ("record", "play", "stop"):
+                state["status"] = {"record": "record", "play": "play",
+                                   "stop": "stopped"}[cmd]
+                body = "200 ok\n\n"
+            else:
+                body = "200 ok\n\n"
+            conn.sendall(body.encode())
+        conn.close()
+
+    t = threading.Thread(target=serve, daemon=True)
+    t.start()
+    deck = server.HyperDeck(1)
+    try:
+        ok, msg = deck.connect(f"127.0.0.1:{port}")
+        assert ok, msg
+        st = deck.status()
+        assert st["connected"] and st["model"] == "HyperDeck Studio Pro"
+        assert st["state"] == "정지" and st["timecode"] == "01:02:03:04"
+        assert st["remaining"] == 3661 and st["volume"] == "SSD1"
+        ok, _ = deck.command("record")
+        assert ok and deck.status()["state"] == "녹화 중"
+        ok, _ = deck.command("stop")
+        assert ok and deck.status()["state"] == "정지"
+        ok, _ = deck.command("play")
+        assert ok and deck.status()["state"] == "재생 중"
+    finally:
+        deck.disconnect()
+        srv.close()

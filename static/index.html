@@ -211,6 +211,42 @@
                     border-radius:10px;background:#39466a;color:#fff;cursor:pointer;min-height:52px}
   .monswitch button.on{background:#dc2626;border-color:#dc2626}
   .monswitch .state{font-size:15px;color:#c6d2ea}
+  /* 하이퍼덱 탭 */
+  #pageHyper{flex-direction:column}
+  .hyperwrap{width:100%;min-width:0;display:flex;flex-direction:column;gap:14px}
+  .deckgrid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  @media (max-width:900px){.deckgrid{grid-template-columns:1fr}}
+  .deckcard{border:2px solid #d8dee9}
+  .deckcard.connected{border-color:#059669}
+  .deckcard.recording{border-color:#e02020;background:#fff5f5}
+  .deckcard h2{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .connpill{font-size:14px;font-weight:800;padding:4px 13px;border-radius:999px;
+            background:#e2e8f0;color:#64748b}
+  .connpill.on{background:#059669;color:#fff}
+  .deckstate{font-size:30px;font-weight:800;margin:12px 0 4px}
+  .deckstate.rec{color:#dc2626}.deckstate.play{color:#2563eb}
+  .deckmeta{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));
+            gap:8px 16px;margin-top:10px}
+  .deckmeta .item{font-size:14px;color:#44557a}
+  .deckmeta .item b{display:block;font-size:19px;color:#1c2433;margin-top:2px;
+                    word-break:break-all}
+  .deckbtns{display:flex;gap:10px;margin-top:16px;flex-wrap:wrap}
+  .deckbtns button{flex:1;min-width:130px;font-size:21px;font-weight:800;
+                   padding:17px 10px;border:0;border-radius:12px;cursor:pointer;
+                   min-height:60px;color:#fff}
+  .deckbtns .brec{background:#dc2626}
+  .deckbtns .bstop{background:#111827}
+  .deckbtns .bplay{background:#2563eb}
+  .deckbtns button:disabled{background:#cbd5e1;color:#64748b;cursor:not-allowed}
+  .xferbar{height:22px;background:#dbe2ef;border-radius:11px;overflow:hidden;margin-top:8px}
+  .xferbar>div{height:100%;width:0;background:#059669;transition:width .3s}
+  .hdfile{display:flex;gap:10px;align-items:center;padding:10px 12px;
+          border:1px solid #d8dee9;border-radius:10px;margin-bottom:8px;background:#fbfcfe}
+  .hdfile .meta{flex:1;min-width:0}
+  .hdfile .name{font-weight:700;word-break:break-all}
+  .hdfile .sub{font-size:13px;color:#5b6b8c}
+  .hdfile button{font-size:16px;font-weight:700;padding:11px 18px;border:0;
+                 border-radius:9px;background:#2563eb;color:#fff;cursor:pointer;min-height:48px}
 </style>
 </head>
 <body>
@@ -222,6 +258,7 @@
 <div class="tabs">
   <button id="tabPlay" class="on">▶ 재생</button>
   <button id="tabRec">● 녹화</button>
+  <button id="tabHyper">⏺ 하이퍼덱</button>
 </div>
 <main class="tabpage on" id="pagePlay">
   <section class="left">
@@ -550,6 +587,100 @@
       <div id="uploadJobs"><div class="note">아직 업로드한 파일이 없습니다.</div></div>
       <button class="wide" id="btnRetry" style="background:#475569">실패한 업로드 다시 시도</button>
     </div>
+    </div>
+  </section>
+</main>
+
+<main class="tabpage" id="pageHyper">
+  <section class="hyperwrap">
+    <div class="card">
+      <h2>⏺ 하이퍼덱 연결</h2>
+      <div class="note">PC 랜선 하나를 기가비트 허브(또는 공유기)에 꽂고 하이퍼덱 2대를
+        각각 연결하세요. 하이퍼덱 IP는 PC와 같은 대역으로 끝자리만 다르게 정하면 됩니다.
+        예: PC 192.168.100.10, 하이퍼덱 1은 192.168.100.11, 하이퍼덱 2는 192.168.100.12</div>
+    </div>
+    <div class="deckgrid">
+      <div class="card deckcard" id="deckCard1">
+        <h2><span class="chbadge">하이퍼덱 1</span><span class="connpill" id="hdConn1">연결 안 됨</span>
+          <span class="note" id="hdModel1" style="margin:0"></span></h2>
+        <label class="f">IP 주소</label>
+        <div class="row">
+          <input type="text" id="hdIp1" value="192.168.100.11" autocomplete="off">
+          <button id="btnHdConnect1">연결</button>
+          <button id="btnHdDisconnect1" style="background:#475569">해제</button>
+        </div>
+        <div class="deckstate" id="hdState1">연결 안 됨</div>
+        <span class="counter" id="hdTc1">--:--:--:--</span>
+        <div class="deckmeta">
+          <div class="item">남은 녹화 시간<b id="hdRemain1">-</b></div>
+          <div class="item">슬롯 상태<b id="hdSlot1">-</b></div>
+          <div class="item">볼륨<b id="hdVolume1">-</b></div>
+          <div class="item">영상 포맷<b id="hdFormat1">-</b></div>
+        </div>
+        <div class="deckbtns">
+          <button class="brec" id="btnHdRec1">● 녹화</button>
+          <button class="bstop" id="btnHdStop1">■ 정지</button>
+          <button class="bplay" id="btnHdPlay1">▶ 재생</button>
+        </div>
+        <div class="note" id="hdError1"></div>
+      </div>
+      <div class="card deckcard" id="deckCard2">
+        <h2><span class="chbadge">하이퍼덱 2</span><span class="connpill" id="hdConn2">연결 안 됨</span>
+          <span class="note" id="hdModel2" style="margin:0"></span></h2>
+        <label class="f">IP 주소</label>
+        <div class="row">
+          <input type="text" id="hdIp2" value="192.168.100.12" autocomplete="off">
+          <button id="btnHdConnect2">연결</button>
+          <button id="btnHdDisconnect2" style="background:#475569">해제</button>
+        </div>
+        <div class="deckstate" id="hdState2">연결 안 됨</div>
+        <span class="counter" id="hdTc2">--:--:--:--</span>
+        <div class="deckmeta">
+          <div class="item">남은 녹화 시간<b id="hdRemain2">-</b></div>
+          <div class="item">슬롯 상태<b id="hdSlot2">-</b></div>
+          <div class="item">볼륨<b id="hdVolume2">-</b></div>
+          <div class="item">영상 포맷<b id="hdFormat2">-</b></div>
+        </div>
+        <div class="deckbtns">
+          <button class="brec" id="btnHdRec2">● 녹화</button>
+          <button class="bstop" id="btnHdStop2">■ 정지</button>
+          <button class="bplay" id="btnHdPlay2">▶ 재생</button>
+        </div>
+        <div class="note" id="hdError2"></div>
+      </div>
+    </div>
+    <div class="card">
+      <h2>📤 하이퍼덱으로 파일 전송 (H.264 자동 변환)</h2>
+      <div class="note">파일을 고르고 전송을 누르면 H.264로 자동 변환한 뒤
+        FTP로 하이퍼덱에 보냅니다. 하이퍼덱은 HD422를 재생하지 못해 H.264로 바꿉니다.</div>
+      <label class="f">보낼 하이퍼덱</label>
+      <select id="hdUploadDeck">
+        <option value="1">하이퍼덱 1</option>
+        <option value="2">하이퍼덱 2</option>
+      </select>
+      <label class="f">파일 선택</label>
+      <input type="file" id="hdFile" accept="video/*,.mxf,.mp4,.mov,.mkv,.ts,.m2ts,.avi,.wmv,.mpg,.mpeg"
+             style="font-size:17px;padding:10px 0">
+      <label class="f">또는 이 PC의 파일 경로</label>
+      <input type="text" class="full" id="hdLocalPath" placeholder="예: D:\영상\뉴스.mxf">
+      <button class="wide" id="btnHdUpload">전송 (H.264 변환 후 보내기)</button>
+      <div id="hdJobs"></div>
+    </div>
+    <div class="card">
+      <h2>📥 하이퍼덱 파일 가져오기</h2>
+      <label class="f">가져올 하이퍼덱</label>
+      <div class="row">
+        <select id="hdDownloadDeck" style="flex:1">
+          <option value="1">하이퍼덱 1</option>
+          <option value="2">하이퍼덱 2</option>
+        </select>
+        <button id="btnHdFiles">파일 목록 새로고침</button>
+      </div>
+      <label class="f">저장 폴더 (비우면 recordings 폴더)</label>
+      <input type="text" class="full" id="hdDownloadFolder" placeholder="예: D:\하이퍼덱">
+      <div id="hdFileList" style="margin-top:12px">
+        <div class="note">파일 목록 새로고침을 누르면 하이퍼덱 안 파일이 보입니다.</div>
+      </div>
     </div>
   </section>
 </main>
@@ -1079,14 +1210,21 @@ $("btnStream").onclick = async () => {
 };
 
 /* 탭 */
-function showTab(rec){
-  $("pagePlay").classList.toggle("on", !rec);
-  $("pageRec").classList.toggle("on", rec);
-  $("tabPlay").classList.toggle("on", !rec);
-  $("tabRec").classList.toggle("on", rec);
+function showTab(name){
+  // 예전 호출 호환: true=녹화, false=재생
+  if (name === true) name = "rec";
+  if (name === false) name = "play";
+  $("pagePlay").classList.toggle("on", name === "play");
+  $("pageRec").classList.toggle("on", name === "rec");
+  $("pageHyper").classList.toggle("on", name === "hyper");
+  $("tabPlay").classList.toggle("on", name === "play");
+  $("tabRec").classList.toggle("on", name === "rec");
+  $("tabHyper").classList.toggle("on", name === "hyper");
+  if (name === "hyper") pollHyperDeck();
 }
-$("tabPlay").onclick = () => showTab(false);
-$("tabRec").onclick = () => showTab(true);
+$("tabPlay").onclick = () => showTab("play");
+$("tabRec").onclick = () => showTab("rec");
+$("tabHyper").onclick = () => showTab("hyper");
 
 /* 플레이리스트 저장/불러오기 */
 async function refreshPlaylists(){
@@ -1134,6 +1272,10 @@ async function loadSettings(){
   if (d.stream_channel) $("streamChannel").value = String(d.stream_channel);
   if (d.stream_bitrate) $("streamBitrate").value = String(d.stream_bitrate);
   $("streamRecordTogether").checked = !!d.stream_record_together;
+  if (d.hyperdeck1_ip) $("hdIp1").value = d.hyperdeck1_ip;
+  if (d.hyperdeck2_ip) $("hdIp2").value = d.hyperdeck2_ip;
+  if (d.hyperdeck_download_folder)
+    $("hdDownloadFolder").value = d.hyperdeck_download_folder;
   loadStorageDevices(d.storage_device || "");
   if (typeof refreshCapacity === "function") refreshCapacity();
 }
@@ -1396,6 +1538,147 @@ function stopPreview(ch){
     });
   });
 })();
+/* 하이퍼덱 탭: 2대 연결·상태·조작·파일 전송 */
+function escHtml(s){
+  return String(s ?? "").replace(/[&<>"']/g,
+    c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+function fmtRemain(sec){
+  if (sec === null || sec === undefined) return "-";
+  sec = Math.max(0, Math.floor(sec));
+  const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60),
+        s = sec % 60;
+  return (h ? h + "시간 " : "") + m + "분 " + String(s).padStart(2, "0") + "초";
+}
+function updateHyperDeckUI(d){
+  if (!d || !d.decks) return;
+  [1, 2].forEach(i => {
+    const st = d.decks[String(i)] || {};
+    const card = $("deckCard" + i);
+    card.classList.toggle("connected", !!st.connected);
+    card.classList.toggle("recording", st.state === "녹화 중");
+    const pill = $("hdConn" + i);
+    pill.textContent = st.connected ? "연결됨" : "연결 안 됨";
+    pill.classList.toggle("on", !!st.connected);
+    $("hdModel" + i).textContent = st.model || "";
+    const stateEl = $("hdState" + i);
+    stateEl.textContent = st.state || "연결 안 됨";
+    stateEl.className = "deckstate" +
+      (st.state === "녹화 중" ? " rec" : st.state === "재생 중" ? " play" : "");
+    $("hdTc" + i).textContent = st.timecode || "--:--:--:--";
+    $("hdRemain" + i).textContent = fmtRemain(st.remaining);
+    $("hdSlot" + i).textContent = st.slot_status || "-";
+    $("hdVolume" + i).textContent = st.volume || "-";
+    $("hdFormat" + i).textContent = st.video_format || "-";
+    $("hdError" + i).innerHTML = st.error
+      ? '<span class="warn">' + escHtml(st.error) + "</span>" : "";
+    ["Rec", "Stop", "Play"].forEach(a => {
+      $("btnHd" + a + i).disabled = !st.connected;
+    });
+  });
+  const jobs = d.hyperdeck_jobs || [];
+  $("hdJobs").innerHTML = jobs.slice().reverse().map(j =>
+    '<div style="margin-top:14px"><div style="font-size:16px;font-weight:700">' +
+    (j.direction === "upload" ? "📤 하이퍼덱 " + j.deck + "로 전송" :
+                               "📥 하이퍼덱 " + j.deck + "에서 가져오기") +
+    " · " + escHtml(j.name) + " · " + escHtml(j.phase) + " " + j.progress + "%" +
+    (j.error ? ' <span class="warn">' + escHtml(j.error) + "</span>" : "") +
+    (j.result && j.state === "완료" ? " · " + escHtml(j.result) : "") +
+    '</div><div class="xferbar"><div style="width:' + j.progress + '%"></div></div></div>'
+  ).join("");
+}
+async function pollHyperDeck(){
+  try {
+    const r = await fetch("/api/hyperdeck/status");
+    updateHyperDeckUI(await r.json());
+  } catch(e) {}
+}
+async function hdPost(path, body){
+  const r = await fetch(path, { method:"POST",
+    headers:{"Content-Type":"application/json"}, body:JSON.stringify(body) });
+  const d = await r.json();
+  updateHyperDeckUI(d);
+  return d;
+}
+[1, 2].forEach(i => {
+  $("btnHdConnect" + i).onclick = async () => {
+    $("hdError" + i).textContent = "연결 중…";
+    const d = await hdPost("/api/hyperdeck/connect",
+      { deck:i, ip:$("hdIp" + i).value.trim() });
+    if (!d.ok) $("hdError" + i).innerHTML =
+      '<span class="warn">' + escHtml(d.message) + "</span>";
+  };
+  $("btnHdDisconnect" + i).onclick = () =>
+    hdPost("/api/hyperdeck/disconnect", { deck:i });
+  [["Rec","record"],["Stop","stop"],["Play","play"]].forEach(([btn, action]) => {
+    $("btnHd" + btn + i).onclick = async () => {
+      const d = await hdPost("/api/hyperdeck/command", { deck:i, action });
+      if (!d.ok) $("hdError" + i).innerHTML =
+        '<span class="warn">' + escHtml(d.message) + "</span>";
+      pollHyperDeck();
+    };
+  });
+});
+$("btnHdUpload").onclick = async () => {
+  const deck = Number($("hdUploadDeck").value);
+  let path = $("hdLocalPath").value.trim();
+  const file = $("hdFile").files[0];
+  if (file) {
+    $("hdJobs").innerHTML = '<div class="note">파일을 프로그램으로 가져오는 중…</div>';
+    const r = await fetch("/api/upload?name=" + encodeURIComponent(file.name),
+      { method:"POST", body:file });
+    const d = await r.json();
+    if (!d.ok || !d.info) {
+      $("hdJobs").innerHTML = '<div class="note"><span class="warn">' +
+        "파일을 읽을 수 없습니다. 영상 파일인지 확인하세요.</span></div>";
+      return;
+    }
+    path = d.info.path;
+  }
+  if (!path) {
+    $("hdJobs").innerHTML = '<div class="note"><span class="warn">' +
+      "전송할 파일을 고르거나 PC 경로를 넣어 주세요.</span></div>";
+    return;
+  }
+  const d = await hdPost("/api/hyperdeck/upload", { deck, path });
+  if (!d.ok) $("hdJobs").innerHTML = '<div class="note"><span class="warn">' +
+    escHtml(d.message) + "</span></div>";
+  pollHyperDeck();
+};
+$("btnHdFiles").onclick = async () => {
+  const deck = Number($("hdDownloadDeck").value);
+  $("hdFileList").innerHTML = '<div class="note">파일 목록을 가져오는 중…</div>';
+  const r = await fetch("/api/hyperdeck/files?deck=" + deck);
+  const d = await r.json();
+  if (!d.ok) {
+    $("hdFileList").innerHTML = '<div class="note"><span class="warn">' +
+      escHtml(d.message) + "</span></div>";
+    return;
+  }
+  if (!d.files.length) {
+    $("hdFileList").innerHTML = '<div class="note">하이퍼덱에 파일이 없습니다.</div>';
+    return;
+  }
+  $("hdFileList").innerHTML = d.files.map(f =>
+    '<div class="hdfile"><div class="meta"><div class="name">' + escHtml(f.name) +
+    '</div><div class="sub">' + fmtBytes(f.size) + '</div></div>' +
+    '<button data-hd-download="' + escHtml(f.name) + '">가져오기</button></div>'
+  ).join("");
+  document.querySelectorAll("[data-hd-download]").forEach(btn => {
+    btn.onclick = async () => {
+      const res = await hdPost("/api/hyperdeck/download",
+        { deck, name:btn.dataset.hdDownload,
+          folder:$("hdDownloadFolder").value.trim() });
+      if (!res.ok) $("hdJobs").innerHTML =
+        '<div class="note"><span class="warn">' + escHtml(res.message) + "</span></div>";
+      pollHyperDeck();
+    };
+  });
+};
+setInterval(() => {
+  if ($("pageHyper").classList.contains("on")) pollHyperDeck();
+}, 1000);
+
 </script>
 </body>
 </html>

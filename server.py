@@ -8,6 +8,7 @@ Python 표준 라이브러리만 사용한다. 재생/녹화는 ffmpeg가 담당
 - 녹화: ffmpeg decklink 입력 장치로 SDI를 받아 H.264 MP4 또는
   XDCAM HD422 MXF로 저장한다. 덱링크가 없으면 안내만 하고 죽지 않는다.
 """
+import ftplib
 import json
 import os
 import queue
@@ -1323,6 +1324,15 @@ class Handler(BaseHTTPRequestHandler):
             })
         elif u.path == "/api/settings":
             self._json(load_settings())
+        elif u.path == "/api/hyperdeck/status":
+            self._json(HYPERDECKS.status())
+        elif u.path == "/api/hyperdeck/files":
+            try:
+                deck = int(q.get("deck", ["1"])[0])
+            except ValueError:
+                deck = 1
+            ok, msg, files = HYPERDECKS.list_files(deck)
+            self._json({"ok": ok, "message": msg, "files": files})
         elif u.path == "/api/stream/status":
             self._json(STREAMER.status())
         elif u.path == "/oauth/callback":
@@ -1679,6 +1689,41 @@ class Handler(BaseHTTPRequestHandler):
                 MONITOR.stop()
             ok, msg = OUTPUTTER.stop(d.get("kind", "play"))
             self._json({"ok": ok, "message": msg})
+        elif u.path == "/api/hyperdeck/connect":
+            d = self._body_json()
+            deck = d.get("deck", 1)
+            ip = (d.get("ip") or "").strip()
+            if deck not in (1, 2) or not ip:
+                self._json({"ok": False, "message": "하이퍼덱 번호와 IP를 넣어 주세요.",
+                            **HYPERDECKS.status()})
+                return
+            save_settings({f"hyperdeck{deck}_ip": ip})
+            ok, msg = HYPERDECKS.connect(deck, ip)
+            self._json({"ok": ok, "message": msg, **HYPERDECKS.status()})
+        elif u.path == "/api/hyperdeck/disconnect":
+            d = self._body_json()
+            ok, msg = HYPERDECKS.disconnect(d.get("deck", 1))
+            self._json({"ok": ok, "message": msg, **HYPERDECKS.status()})
+        elif u.path == "/api/hyperdeck/command":
+            d = self._body_json()
+            ok, msg = HYPERDECKS.command(d.get("deck", 1),
+                                         d.get("action", ""))
+            self._json({"ok": ok, "message": msg, **HYPERDECKS.status()})
+        elif u.path == "/api/hyperdeck/upload":
+            d = self._body_json()
+            ok, msg, job = HYPERDECKS.start_upload(
+                d.get("deck", 1), d.get("path", ""))
+            self._json({"ok": ok, "message": msg, "job": job,
+                        **HYPERDECKS.status()})
+        elif u.path == "/api/hyperdeck/download":
+            d = self._body_json()
+            folder = (d.get("folder") or "").strip()
+            if folder:
+                save_settings({"hyperdeck_download_folder": folder})
+            ok, msg, job = HYPERDECKS.start_download(
+                d.get("deck", 1), d.get("name", ""), folder)
+            self._json({"ok": ok, "message": msg, "job": job,
+                        **HYPERDECKS.status()})
         elif u.path == "/api/upload/retry":
             self._body_json()
             self._json({"ok": True, "retried": UPLOADER.retry_failed()})
@@ -1757,6 +1802,9 @@ DEFAULT_SETTINGS = {
     "stream_bitrate": 6000,   # 송출 비트레이트 kbps
     "stream_record_together": False,  # 송출 시작 때 녹화도 같이 시작
     "storage_device": "",     # 선택한 저장 장치 (내장/외장 하드/외장 SSD)
+    "hyperdeck1_ip": "192.168.100.11",  # 하이퍼덱 1 IP (같은 대역, 끝자리만 다르게)
+    "hyperdeck2_ip": "192.168.100.12",  # 하이퍼덱 2 IP
+    "hyperdeck_download_folder": "",     # 하이퍼덱에서 가져온 파일 저장 폴더
 }
 
 
@@ -1946,6 +1994,428 @@ def validate_ports(settings):
             return f"{used[dev]}와 {label}에 같은 포트가 배정됐습니다: {dev}"
         used[dev] = label
     return ""
+
+
+
+# --- 하이퍼덱 원격 제어 (TCP 9993 텍스트 프로토콜) + FTP 파일 전송 ---
+HYPERDECK_CONTROL_PORT = 9993
+# FTP 포트는 기본 21. 시험(모의 장비)에서는 환경변수로 바꿀 수 있다.
+HYPERDECK_FTP_PORT = int(os.environ.get("PLAYRECODER_HYPERDECK_FTP_PORT", "21"))
+HYPERDECK_TMP_DIR = BASE / "hyperdeck_tmp"
+
+
+def parse_hyperdeck_host(value):
+    """'192.168.100.11' 또는 '192.168.100.11:9993' -> (호스트, 제어 포트)."""
+    text = (value or "").strip()
+    if not text:
+        return "", HYPERDECK_CONTROL_PORT
+    if ":" in text:
+        host, _, port = text.rpartition(":")
+        if host and port.isdigit():
+            return host.strip(), int(port)
+    return text, HYPERDECK_CONTROL_PORT
+
+
+def _parse_protocol_block(lines):
+    """하이퍼덱 응답 블록을 (코드, 제목, {키: 값}, 원문 줄들)로 나눈다."""
+    if not lines:
+        return 0, "", {}, []
+    m = re.match(r"(\d{3})\s*(.*)", lines[0])
+    code = int(m.group(1)) if m else 0
+    title = (m.group(2) if m else lines[0]).rstrip(":").strip()
+    fields = {}
+    for line in lines[1:]:
+        if ":" in line:
+            k, _, v = line.partition(":")
+            fields[k.strip().lower()] = v.strip()
+    return code, title, fields, lines
+
+
+class HyperDeck:
+    """하이퍼덱 1대. TCP 9993으로 연결해 상태 조회와 녹화/재생/정지를 보낸다."""
+
+    def __init__(self, index):
+        self.index = index
+        self.lock = threading.RLock()
+        self.sock = None
+        self.rfile = None
+        self.host = ""
+        self.port = HYPERDECK_CONTROL_PORT
+        self.ip_text = ""
+        self.model = ""
+        self.connected = False
+        self.error = ""
+        self.state = "연결 안 됨"     # 녹화 중 / 재생 중 / 정지 / 연결 안 됨
+        self.raw_status = ""
+        self.timecode = ""
+        self.remaining = None         # 남은 녹화 시간(초)
+        self.slot_status = ""
+        self.volume = ""
+        self.video_format = ""
+        self.clip_name = ""
+
+    # -- 연결 ------------------------------------------------------------
+    def _close_locked(self):
+        for obj in (self.rfile, self.sock):
+            try:
+                if obj:
+                    obj.close()
+            except Exception:
+                pass
+        self.sock = self.rfile = None
+        self.connected = False
+
+    def connect(self, ip_text):
+        host, port = parse_hyperdeck_host(ip_text)
+        if not host:
+            return False, "IP 주소를 넣어 주세요. 예: 192.168.100.11"
+        with self.lock:
+            self._close_locked()
+            self.host, self.port, self.ip_text = host, port, ip_text.strip()
+            try:
+                self.sock = socket.create_connection((host, port), timeout=4)
+                self.sock.settimeout(4)
+                self.rfile = self.sock.makefile("r", encoding="utf-8",
+                                                errors="replace", newline="\n")
+                # 접속하면 500 connection info 블록이 먼저 온다
+                code, _t, fields, _l = _parse_protocol_block(self._read_block_locked())
+                self.model = fields.get("model", "")
+                self.connected = True
+                self.error = ""
+                self._refresh_locked()
+                return True, (f"하이퍼덱 {self.index} 연결됨: {host}"
+                              + (f" ({self.model})" if self.model else ""))
+            except Exception as e:
+                self._close_locked()
+                self.state = "연결 안 됨"
+                self.error = (f"연결 실패: {e}. 랜선·허브 연결과 IP 대역"
+                              "(PC와 같은 192.168.100.x, 끝자리만 다르게)을 확인하세요.")
+                return False, self.error
+
+    def disconnect(self):
+        with self.lock:
+            self._close_locked()
+            self.state = "연결 안 됨"
+            self.error = ""
+        return True, f"하이퍼덱 {self.index} 연결을 끊었습니다."
+
+    # -- 프로토콜 ----------------------------------------------------------
+    def _read_block_locked(self):
+        """빈 줄로 끝나는 응답 블록 한 개를 읽는다."""
+        lines = []
+        while True:
+            line = self.rfile.readline()
+            if not line:
+                raise ConnectionError("하이퍼덱 연결이 끊겼습니다.")
+            line = line.rstrip("\r\n")
+            if line == "":
+                if lines:
+                    return lines
+                continue
+            lines.append(line)
+
+    def _command_locked(self, command):
+        """명령을 보내고 응답 블록을 받는다. 비동기 알림(5xx)은 건너뛴다."""
+        if not self.connected or not self.sock:
+            raise ConnectionError("하이퍼덱이 연결되어 있지 않습니다. 먼저 연결하세요.")
+        self.sock.sendall((command + "\n").encode("utf-8"))
+        for _ in range(20):
+            code, title, fields, lines = _parse_protocol_block(
+                self._read_block_locked())
+            if 500 <= code < 600:
+                continue  # transport/slot 변경 알림 등
+            return code, title, fields, lines
+        raise ConnectionError("하이퍼덱 응답을 받지 못했습니다.")
+
+    def command(self, action):
+        cmds = {"record": "record", "play": "play", "stop": "stop"}
+        labels = {"record": "녹화", "play": "재생", "stop": "정지"}
+        if action not in cmds:
+            return False, "조작은 녹화/재생/정지 중 하나입니다."
+        with self.lock:
+            try:
+                code, _t, _f, _l = self._command_locked(cmds[action])
+                if code >= 400:
+                    return False, f"하이퍼덱이 {labels[action]} 명령을 거부했습니다. (응답 {code})"
+                time.sleep(0.2)
+                self._refresh_locked()
+                return True, f"하이퍼덱 {self.index} {labels[action]}"
+            except Exception as e:
+                self._close_locked()
+                self.state = "연결 안 됨"
+                self.error = str(e)
+                return False, f"{labels[action]} 실패: {e}"
+
+    def _refresh_locked(self):
+        """transport info + slot info로 상태·타임코드·남은 시간을 갱신한다."""
+        code, _t, f, _l = self._command_locked("transport info")
+        if code < 400:
+            raw = (f.get("status") or "").lower()
+            self.raw_status = raw
+            self.state = {"record": "녹화 중", "play": "재생 중",
+                          "stopped": "정지", "preview": "정지",
+                          "shuttle": "재생 중", "jog": "정지"}.get(raw, raw or "정지")
+            self.timecode = (f.get("display timecode") or f.get("timecode")
+                             or self.timecode)
+            self.clip_name = f.get("clip name", self.clip_name)
+        try:
+            code, _t, f, _l = self._command_locked("slot info")
+            if code < 400:
+                self.slot_status = f.get("status", self.slot_status)
+                self.volume = f.get("volume name", self.volume)
+                self.video_format = f.get("video format", self.video_format)
+                rec = f.get("recording time")
+                if rec is not None and str(rec).strip().isdigit():
+                    self.remaining = int(rec)
+        except Exception:
+            pass  # 슬롯 조회가 안 돼도 transport 상태는 유지
+
+    def status(self, refresh=True):
+        with self.lock:
+            if self.connected and refresh:
+                try:
+                    self._refresh_locked()
+                    self.error = ""
+                except Exception as e:
+                    self._close_locked()
+                    self.state = "연결 안 됨"
+                    self.error = f"연결이 끊겼습니다: {e}"
+            return {
+                "index": self.index, "ip": self.ip_text,
+                "connected": self.connected, "model": self.model,
+                "state": self.state, "raw_status": self.raw_status,
+                "timecode": self.timecode, "remaining": self.remaining,
+                "slot_status": self.slot_status, "volume": self.volume,
+                "video_format": self.video_format,
+                "clip_name": self.clip_name, "error": self.error,
+            }
+
+
+class HyperDeckManager:
+    """하이퍼덱 2대 + 파일 전송 작업(변환 후 FTP 업로드 / FTP 다운로드)."""
+
+    def __init__(self):
+        self.decks = {1: HyperDeck(1), 2: HyperDeck(2)}
+        self.jobs = []
+        self.jobs_lock = threading.Lock()
+        self._job_seq = 0
+
+    def _deck(self, index):
+        try:
+            return self.decks.get(int(index))
+        except (TypeError, ValueError):
+            return None
+
+    def status(self):
+        with self.jobs_lock:
+            jobs = [dict(j) for j in self.jobs[-10:]]
+        return {"decks": {str(i): d.status() for i, d in self.decks.items()},
+                "hyperdeck_jobs": jobs}
+
+    def connect(self, index, ip):
+        deck = self._deck(index)
+        return deck.connect(ip) if deck else (False, "하이퍼덱은 1 또는 2입니다.")
+
+    def disconnect(self, index):
+        deck = self._deck(index)
+        return deck.disconnect() if deck else (False, "하이퍼덱은 1 또는 2입니다.")
+
+    def command(self, index, action):
+        deck = self._deck(index)
+        return deck.command(action) if deck else (False, "하이퍼덱은 1 또는 2입니다.")
+
+    # -- FTP ---------------------------------------------------------------
+    def _ftp(self, deck):
+        host = deck.host
+        if not host:
+            settings = load_settings()
+            host, _p = parse_hyperdeck_host(
+                settings.get(f"hyperdeck{deck.index}_ip", ""))
+        if not host:
+            raise ConnectionError("하이퍼덱 IP가 없습니다. 먼저 IP를 넣고 연결하세요.")
+        ftp = ftplib.FTP()
+        ftp.connect(host, HYPERDECK_FTP_PORT, timeout=10)
+        ftp.login()  # 익명 로그인 (아이디·비밀번호 없음)
+        ftp.set_pasv(True)
+        return ftp
+
+    def list_files(self, index):
+        deck = self._deck(index)
+        if deck is None:
+            return False, "하이퍼덱은 1 또는 2입니다.", []
+        try:
+            ftp = self._ftp(deck)
+            try:
+                files = []
+                try:
+                    for name, facts in ftp.mlsd():
+                        if name in (".", ".."):
+                            continue
+                        if facts.get("type") == "dir":
+                            continue
+                        files.append({"name": name,
+                                      "size": int(facts.get("size") or 0)})
+                except Exception:
+                    for name in ftp.nlst():
+                        base = Path(name).name
+                        if base in (".", ".."):
+                            continue
+                        size = 0
+                        try:
+                            size = ftp.size(name) or 0
+                        except Exception:
+                            pass
+                        files.append({"name": base, "size": size})
+                files.sort(key=lambda x: x["name"])
+                return True, f"하이퍼덱 {index} 파일 {len(files)}개", files
+            finally:
+                try:
+                    ftp.quit()
+                except Exception:
+                    ftp.close()
+        except Exception as e:
+            return False, f"파일 목록 조회 실패: {e}", []
+
+    # -- 전송 작업 -----------------------------------------------------------
+    def _new_job(self, deck_index, direction, name):
+        with self.jobs_lock:
+            self._job_seq += 1
+            job = {"id": self._job_seq, "deck": deck_index,
+                   "direction": direction, "name": name,
+                   "phase": "준비 중", "progress": 0,
+                   "state": "진행 중", "error": "", "result": ""}
+            self.jobs.append(job)
+            self.jobs = self.jobs[-20:]
+            return job
+
+    def _update_job(self, job, **kw):
+        with self.jobs_lock:
+            job.update(kw)
+
+    def start_upload(self, index, path):
+        deck = self._deck(index)
+        if deck is None:
+            return False, "하이퍼덱은 1 또는 2입니다.", None
+        src = Path(path or "").expanduser()
+        if not src.is_file():
+            return False, "전송할 파일을 찾을 수 없습니다. 파일을 고르거나 PC 경로를 넣어 주세요.", None
+        job = self._new_job(deck.index, "upload", src.name)
+        threading.Thread(target=self._upload_worker, args=(deck, src, job),
+                         daemon=True).start()
+        return True, f"{src.name} 변환 후 하이퍼덱 {index}로 전송합니다.", dict(job)
+
+    def _convert_h264(self, src, job):
+        """하이퍼덱에서 재생되게 H.264 MP4로 변환한다. 진행률을 작업에 반영."""
+        HYPERDECK_TMP_DIR.mkdir(parents=True, exist_ok=True)
+        dest = HYPERDECK_TMP_DIR / (src.stem + ".mp4")
+        info = probe(src) or {}
+        duration = float(info.get("duration") or 0)
+        enc_args, _choice = h264_encoder_args(
+            load_settings().get("gpu", "auto"), "25M", realtime=False)
+        cmd = [FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
+               "-i", str(src),
+               "-vf", "scale='min(1920,iw)':'min(1080,ih)':"
+                      "force_original_aspect_ratio=decrease,"
+                      "pad=ceil(iw/2)*2:ceil(ih/2)*2,fps=30000/1001",
+               *enc_args, "-profile:v", "high",
+               "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+               "-movflags", "+faststart",
+               "-progress", "pipe:1", "-nostats", str(dest)]
+        self._update_job(job, phase="H.264 변환 중", progress=0)
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True)
+        tail = []
+        def _drain_err():
+            for line in proc.stderr:
+                tail.append(line.rstrip())
+        threading.Thread(target=_drain_err, daemon=True).start()
+        for line in proc.stdout:
+            m = re.match(r"out_time_ms=(\d+)", line.strip())
+            if m and duration > 0:
+                pct = min(99, int(int(m.group(1)) / 1_000_000 / duration * 100))
+                self._update_job(job, progress=pct)
+        proc.wait()
+        if proc.returncode != 0 or not dest.exists():
+            raise RuntimeError("H.264 변환 실패: "
+                               + (tail[-1] if tail else "ffmpeg 오류"))
+        return dest
+
+    def _upload_worker(self, deck, src, job):
+        try:
+            converted = self._convert_h264(src, job)
+            total = converted.stat().st_size
+            sent = [0]
+            self._update_job(job, phase="하이퍼덱으로 전송 중", progress=0,
+                             name=converted.name)
+            ftp = self._ftp(deck)
+            try:
+                def _cb(chunk):
+                    sent[0] += len(chunk)
+                    if total:
+                        self._update_job(
+                            job, progress=min(99, int(sent[0] / total * 100)))
+                with open(converted, "rb") as f:
+                    ftp.storbinary(f"STOR {converted.name}", f,
+                                   blocksize=262144, callback=_cb)
+            finally:
+                try:
+                    ftp.quit()
+                except Exception:
+                    ftp.close()
+            self._update_job(job, phase="전송 완료", progress=100,
+                             state="완료", result=converted.name)
+        except Exception as e:
+            self._update_job(job, phase="실패", state="실패", error=str(e))
+
+    def start_download(self, index, name, folder=""):
+        deck = self._deck(index)
+        if deck is None:
+            return False, "하이퍼덱은 1 또는 2입니다.", None
+        base = Path(name or "").name
+        if not base:
+            return False, "가져올 파일을 고르세요.", None
+        dest_dir = Path(folder or "").expanduser() if folder else BASE / "recordings"
+        if not dest_dir.is_absolute():
+            dest_dir = BASE / dest_dir
+        job = self._new_job(deck.index, "download", base)
+        threading.Thread(target=self._download_worker,
+                         args=(deck, base, dest_dir, job), daemon=True).start()
+        return True, f"하이퍼덱 {index}에서 {base} 가져옵니다.", dict(job)
+
+    def _download_worker(self, deck, name, dest_dir, job):
+        try:
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            dest = dest_dir / name
+            self._update_job(job, phase="하이퍼덱에서 가져오는 중", progress=0)
+            ftp = self._ftp(deck)
+            try:
+                total = 0
+                try:
+                    total = ftp.size(name) or 0
+                except Exception:
+                    pass
+                got = [0]
+                with open(dest, "wb") as f:
+                    def _cb(chunk):
+                        f.write(chunk)
+                        got[0] += len(chunk)
+                        if total:
+                            self._update_job(
+                                job, progress=min(99, int(got[0] / total * 100)))
+                    ftp.retrbinary(f"RETR {name}", _cb, blocksize=262144)
+            finally:
+                try:
+                    ftp.quit()
+                except Exception:
+                    ftp.close()
+            self._update_job(job, phase="가져오기 완료", progress=100,
+                             state="완료", result=str(dest))
+        except Exception as e:
+            self._update_job(job, phase="실패", state="실패", error=str(e))
+
+
+HYPERDECKS = HyperDeckManager()
+
 
 
 UPLOADER = Uploader()
