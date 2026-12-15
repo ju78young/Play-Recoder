@@ -38,7 +38,7 @@ UPLOAD_DIR = BASE / "uploads"
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "1.7.0")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "1.7.1")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -1969,20 +1969,149 @@ def schedule_server_shutdown():
     threading.Thread(target=_stop, daemon=True).start()
 
 
+def windows_desktop_dir():
+    """윈도우 바탕화면 실제 경로 (OneDrive로 옮겨진 경우 포함)."""
+    try:
+        import winreg
+        with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders") as key:
+            value, _ = winreg.QueryValueEx(key, "Desktop")
+        desktop = Path(os.path.expandvars(value))
+        if desktop.is_dir():
+            return desktop
+    except Exception:
+        pass
+    candidates = []
+    for var in ("USERPROFILE", "OneDrive", "OneDriveConsumer"):
+        base = os.environ.get(var)
+        if base:
+            candidates.append(Path(base) / "Desktop")
+    for candidate in candidates:
+        if candidate.is_dir():
+            return candidate
+    return candidates[0] if candidates else None
+
+
+def _ps_quote(value):
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def shortcut_powershell_script(shortcut, target):
+    """바탕화면 .lnk 바로가기를 만드는 PowerShell 명령."""
+    return (
+        "$s = (New-Object -ComObject WScript.Shell).CreateShortcut("
+        f"{_ps_quote(shortcut)}); "
+        f"$s.TargetPath = {_ps_quote(target)}; "
+        f"$s.WorkingDirectory = {_ps_quote(Path(target).parent)}; "
+        f"$s.IconLocation = {_ps_quote(str(target) + ',0')}; "
+        "$s.Description = 'Play-Recoder'; "
+        "$s.Save()")
+
+
+def ensure_desktop_shortcut(target=None, desktop=None, marker=None,
+                            runner=None):
+    """exe 첫 실행 때 바탕화면에 바로가기를 만든다. 실패해도 실행은 계속.
+
+    한 번 만든 뒤 사용자가 바로가기를 지우면 다시 만들지 않는다
+    (표식 파일에 만든 exe 경로를 적어 두고, exe 위치가 바뀐 경우에만 갱신).
+    """
+    if os.environ.get("PLAYRECODER_NO_SHORTCUT"):
+        return False, ""
+    if target is None:
+        if getattr(sys, "frozen", False):
+            target = Path(sys.executable).resolve()
+        elif (BASE / "Play-Recoder.exe").exists():
+            target = (BASE / "Play-Recoder.exe").resolve()
+        else:
+            return False, ""  # 개발용 python 실행에서는 만들지 않음
+    target = Path(target)
+    if desktop is None:
+        if os.name != "nt":
+            return False, ""
+        desktop = windows_desktop_dir()
+        if desktop is None:
+            return False, "바탕화면 폴더를 찾지 못해 바로가기를 만들지 못했습니다."
+    desktop = Path(desktop)
+    shortcut = desktop / "Play-Recoder.lnk"
+    marker = Path(marker) if marker else BASE / ".desktop_shortcut_done"
+    try:
+        if marker.read_text(encoding="utf-8").strip() == str(target):
+            return False, ""
+    except Exception:
+        pass
+    cmd = ["powershell", "-NoProfile", "-NonInteractive",
+           "-ExecutionPolicy", "Bypass", "-Command",
+           shortcut_powershell_script(shortcut, target)]
+    try:
+        if runner is None:
+            result = subprocess.run(cmd, capture_output=True, text=True,
+                                    timeout=15)
+        else:
+            result = runner(cmd)
+        if getattr(result, "returncode", 1) != 0 or not shortcut.exists():
+            return False, "바탕화면 바로가기를 만들지 못했습니다."
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(str(target), encoding="utf-8")
+    except Exception:
+        return False, "바탕화면 바로가기를 만들지 못했습니다."
+    return True, f"바탕화면에 바로가기를 만들었습니다: {shortcut}"
+
+
+def _os_open_url(url):
+    if os.name == "nt":
+        os.startfile(url)  # noqa: S606 - 기본 브라우저로 주소 열기
+        return True
+    opener = "open" if sys.platform == "darwin" else "xdg-open"
+    subprocess.Popen([opener, url], stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL)
+    return True
+
+
+def open_browser(url, opener=None, starter=None):
+    """기본 브라우저로 화면을 연다. 실패하면 OS 기본 연결로 한 번 더."""
+    if opener is None:
+        import webbrowser
+        opener = webbrowser.open_new_tab
+    try:
+        if opener(url):
+            return True
+    except Exception:
+        pass
+    try:
+        return bool((starter or _os_open_url)(url))
+    except Exception:
+        return False
+
+
 def main():
     global SERVER
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
-    SERVER = server
     url = f"http://127.0.0.1:{PORT}/"
-    print(f"Play-Recoder v{APP_VERSION}: {url}")
+    if "--no-shortcut" not in sys.argv:
+        _, message = ensure_desktop_shortcut()
+        if message:
+            print(message, flush=True)
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    except OSError as e:
+        import errno
+        if e.errno == errno.EADDRINUSE:
+            # 이미 실행 중이면 오류로 죽지 않고 기존 화면을 열어 준다
+            print(f"Play-Recoder가 이미 실행 중입니다: {url}", flush=True)
+            if "--no-browser" not in sys.argv:
+                open_browser(url)
+            return
+        raise
+    SERVER = server
+    print(f"Play-Recoder v{APP_VERSION}: {url}", flush=True)
     print(f"ffmpeg: {FFMPEG}")
     if "--no-browser" not in sys.argv:
-        try:
-            import webbrowser
-            webbrowser.open(url)
-        except Exception:
-            pass
+        def _open():
+            if not open_browser(url):
+                print(f"브라우저가 자동으로 열리지 않으면 {url} 를 직접 열어 주세요.")
+        # 서버가 듣기 시작한 뒤에 열어야 첫 화면이 바로 뜬다
+        threading.Timer(0.3, _open).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -2679,7 +2808,7 @@ UPLOADER = Uploader()
 UPDATE_PRESERVE = {
     "settings.json", "stream_key.txt", "oauth_client.json",
     "oauth_token.json", "playlists", "recordings", "uploads",
-    "hyperdeck_tmp", ".update", "__pycache__",
+    "hyperdeck_tmp", ".update", "__pycache__", ".desktop_shortcut_done",
 }
 UPDATE_CHECK_INTERVAL = 600  # 확인 결과 캐시(초). 수동 확인은 강제
 

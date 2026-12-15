@@ -19,3 +19,4 @@ oauth_client.json
 oauth_token.json
 hyperdeck_tmp/
 .update/
+.desktop_shortcut_done

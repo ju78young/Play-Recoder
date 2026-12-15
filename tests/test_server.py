@@ -501,3 +501,56 @@ def test_trim_segment():
     assert "overflow-y:auto" in html and "keepScroll" in html
     # 재생 중 탐색기 드래그 추가: 재생 중인 항목 위치를 경로로 다시 찾는다
     assert "playingItem" in html and "application/x-play-recoder-files" in html
+
+
+def test_desktop_shortcut_created_once_and_deletion_respected():
+    # exe 첫 실행: 바탕화면 바로가기 생성, 지운 뒤에는 다시 안 만듦
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        exe = root / "Play-Recoder.exe"
+        exe.write_bytes(b"MZ")
+        desktop = root / "Desktop"
+        desktop.mkdir()
+        marker = root / ".desktop_shortcut_done"
+        calls = []
+
+        class R:
+            returncode = 0
+
+        def fake_runner(cmd):
+            calls.append(cmd)
+            (desktop / "Play-Recoder.lnk").write_bytes(b"lnk")
+            return R()
+
+        ok, _ = server.ensure_desktop_shortcut(
+            target=exe, desktop=desktop, marker=marker, runner=fake_runner)
+        assert ok and (desktop / "Play-Recoder.lnk").exists()
+        assert "WScript.Shell" in calls[0][-1]
+        assert str(exe) in calls[0][-1]
+        # 사용자가 바로가기를 지워도 다음 실행에서 되살리지 않는다
+        (desktop / "Play-Recoder.lnk").unlink()
+        ok, _ = server.ensure_desktop_shortcut(
+            target=exe, desktop=desktop, marker=marker, runner=fake_runner)
+        assert not ok and len(calls) == 1
+        assert not (desktop / "Play-Recoder.lnk").exists()
+    # 경로에 작은따옴표가 있어도 PowerShell 명령이 깨지지 않는다
+    script = server.shortcut_powershell_script(
+        "C:\\Users\\o'brien\\Desktop\\Play-Recoder.lnk",
+        "C:\\o'brien\\Play-Recoder.exe")
+    assert "o''brien" in script
+
+
+def test_open_browser_falls_back_to_os():
+    opened = []
+    assert server.open_browser(
+        "http://127.0.0.1:8090/",
+        opener=lambda url: False,
+        starter=lambda url: opened.append(url) or True)
+    assert opened == ["http://127.0.0.1:8090/"]
+
+    def boom(url):
+        raise OSError("no browser")
+
+    assert server.open_browser("http://x/", opener=boom,
+                               starter=lambda url: True)
+    assert not server.open_browser("http://x/", opener=boom, starter=boom)
