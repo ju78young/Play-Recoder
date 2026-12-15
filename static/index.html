@@ -1,0 +1,579 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>플레이리스트 플레이어 · VCR</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:"Malgun Gothic","Apple SD Gothic Neo",sans-serif;
+         background:#eef1f6; color:#1c2433; }
+  header { display:flex; align-items:center; gap:14px; padding:12px 18px;
+           background:#fff; border-bottom:1px solid #d8dee9; }
+  header h1 { font-size:22px; margin:0; }
+  .rec-ind { display:none; align-items:center; gap:8px; font-weight:700; color:#c81e1e; }
+  .rec-ind.on { display:flex; }
+  .rec-dot { width:16px; height:16px; border-radius:50%; background:#e02020;
+             animation:blink 1s steps(2) infinite; }
+  @keyframes blink { 50% { opacity:.25; } }
+  main { display:flex; gap:14px; padding:14px; align-items:flex-start; }
+  .left { flex:1 1 auto; min-width:0; }
+  .right { width:380px; flex:0 0 380px; display:flex; flex-direction:column; gap:14px; }
+  .card { background:#fff; border:1px solid #d8dee9; border-radius:14px; padding:14px; }
+  video { width:100%; aspect-ratio:16/9; background:#000; border-radius:10px; }
+  .now { font-size:19px; font-weight:700; margin:10px 2px 2px; word-break:break-all; }
+  .counter { font-family:Consolas,monospace; font-size:34px; font-weight:700;
+             background:#101623; color:#7dffb0; border-radius:8px;
+             padding:4px 16px; display:inline-block; letter-spacing:2px; }
+  .counter small { font-size:18px; color:#9fb4d8; }
+  .progress { height:16px; background:#dbe2ef; border-radius:8px; margin:12px 0 4px;
+              cursor:pointer; position:relative; }
+  .progress > div { height:100%; width:0; background:#2563eb; border-radius:8px; }
+  /* VCR 조작부 */
+  .vcr { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-top:12px;
+         background:#20293d; border-radius:14px; padding:16px; }
+  .vcr button { font-size:20px; font-weight:700; border:0; border-radius:10px;
+                padding:14px 18px; background:#39466a; color:#fff; cursor:pointer;
+                min-width:74px; }
+  .vcr button:hover { background:#46598a; }
+  .vcr button:active { transform:translateY(1px); }
+  .vcr .play { background:#2563eb; font-size:26px; padding:14px 30px; }
+  .vcr .stop { background:#111827; }
+  .vcr .recbtn { background:#3a3f52; border-radius:50%; width:74px; height:74px;
+                  padding:0; font-size:15px; }
+  .vcr .recbtn .dot { display:block; width:30px; height:30px; margin:0 auto 2px;
+                       border-radius:50%; background:#e02020; }
+  .vcr .recbtn.recording { background:#5b1a1a; outline:3px solid #e02020; }
+  .vcr select { font-size:18px; padding:12px; border-radius:10px; border:0; }
+  .vcr .lbl { color:#c6d2ea; font-size:15px; width:100%; margin-bottom:-4px; }
+  .jog { display:flex; gap:10px; align-items:center; }
+  h2 { font-size:19px; margin:0 0 10px; }
+  .row { display:flex; gap:8px; }
+  .row input[type=text] { flex:1; font-size:17px; padding:11px; border:1px solid #b9c4d8;
+                          border-radius:9px; min-width:0; }
+  .row button, .wide { font-size:17px; font-weight:700; padding:11px 16px; border:0;
+                       border-radius:9px; background:#2563eb; color:#fff; cursor:pointer; }
+  .wide { width:100%; margin-top:8px; }
+  .drop { border:2px dashed #9db2d4; border-radius:10px; padding:16px; text-align:center;
+          color:#44557a; font-size:16px; margin-top:10px; background:#f6f9ff; }
+  .drop.over { background:#dbeafe; }
+  #list { list-style:none; margin:10px 0 0; padding:0; max-height:52vh; overflow:auto; }
+  #list li { display:flex; gap:10px; align-items:center; padding:11px 10px;
+             border:1px solid #d8dee9; border-radius:10px; margin-bottom:8px;
+             background:#fbfcfe; cursor:grab; }
+  #list li.playing { background:#dbeafe; border-color:#2563eb; }
+  #list li.dragging { opacity:.45; }
+  #list .grip { color:#8a97b3; font-size:20px; }
+  #list .meta { flex:1; min-width:0; }
+  #list .name { font-size:16px; font-weight:700; word-break:break-all; }
+  #list .sub { font-size:13px; color:#5b6b8c; }
+  #list .del { border:0; background:#eef1f6; border-radius:8px; font-size:16px;
+               padding:7px 10px; cursor:pointer; }
+  label.f { display:block; font-size:15px; font-weight:700; margin:12px 0 5px; }
+  select, input[type=text].full { width:100%; font-size:17px; padding:11px;
+    border:1px solid #b9c4d8; border-radius:9px; }
+  .note { font-size:14px; color:#5b6b8c; margin-top:8px; line-height:1.5; }
+  .warn { color:#b45309; font-weight:700; }
+  .check { display:flex; gap:8px; align-items:center; font-size:16px; margin-top:12px; }
+  .check input { width:20px; height:20px; }
+  #msg { min-height:22px; font-size:15px; margin-top:8px; color:#33415e; }
+  .tabs { display:flex; gap:8px; padding:12px 14px 0; }
+  .tabs button { font-size:20px; font-weight:700; padding:13px 34px; border:1px solid #c4cede;
+                 border-bottom:0; border-radius:12px 12px 0 0; background:#dfe6f2; cursor:pointer; }
+  .tabs button.on { background:#fff; color:#2563eb; }
+  .tabpage { display:none; }
+  .tabpage.on { display:block; }
+  .bigrec { display:flex; align-items:center; gap:16px; margin:14px 0; }
+  .bigrec button { width:110px; height:110px; border-radius:50%; border:0; cursor:pointer;
+                   background:#3a3f52; color:#fff; font-size:18px; font-weight:700; }
+  .bigrec button .dot { display:block; width:44px; height:44px; margin:0 auto 4px;
+                        border-radius:50%; background:#e02020; }
+  .bigrec button.recording { background:#5b1a1a; outline:4px solid #e02020; }
+  .upjob { display:flex; justify-content:space-between; gap:10px; padding:9px 10px;
+           border:1px solid #d8dee9; border-radius:9px; margin-bottom:7px; font-size:15px; }
+  @media (max-width:900px){ main{flex-direction:column} .right{width:100%;flex:none} }
+</style>
+</head>
+<body>
+<header>
+  <h1>플레이리스트 플레이어</h1>
+  <div class="rec-ind" id="recInd"><span class="rec-dot"></span>녹화 중 <span id="recElapsed">00:00:00</span></div>
+</header>
+<div class="tabs">
+  <button id="tabPlay" class="on">▶ 재생</button>
+  <button id="tabRec">● 녹화</button>
+</div>
+<main class="tabpage on" id="pagePlay">
+  <section class="left">
+    <div class="card">
+      <video id="video" playsinline></video>
+      <div class="now" id="nowTitle">재생할 파일을 목록에서 고르세요</div>
+      <div style="margin-top:8px"><span class="counter"><span id="counter">0:00:00</span> <small>/ <span id="dur">0:00:00</span></small></span></div>
+      <div class="progress" id="progress"><div id="bar"></div></div>
+
+      <div class="vcr">
+        <div class="lbl">VCR 조작부</div>
+        <button id="btnPrev" title="이전 파일">⏮ 이전</button>
+        <button id="btnRew" title="되감기 10초">◀◀ -10초</button>
+        <button class="play" id="btnPlay">▶ 재생</button>
+        <button id="btnPause">⏸ 일시정지</button>
+        <button class="stop" id="btnStop">⏹ 정지</button>
+        <button id="btnFf" title="빨리감기 10초">+10초 ▶▶</button>
+        <button id="btnNext" title="다음 파일">다음 ⏭</button>
+        <button class="recbtn" id="btnRec"><span class="dot"></span>녹화</button>
+        <div class="lbl">조그 (시간 미세 조정)</div>
+        <div class="jog">
+          <button data-seek="-60">-1분</button>
+          <button data-seek="-10">-10초</button>
+          <button data-seek="-1">-1초</button>
+          <button data-seek="1">+1초</button>
+          <button data-seek="10">+10초</button>
+          <button data-seek="60">+1분</button>
+        </div>
+        <select id="speed" title="재생 속도">
+          <option value="0.5">0.5배속</option>
+          <option value="0.75">0.75배속</option>
+          <option value="1" selected>1배속</option>
+          <option value="1.25">1.25배속</option>
+          <option value="1.5">1.5배속</option>
+          <option value="2">2배속</option>
+        </select>
+        <button id="btnFull">⛶ 전체화면</button>
+        <button id="btnPlayOut">📺 재생 출력</button>
+        <button id="btnMonitorOut">🖥 모니터 출력</button>
+      </div>
+      <div id="msg"></div>
+    </div>
+  </section>
+
+  <aside class="right">
+    <div class="card">
+      <h2>동영상 목록</h2>
+      <div class="row">
+        <input type="text" id="folder" placeholder="폴더 경로 예: D:\영상">
+        <button id="btnScan">폴더 불러오기</button>
+      </div>
+      <div class="drop" id="drop">파일을 여기에 끌어다 놓아도 됩니다</div>
+      <ul id="list"></ul>
+      <div class="note">끌어서 순서 변경 · 두 번 눌러 재생 · 끝나면 다음 파일 자동 재생</div>
+      <label class="f">플레이리스트 저장 / 불러오기</label>
+      <div class="row">
+        <input type="text" id="plName" placeholder="목록 이름">
+        <button id="btnPlSave">저장</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <select id="plList" style="flex:1"></select>
+        <button id="btnPlLoad">불러오기</button>
+      </div>
+    </div>
+
+  </aside>
+</main>
+<main class="tabpage" id="pageRec">
+  <section class="left">
+    <div class="card">
+      <h2>덱링크 녹화</h2>
+      <div class="bigrec">
+        <button id="btnRec2"><span class="dot"></span>녹화</button>
+        <div>
+          <div style="font-size:19px;font-weight:700" id="recState">녹화 대기</div>
+          <div class="note">빨간 버튼을 누르면 녹화 시작, 다시 누르면 정지합니다.</div>
+        </div>
+      </div>
+      <label class="f">입력 장치</label>
+      <select id="device"></select>
+      <div class="note" id="deviceNote"></div>
+      <button class="wide" id="btnDevices" style="background:#475569">장치 다시 찾기</button>
+      <label class="f">저장 코덱</label>
+      <select id="codec">
+        <option value="h264">H.264 (MP4)</option>
+        <option value="xdcam">소니 XDCAM HD422 (MXF)</option>
+      </select>
+      <label class="f">저장 폴더</label>
+      <input type="text" class="full" id="recFolder" placeholder="예: D:\녹화">
+      <label class="f">파일 이름 (비우면 날짜·시간)</label>
+      <input type="text" class="full" id="recName" placeholder="예: 뉴스녹화">
+      <label class="check"><input type="checkbox" id="addAfter" checked>
+        녹화 끝나면 목록에 바로 추가</label>
+      <div class="note">재생 탭 VCR 조작부의 빨간 녹화 버튼으로도 시작·정지할 수 있습니다.</div>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <h2>덱링크 포트 배정</h2>
+      <div class="note">Duo 2 기준 4포트 중 3개를 씁니다. 같은 포트를 두 곳에 배정할 수 없습니다.</div>
+      <label class="f">녹화 입력 1</label>
+      <select id="portRecordIn"></select>
+      <label class="f">재생 출력 1</label>
+      <select id="portPlayOut"></select>
+      <label class="f">모니터 출력 1</label>
+      <select id="portMonitorOut"></select>
+      <label class="f">모니터에 내보낼 화면</label>
+      <select id="monitorSource">
+        <option value="play">재생 화면</option>
+        <option value="record">녹화 입력 (들어오는 신호)</option>
+      </select>
+      <button class="wide" id="btnPortsSave">포트 배정 저장</button>
+      <div class="note" id="portMsg"></div>
+      <div class="note">모니터 출력을 녹화 입력으로 두면 녹화 중에도 입력 신호를
+        별도 모니터로 볼 수 있습니다. 단, 녹화와 같은 입력 포트를 동시에 여는 것은
+        카드·드라이버에 따라 막힐 수 있어 실기 확인이 필요합니다.</div>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <h2>구글 드라이브 자동 업로드</h2>
+      <label class="check"><input type="checkbox" id="driveOn">
+        녹화 끝나면 드라이브에 자동 업로드</label>
+      <label class="f">rclone 원격 이름 (rclone config로 연결한 이름)</label>
+      <input type="text" class="full" id="rcloneRemote" placeholder="gdrive:">
+      <label class="f">드라이브 폴더</label>
+      <input type="text" class="full" id="driveFolder" placeholder="SDI녹화">
+      <button class="wide" id="btnDriveSave">설정 저장</button>
+      <div class="note" id="rcloneNote"></div>
+      <label class="f">업로드 상태</label>
+      <div id="uploadJobs"><div class="note">아직 업로드한 파일이 없습니다.</div></div>
+      <button class="wide" id="btnRetry" style="background:#475569">실패한 업로드 다시 시도</button>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const video = $("video");
+let items = [];        // {path,name,duration,codec,width,height}
+let current = -1;
+let offset = 0;        // 스트림 시작 지점(초)
+let seeking = false;
+
+function fmt(s){
+  s = Math.max(0, Math.floor(s || 0));
+  const h = Math.floor(s/3600), m = Math.floor(s%3600/60), sec = s%60;
+  return h + ":" + String(m).padStart(2,"0") + ":" + String(sec).padStart(2,"0");
+}
+function msg(t){ $("msg").textContent = t || ""; }
+function cur(){ return items[current]; }
+function pos(){ return offset + (video.currentTime || 0); }
+
+function render(){
+  const ul = $("list"); ul.innerHTML = "";
+  items.forEach((it, i) => {
+    const li = document.createElement("li");
+    li.draggable = true; li.dataset.i = i;
+    if (i === current) li.className = "playing";
+    li.innerHTML = `<span class="grip">☰</span>
+      <div class="meta"><div class="name"></div>
+      <div class="sub">${fmt(it.duration)} · ${it.codec || ""} ${it.width ? it.width+"×"+it.height : ""}</div></div>
+      <button class="del" title="목록에서 빼기">✕</button>`;
+    li.querySelector(".name").textContent = (i+1) + ". " + it.name;
+    li.addEventListener("dblclick", () => play(i, 0));
+    li.querySelector(".del").addEventListener("click", e => {
+      e.stopPropagation();
+      items.splice(i, 1);
+      if (current > i) current--;
+      else if (current === i) current = -1;
+      render();
+    });
+    li.addEventListener("dragstart", e => {
+      li.classList.add("dragging");
+      e.dataTransfer.setData("text/plain", String(i));
+    });
+    li.addEventListener("dragend", () => li.classList.remove("dragging"));
+    li.addEventListener("dragover", e => e.preventDefault());
+    li.addEventListener("drop", e => {
+      e.preventDefault(); e.stopPropagation();
+      const from = Number(e.dataTransfer.getData("text/plain"));
+      if (Number.isNaN(from) || from === i) return;
+      const playingPath = cur() ? cur().path : null;
+      const [moved] = items.splice(from, 1);
+      items.splice(i, 0, moved);
+      if (playingPath) current = items.findIndex(x => x.path === playingPath);
+      render();
+    });
+    ul.appendChild(li);
+  });
+}
+
+function play(i, startAt){
+  if (i < 0 || i >= items.length) return;
+  current = i; offset = startAt || 0;
+  const it = items[i];
+  $("nowTitle").textContent = it.name;
+  $("dur").textContent = fmt(it.duration);
+  video.src = "/stream?path=" + encodeURIComponent(it.path) + "&t=" + offset;
+  video.playbackRate = Number($("speed").value);
+  video.play().catch(()=>{});
+  render();
+}
+function seekTo(t){
+  const it = cur(); if (!it) return;
+  t = Math.min(Math.max(0, t), Math.max(0, it.duration - 0.5));
+  seeking = true;
+  play(current, t);
+  setTimeout(()=> seeking=false, 600);
+}
+function seekBy(d){ if (cur()) seekTo(pos() + d); }
+
+$("btnPlay").onclick = () => {
+  if (!cur()) { if (items.length) play(0, 0); return; }
+  if (!video.src) play(current, offset); else video.play();
+};
+$("btnPause").onclick = () => video.pause();
+$("btnStop").onclick = () => {
+  video.pause(); video.removeAttribute("src"); video.load();
+  offset = 0; $("counter").textContent = fmt(0); $("bar").style.width = "0";
+};
+$("btnPrev").onclick = () => { if (current > 0) play(current - 1, 0); };
+$("btnNext").onclick = () => { if (current < items.length - 1) play(current + 1, 0); };
+$("btnRew").onclick = () => seekBy(-10);
+$("btnFf").onclick = () => seekBy(10);
+document.querySelectorAll("[data-seek]").forEach(b =>
+  b.onclick = () => seekBy(Number(b.dataset.seek)));
+$("speed").onchange = () => video.playbackRate = Number($("speed").value);
+$("btnFull").onclick = () => {
+  if (video.requestFullscreen) video.requestFullscreen();
+};
+$("progress").onclick = e => {
+  const it = cur(); if (!it || !it.duration) return;
+  const r = $("progress").getBoundingClientRect();
+  seekTo(it.duration * (e.clientX - r.left) / r.width);
+};
+video.addEventListener("timeupdate", () => {
+  $("counter").textContent = fmt(pos());
+  const it = cur();
+  if (it && it.duration) $("bar").style.width = (pos() / it.duration * 100) + "%";
+});
+video.addEventListener("ended", () => {
+  if (seeking) return;
+  if (current < items.length - 1) play(current + 1, 0);
+  else msg("목록 재생이 끝났습니다.");
+});
+video.addEventListener("error", () => { if (cur()) msg("재생 오류: 파일을 읽을 수 없습니다."); });
+
+async function scan(){
+  const folder = $("folder").value.trim();
+  if (!folder) { msg("폴더 경로를 넣어 주세요."); return; }
+  msg("폴더 읽는 중…");
+  const r = await fetch("/api/scan?folder=" + encodeURIComponent(folder));
+  const d = await r.json();
+  if (d.error) { msg(d.error); return; }
+  const have = new Set(items.map(x => x.path));
+  let added = 0;
+  d.files.forEach(f => { if (!have.has(f.path)) { items.push(f); added++; } });
+  render();
+  msg(added + "개 파일을 목록에 넣었습니다.");
+}
+$("btnScan").onclick = scan;
+$("folder").addEventListener("keydown", e => { if (e.key === "Enter") scan(); });
+
+const drop = $("drop");
+["dragenter","dragover"].forEach(ev => drop.addEventListener(ev, e => {
+  e.preventDefault(); drop.classList.add("over");
+}));
+["dragleave","drop"].forEach(ev => drop.addEventListener(ev, e => {
+  e.preventDefault(); drop.classList.remove("over");
+}));
+drop.addEventListener("drop", async e => {
+  for (const file of e.dataTransfer.files) {
+    msg(file.name + " 올리는 중…");
+    const r = await fetch("/api/upload?name=" + encodeURIComponent(file.name),
+      { method:"POST", body:file });
+    const d = await r.json();
+    if (d.ok && d.info) items.push(d.info);
+  }
+  render(); msg("파일을 목록에 넣었습니다.");
+});
+
+/* 녹화 */
+let recording = false;
+async function loadDevices(){
+  const r = await fetch("/api/decklink/devices");
+  const d = await r.json();
+  const sel = $("device"); sel.innerHTML = "";
+  d.devices.forEach(name => {
+    const o = document.createElement("option");
+    o.value = name; o.textContent = name; sel.appendChild(o);
+  });
+  const test = document.createElement("option");
+  test.value = "__test__"; test.textContent = "테스트 신호 (덱링크 없을 때 확인용)";
+  sel.appendChild(test);
+  ["portRecordIn","portPlayOut","portMonitorOut"].forEach(id => {
+    const s = $(id); const prev = s.value; s.innerHTML = "";
+    const none = document.createElement("option");
+    none.value = ""; none.textContent = "(사용 안 함)"; s.appendChild(none);
+    d.devices.forEach(name => {
+      const o = document.createElement("option");
+      o.value = name; o.textContent = name; s.appendChild(o);
+    });
+    const t = document.createElement("option");
+    t.value = "__test__"; t.textContent = "테스트 (하드웨어 없이 확인)";
+    s.appendChild(t);
+    if (prev) s.value = prev;
+  });
+  loadPorts();
+  $("deviceNote").innerHTML = d.note
+    ? '<span class="warn">' + d.note + "</span>" : "";
+}
+$("btnDevices").onclick = loadDevices;
+
+async function toggleRecord(){
+  if (!recording) {
+    const body = {
+      device: $("device").value,
+      codec: $("codec").value,
+      folder: $("recFolder").value.trim() || "recordings",
+      name: $("recName").value.trim()
+    };
+    const r = await fetch("/api/record/start", { method:"POST",
+      headers:{"Content-Type":"application/json"}, body:JSON.stringify(body) });
+    const d = await r.json();
+    msg(d.ok ? "녹화 시작: " + d.outfile : d.message);
+  } else {
+    const r = await fetch("/api/record/stop", { method:"POST",
+      headers:{"Content-Type":"application/json"}, body:"{}" });
+    const d = await r.json();
+    msg(d.message + (d.outfile ? " " + d.outfile : ""));
+    if (d.ok && d.info && $("addAfter").checked) { items.push(d.info); render(); }
+  }
+  pollRecord();
+}
+$("btnRec").onclick = toggleRecord;
+
+async function pollRecord(){
+  try {
+    const r = await fetch("/api/record/status");
+    const d = await r.json();
+    recording = d.recording;
+    $("recInd").classList.toggle("on", recording);
+    $("btnRec").classList.toggle("recording", recording);
+    $("btnRec2").classList.toggle("recording", recording);
+    $("recState").textContent = recording ? "녹화 중 " + fmt(d.elapsed) : "녹화 대기";
+    if (recording) $("recElapsed").textContent = fmt(d.elapsed);
+  } catch(e) {}
+}
+setInterval(pollRecord, 1000);
+loadDevices(); pollRecord(); render();
+
+/* 탭 */
+function showTab(rec){
+  $("pagePlay").classList.toggle("on", !rec);
+  $("pageRec").classList.toggle("on", rec);
+  $("tabPlay").classList.toggle("on", !rec);
+  $("tabRec").classList.toggle("on", rec);
+}
+$("tabPlay").onclick = () => showTab(false);
+$("tabRec").onclick = () => showTab(true);
+$("btnRec2").onclick = toggleRecord;
+
+/* 플레이리스트 저장/불러오기 */
+async function refreshPlaylists(){
+  const r = await fetch("/api/playlist/list");
+  const d = await r.json();
+  const sel = $("plList"); sel.innerHTML = "";
+  d.playlists.forEach(n => {
+    const o = document.createElement("option");
+    o.value = n; o.textContent = n; sel.appendChild(o);
+  });
+}
+$("btnPlSave").onclick = async () => {
+  const name = $("plName").value.trim();
+  if (!name) { msg("플레이리스트 이름을 넣어 주세요."); return; }
+  const r = await fetch("/api/playlist/save", { method:"POST",
+    headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({ name, paths:items.map(x=>x.path) }) });
+  const d = await r.json(); msg(d.message); refreshPlaylists();
+};
+$("btnPlLoad").onclick = async () => {
+  const name = $("plList").value;
+  if (!name) { msg("불러올 플레이리스트가 없습니다."); return; }
+  const r = await fetch("/api/playlist/load?name=" + encodeURIComponent(name));
+  const d = await r.json();
+  if (d.error) { msg(d.error); return; }
+  items = d.files; current = -1; render();
+  msg(name + " 불러왔습니다." + (d.missing.length ? " 없는 파일 " + d.missing.length + "개는 뺐습니다." : ""));
+};
+refreshPlaylists();
+
+/* 드라이브 설정/업로드 상태 */
+async function loadSettings(){
+  const r = await fetch("/api/settings");
+  const d = await r.json();
+  $("driveOn").checked = !!d.drive_enabled;
+  $("rcloneRemote").value = d.rclone_remote || "gdrive:";
+  $("driveFolder").value = d.drive_folder || "";
+}
+$("btnDriveSave").onclick = async () => {
+  await fetch("/api/settings", { method:"POST",
+    headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({ drive_enabled:$("driveOn").checked,
+      rclone_remote:$("rcloneRemote").value.trim(),
+      drive_folder:$("driveFolder").value.trim() }) });
+  msg("드라이브 설정을 저장했습니다.");
+};
+$("btnRetry").onclick = async () => {
+  const r = await fetch("/api/upload/retry", { method:"POST",
+    headers:{"Content-Type":"application/json"}, body:"{}" });
+  const d = await r.json();
+  msg(d.retried ? d.retried + "개 다시 업로드합니다." : "실패한 업로드가 없습니다.");
+  pollUploads();
+};
+async function pollUploads(){
+  try {
+    const r = await fetch("/api/upload/status");
+    const d = await r.json();
+    $("rcloneNote").innerHTML = d.rclone ? "" :
+      '<span class="warn">rclone이 설치되어 있지 않습니다. rclone을 설치하고 터미널에서 rclone config로 구글 드라이브를 연결한 뒤, 그 원격 이름을 위에 넣어 주세요. 연결 전에도 로컬 저장은 정상 동작합니다.</span>';
+    if (!d.jobs.length) return;
+    $("uploadJobs").innerHTML = d.jobs.slice().reverse().map(j =>
+      '<div class="upjob"><span>' + j.name + '</span><b>' + j.state +
+      (j.error ? ' <span class="warn">' + j.error + '</span>' : '') + '</b></div>').join("");
+  } catch(e) {}
+}
+setInterval(pollUploads, 2000);
+loadSettings(); pollUploads();
+
+/* 덱링크 포트 배정/출력 */
+async function loadPorts(){
+  const r = await fetch("/api/settings");
+  const d = await r.json();
+  $("portRecordIn").value = d.port_record_in || "";
+  $("portPlayOut").value = d.port_play_out || "";
+  $("portMonitorOut").value = d.port_monitor_out || "";
+  $("monitorSource").value = d.monitor_source || "play";
+  if (d.port_record_in) $("device").value = d.port_record_in;
+}
+$("btnPortsSave").onclick = async () => {
+  const r = await fetch("/api/settings", { method:"POST",
+    headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({
+      port_record_in:$("portRecordIn").value,
+      port_play_out:$("portPlayOut").value,
+      port_monitor_out:$("portMonitorOut").value,
+      monitor_source:$("monitorSource").value }) });
+  const d = await r.json();
+  $("portMsg").innerHTML = d.ok
+    ? "포트 배정을 저장했습니다."
+    : '<span class="warn">' + d.message + "</span>";
+  if (d.ok && $("portRecordIn").value) $("device").value = $("portRecordIn").value;
+};
+let outState = { play:false, monitor:false };
+async function toggleOutput(kind, btn){
+  if (!outState[kind]) {
+    const it = cur();
+    const r = await fetch("/api/output/start", { method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({ kind, path: it ? it.path : "", t: pos() }) });
+    const d = await r.json();
+    msg(d.message);
+    outState[kind] = d.ok;
+  } else {
+    const r = await fetch("/api/output/stop", { method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({ kind }) });
+    const d = await r.json();
+    msg(d.message);
+    outState[kind] = false;
+  }
+  btn.style.outline = outState[kind] ? "3px solid #22c55e" : "";
+}
+$("btnPlayOut").onclick = e => toggleOutput("play", e.currentTarget);
+$("btnMonitorOut").onclick = e => toggleOutput("monitor", e.currentTarget);
+</script>
+</body>
+</html>

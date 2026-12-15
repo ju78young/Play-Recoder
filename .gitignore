@@ -1,0 +1,16 @@
+__pycache__/
+settings.json
+playlists/
+uploads/
+recordings/
+*.mxf
+*.mp4
+ffmpeg.exe
+ffprobe.exe
+rclone.exe
+ffmpeg
+ffprobe
+rclone
+dist/
+build/
+*.spec
