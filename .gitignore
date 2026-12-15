@@ -14,3 +14,6 @@ rclone
 dist/
 build/
 *.spec
+stream_key.txt
+oauth_client.json
+oauth_token.json

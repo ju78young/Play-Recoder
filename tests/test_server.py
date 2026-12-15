@@ -94,3 +94,37 @@ def test_validate_ports_two_record_inputs():
     assert server.validate_ports(base) == ""
     dup = {**base, "port_record_in2": "A"}
     assert "녹화 입력 2" in server.validate_ports(dup)
+
+
+def test_stream_requires_recording_and_hides_key():
+    ok, msg = server.STREAMER.start(1, "secret-key-123", False, 6000)
+    assert not ok and "녹화를 먼저" in msg
+    assert "secret-key-123" not in msg
+    assert "secret-key-123" not in str(server.STREAMER.status())
+    ok, msg = server.STREAMER.start(1, "k", False, 1234)
+    assert not ok and "비트레이트" in msg
+
+
+def test_stream_key_saved_separately_not_in_settings():
+    old_key, old_settings = server.STREAM_KEY_FILE, server.SETTINGS_FILE
+    with tempfile.TemporaryDirectory() as d:
+        server.STREAM_KEY_FILE = Path(d) / "stream_key.txt"
+        server.SETTINGS_FILE = Path(d) / "settings.json"
+        try:
+            server.save_stream_key("abcd-1234")
+            assert server.load_saved_stream_key() == "abcd-1234"
+            if os.name != "nt":
+                assert oct(server.STREAM_KEY_FILE.stat().st_mode)[-3:] == "600"
+            server.save_settings({"stream_channel": 2, "stream_bitrate": 9000})
+            assert "abcd-1234" not in server.SETTINGS_FILE.read_text(encoding="utf-8")
+            assert server.STREAMER.status()["has_saved_key"] is True
+            assert "abcd-1234" not in str(server.STREAMER.status())
+            server.clear_saved_stream_key()
+            assert server.load_saved_stream_key() == ""
+        finally:
+            server.STREAM_KEY_FILE, server.SETTINGS_FILE = old_key, old_settings
+
+def test_list_storage_devices():
+    devs = server.list_storage_devices()
+    assert devs and all(d["free"] >= 0 and d["total"] > 0 for d in devs)
+    assert all(d["path"] and d["label"] for d in devs)

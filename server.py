@@ -18,7 +18,9 @@ import subprocess
 import sys
 import threading
 import time
+import secrets
 import urllib.parse
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -31,6 +33,14 @@ PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 모니터 출력 프로세스 연결 19201/19202 (둘 다 127.0.0.1 전용)
 MONITOR_FEED_BASE = 19100
 MONITOR_OUT_BASE = 19200
+# 유튜브 RTMP 송출 주소. 시험 때는 환경변수로 null/파일 출력으로 바꿀 수 있다.
+STREAM_RTMP_BASE = os.environ.get(
+    "PLAYRECODER_STREAM_RTMP", "rtmp://a.rtmp.youtube.com/live2")
+STREAM_KEY_FILE = BASE / "stream_key.txt"  # 설정 파일과 분리, 권한 600으로 저장
+OAUTH_CLIENT_FILE = BASE / "oauth_client.json"  # 사용자가 넣는 OAuth 클라이언트, 권한 600
+OAUTH_TOKEN_FILE = BASE / "oauth_token.json"    # 구글 로그인 토큰, 권한 600
+OAUTH_SCOPE = "https://www.googleapis.com/auth/youtube.readonly"
+STREAM_BITRATES_KBPS = (3000, 4500, 6000, 9000, 12000)
 
 
 def find_ffmpeg(name):
@@ -332,6 +342,49 @@ def h264_encoder_args(gpu, bitrate="25M", realtime=False, codec="h264"):
              "-pix_fmt", "yuv420p"], "cpu")
 
 
+def list_storage_devices():
+    """녹화 저장 장치 목록: 내장 디스크 + 외장 하드/SSD.
+
+    윈도우는 드라이브 문자, 맥은 /Volumes, 리눅스는 /media·/mnt 마운트를
+    찾는다. 같은 장치(st_dev)는 한 번만 보여준다.
+    """
+    cands = []  # (경로, 이름)
+    if os.name == "nt":
+        import string
+        for letter in string.ascii_uppercase:
+            root = f"{letter}:\\"
+            if os.path.exists(root):
+                cands.append((root, f"{letter}: 드라이브"))
+    elif sys.platform == "darwin":
+        cands.append(("/", "내장 디스크"))
+        vols = Path("/Volumes")
+        if vols.is_dir():
+            for v in sorted(vols.iterdir()):
+                cands.append((str(v), v.name))
+    else:
+        cands.append(("/", "내장 디스크"))
+        for base in ("/media", "/mnt", "/run/media"):
+            bp = Path(base)
+            if not bp.is_dir():
+                continue
+            for v in sorted(bp.rglob("*")):
+                if v.is_dir() and len(v.parts) <= len(bp.parts) + 2:
+                    cands.append((str(v), v.name))
+    devices, seen = [], set()
+    for path, label in cands:
+        try:
+            dev = os.stat(path).st_dev
+            usage = shutil.disk_usage(path)
+        except OSError:
+            continue
+        if dev in seen and path != "/":
+            continue
+        seen.add(dev)
+        devices.append({"path": path, "label": label,
+                        "free": usage.free, "total": usage.total})
+    return devices
+
+
 class Recorder:
     """채널 하나를 녹화한다. 2채널 동시 녹화는 Recorder 두 개로 한다.
 
@@ -506,12 +559,13 @@ class Recorder:
             # 녹화 파이프라인은 건드리지 않고 모니터 프로세스만 갈아끼운다.
             monitor_device = (monitor_device or "").strip()
             monitor_error = ""
-            monitor_feed = bool(monitor_device)
-            if monitor_feed:
-                ok_feed, feed_err = FEED_BROKERS[self.channel].ensure()
-                if not ok_feed:
-                    monitor_feed = False
-                    monitor_error = feed_err
+            # 피드는 모니터 출력과 유튜브 송출이 함께 쓴다. 송출을 녹화
+            # 도중에 켤 수 있게 모니터 포트 배정과 무관하게 항상 만든다.
+            monitor_feed = True
+            ok_feed, feed_err = FEED_BROKERS[self.channel].ensure()
+            if not ok_feed:
+                monitor_feed = False
+                monitor_error = feed_err
 
             w, h = RESOLUTIONS.get(resolution, RESOLUTIONS["hd"])
             if codec == "xdcam":
@@ -544,7 +598,7 @@ class Recorder:
                     f"[v0]{rec_scale}[vrec];"
                     "[v1]scale='min(1280,iw)':-2[vprev]")
             if monitor_feed:
-                filt += ";[v2]scale='min(1280,iw)':-2[vmon]"
+                filt += ";[v2]scale='min(1920,iw)':-2[vmon]"
             prev_enc, _u = h264_encoder_args(gpu, "8M", realtime=True)
             cmd = [FFMPEG, "-hide_banner", "-y", *src,
                    "-filter_complex", filt,
@@ -561,7 +615,7 @@ class Recorder:
             if monitor_feed:
                 # 3) 모니터 피드: 선택된 채널만 모니터 출력 프로세스가 받아
                 # 덱링크 모니터 포트로 내보낸다 (전환해도 녹화는 그대로)
-                mon_enc, _u2 = h264_encoder_args(gpu, "8M", realtime=True)
+                mon_enc, _u2 = h264_encoder_args(gpu, "12M", realtime=True)
                 cmd += ["-map", "[vmon]", "-map", "[a2]", *mon_enc,
                         "-g", "30", "-sc_threshold", "0",
                         "-c:a", "aac", "-b:a", "128k", "-ar", "48000",
@@ -637,18 +691,18 @@ RECORDERS = {1: Recorder(1), 2: Recorder(2)}
 RECORDER = RECORDERS[1]  # 기존 코드 호환용 (채널 1)
 
 class FeedBroker:
-    """채널 하나의 모니터 피드를 중계한다.
+    """채널 하나의 피드(모니터·송출 공용)를 중계한다.
 
-    녹화 ffmpeg가 MPEG-TS 피드를 여기로 보내고(항상 받아서 버리거나 전달),
-    모니터 출력 프로세스가 연결하면 그쪽으로 흘려보낸다. 모니터가 없거나
-    채널을 전환해도 녹화 쪽은 막히지 않는다.
+    녹화 ffmpeg가 MPEG-TS 피드를 여기로 보내고, 모니터 출력 프로세스와
+    유튜브 송출 프로세스가 각각 연결해 받아 간다. 받는 쪽이 느리거나
+    없어도 녹화 쪽이 막히지 않게, 연결마다 큐를 두고 넘치면 버린다.
     """
 
     def __init__(self, channel):
         self.channel = channel
         self.in_sock = None
         self.out_sock = None
-        self.client = None
+        self.clients = {}   # conn -> queue
         self.lock = threading.Lock()
         self.started = False
 
@@ -671,7 +725,7 @@ class FeedBroker:
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         s.bind(("127.0.0.1", port))
-        s.listen(2)
+        s.listen(4)
         return s
 
     def _accept_feed(self):
@@ -689,14 +743,32 @@ class FeedBroker:
                 conn, _ = self.out_sock.accept()
             except OSError:
                 return
-            conn.settimeout(2)
+            conn.settimeout(5)
+            q = queue.Queue(maxsize=200)
             with self.lock:
-                old, self.client = self.client, conn
-            if old is not None:
-                try:
-                    old.close()
-                except OSError:
-                    pass
+                self.clients[conn] = q
+            threading.Thread(target=self._client_writer, args=(conn, q),
+                             daemon=True).start()
+
+    def _drop_client(self, conn):
+        with self.lock:
+            self.clients.pop(conn, None)
+        try:
+            conn.close()
+        except OSError:
+            pass
+
+    def _client_writer(self, conn, q):
+        try:
+            while True:
+                data = q.get(timeout=30)
+                if data is None:
+                    break
+                conn.sendall(data)
+        except Exception:
+            pass
+        finally:
+            self._drop_client(conn)
 
     def _pump(self, conn):
         try:
@@ -705,19 +777,12 @@ class FeedBroker:
                 if not data:
                     break
                 with self.lock:
-                    client = self.client
-                if client is None:
-                    continue  # 모니터가 없으면 버린다 (녹화는 안 막힘)
-                try:
-                    client.sendall(data)
-                except OSError:
-                    with self.lock:
-                        if self.client is client:
-                            self.client = None
+                    queues = list(self.clients.values())
+                for q in queues:
                     try:
-                        client.close()
-                    except OSError:
-                        pass
+                        q.put_nowait(data)
+                    except queue.Full:
+                        pass  # 느린 쪽은 버린다 (녹화·다른 쪽 보호)
         except OSError:
             pass
         finally:
@@ -878,6 +943,285 @@ class MonitorManager:
 MONITOR = MonitorManager()
 
 
+def load_saved_stream_key():
+    try:
+        return STREAM_KEY_FILE.read_text(encoding="utf-8").strip()
+    except Exception:
+        return ""
+
+
+def save_stream_key(key):
+    """스트림 키는 설정 파일에 넣지 않고 별도 파일에 권한 600으로 저장한다."""
+    STREAM_KEY_FILE.write_text(key.strip() + "\n", encoding="utf-8")
+    try:
+        os.chmod(STREAM_KEY_FILE, 0o600)
+    except OSError:
+        pass
+
+
+def clear_saved_stream_key():
+    try:
+        STREAM_KEY_FILE.unlink()
+    except OSError:
+        pass
+
+
+def _save_private_json(path, data):
+    path.write_text(json.dumps(data), encoding="utf-8")
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def _load_private_json(path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def oauth_redirect_uri():
+    return f"http://127.0.0.1:{PORT}/oauth/callback"
+
+
+def oauth_status():
+    """자격증명 값은 절대 내보내지 않고 설정 여부만 알린다."""
+    client = _load_private_json(OAUTH_CLIENT_FILE)
+    token = _load_private_json(OAUTH_TOKEN_FILE)
+    return {"has_client": bool(client.get("client_id")
+                               and client.get("client_secret")),
+            "connected": bool(token.get("refresh_token")
+                              or token.get("access_token")),
+            "redirect_uri": oauth_redirect_uri()}
+
+
+_OAUTH_STATES = set()
+
+
+def oauth_auth_url():
+    client = _load_private_json(OAUTH_CLIENT_FILE)
+    if not client.get("client_id") or not client.get("client_secret"):
+        return ""
+    state = secrets.token_urlsafe(24)
+    _OAUTH_STATES.add(state)
+    q = urllib.parse.urlencode({
+        "client_id": client["client_id"],
+        "redirect_uri": oauth_redirect_uri(),
+        "response_type": "code",
+        "scope": OAUTH_SCOPE,
+        "access_type": "offline",
+        "prompt": "consent",
+        "state": state})
+    return "https://accounts.google.com/o/oauth2/v2/auth?" + q
+
+
+def _oauth_token_request(form):
+    data = urllib.parse.urlencode(form).encode()
+    req = urllib.request.Request(
+        "https://oauth2.googleapis.com/token", data=data,
+        headers={"Content-Type": "application/x-www-form-urlencoded"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def oauth_exchange_code(code):
+    client = _load_private_json(OAUTH_CLIENT_FILE)
+    token = _oauth_token_request({
+        "code": code, "client_id": client.get("client_id", ""),
+        "client_secret": client.get("client_secret", ""),
+        "redirect_uri": oauth_redirect_uri(),
+        "grant_type": "authorization_code"})
+    old = _load_private_json(OAUTH_TOKEN_FILE)
+    if not token.get("refresh_token") and old.get("refresh_token"):
+        token["refresh_token"] = old["refresh_token"]
+    _save_private_json(OAUTH_TOKEN_FILE, token)
+    return token
+
+
+def oauth_access_token():
+    token = _load_private_json(OAUTH_TOKEN_FILE)
+    if token.get("access_token") and token.get("expires_at", 0) > time.time() + 60:
+        return token["access_token"]
+    if not token.get("refresh_token"):
+        return token.get("access_token", "")
+    client = _load_private_json(OAUTH_CLIENT_FILE)
+    fresh = _oauth_token_request({
+        "refresh_token": token["refresh_token"],
+        "client_id": client.get("client_id", ""),
+        "client_secret": client.get("client_secret", ""),
+        "grant_type": "refresh_token"})
+    token.update(fresh)
+    token["expires_at"] = time.time() + int(fresh.get("expires_in", 3600))
+    _save_private_json(OAUTH_TOKEN_FILE, token)
+    return token.get("access_token", "")
+
+
+def oauth_fetch_stream_key():
+    """유튜브 liveStreams에서 스트림 키를 가져와 저장한다. 키 값은 반환하지 않는다."""
+    access = oauth_access_token()
+    if not access:
+        return False, "구글 로그인이 필요합니다."
+    q = urllib.parse.urlencode(
+        {"part": "cdn,snippet,status", "mine": "true"})
+    req = urllib.request.Request(
+        "https://www.googleapis.com/youtube/v3/liveStreams?" + q,
+        headers={"Authorization": "Bearer " + access})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            data = json.loads(r.read().decode("utf-8"))
+    except Exception as e:
+        return False, f"스트림 키를 가져오지 못했습니다: {e}"
+    for item in data.get("items", []):
+        key = (item.get("cdn", {}).get("ingestionInfo", {})
+               .get("streamName", "")).strip()
+        if key:
+            save_stream_key(key)
+            return True, "유튜브 스트림 키를 가져와 저장했습니다. (••••••••)"
+    return False, ("유튜브 채널에 스트림이 없습니다. 유튜브 스튜디오에서 "
+                   "라이브 스트림을 먼저 만들어 주세요.")
+
+
+class StreamManager:
+    """OBS처럼 녹화 중인 채널 신호를 나눠 유튜브로 RTMP 송출한다.
+
+    입력을 다시 열지 않고 녹화 파이프라인 피드(FeedBroker)를 받아
+    GPU 가속 H.264로 인코딩해 보낸다. 녹화 파일 인코딩과 분리돼 있어
+    송출을 켜고 꺼도 녹화는 끊기지 않는다.
+    스트림 키는 메모리에만 두고 상태·오류 메시지에 절대 내보내지 않는다.
+    """
+
+    def __init__(self):
+        self.proc = None
+        self.channel = 0
+        self.bitrate_kbps = 6000
+        self.started = 0.0
+        self.error = ""
+        self._key = ""
+        self.lock = threading.Lock()
+
+    def status(self):
+        with self.lock:
+            running = self.proc is not None and self.proc.poll() is None
+            return {"streaming": running,
+                    "channel": self.channel if running else 0,
+                    "elapsed": (time.time() - self.started) if running else 0,
+                    "bitrate_kbps": self.bitrate_kbps,
+                    "has_saved_key": bool(load_saved_stream_key()),
+                    "oauth": oauth_status(),
+                    "error": self.error}
+
+    def _sanitize(self, text):
+        if self._key:
+            text = text.replace(self._key, "***")
+        return text
+
+    def start(self, channel, stream_key="", save_key=False,
+              bitrate_kbps=6000, gpu="auto"):
+        with self.lock:
+            if self.proc is not None and self.proc.poll() is None:
+                return False, f"이미 채널 {self.channel} 송출 중입니다."
+            if channel not in RECORDERS:
+                return False, "채널은 1 또는 2입니다."
+            try:
+                bitrate_kbps = int(bitrate_kbps)
+            except (TypeError, ValueError):
+                bitrate_kbps = 6000
+            if bitrate_kbps not in STREAM_BITRATES_KBPS:
+                return False, "송출 비트레이트를 목록에서 골라 주세요."
+            rec = RECORDERS[channel]
+            if rec.proc is None or rec.proc.poll() is not None:
+                return False, (f"채널 {channel} 녹화를 먼저 시작하세요. "
+                               "녹화 중인 신호를 나눠 송출합니다.")
+            if not rec.monitor_feed:
+                return False, "송출 피드가 없습니다. 녹화를 다시 시작해 주세요."
+            key = (stream_key or "").strip() or load_saved_stream_key()
+            if not key:
+                return False, "유튜브 스트림 키를 넣어 주세요."
+            if save_key:
+                save_stream_key(key)
+            else:
+                clear_saved_stream_key()
+            self._key = key
+            venc, _used = h264_encoder_args(
+                gpu, f"{bitrate_kbps}k", realtime=True)
+            src = ["-fflags", "nobuffer", "-flags", "low_delay",
+                   "-probesize", "1000000", "-analyzeduration", "1000000",
+                   "-i", f"tcp://127.0.0.1:{MONITOR_OUT_BASE + channel}"]
+            base = STREAM_RTMP_BASE.strip()
+            if base == "null":
+                dest = ["-f", "null", "-"]          # 시험용 널 출력
+            elif base.startswith("file:"):
+                dest = ["-f", "flv", base[5:]]       # 시험용 파일 출력
+            else:
+                dest = ["-f", "flv", "-flvflags", "no_duration_filesize",
+                        base.rstrip("/") + "/" + key]
+            cmd = [FFMPEG, "-hide_banner", "-loglevel", "error", *src,
+                   *venc, "-g", "60", "-keyint_min", "60",
+                   "-sc_threshold", "0",
+                   "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2",
+                   *dest]
+            try:
+                proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
+                                        stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.PIPE)
+            except Exception as e:
+                return False, f"ffmpeg 실행 실패: {e}"
+            self.proc = proc
+            self.channel = channel
+            self.bitrate_kbps = bitrate_kbps
+            self.started = time.time()
+            self.error = ""
+            threading.Thread(target=self._watch, args=(proc,),
+                             daemon=True).start()
+            time.sleep(1.0)
+            if proc.poll() is not None:
+                err = self._sanitize(self.error).strip().splitlines()
+                self.proc = None
+                self.channel = 0
+                return False, ("송출 시작 실패: "
+                               + (err[-1] if err else
+                                  "스트림 키와 인터넷 연결을 확인하세요."))
+            return True, f"채널 {channel} 유튜브 송출을 시작했습니다."
+
+    def stop(self, reason=""):
+        with self.lock:
+            proc, self.proc = self.proc, None
+            channel, self.channel = self.channel, 0
+            self._key = ""
+        if proc is None or proc.poll() is not None:
+            return False, "송출 중이 아닙니다."
+        try:
+            proc.stdin.write(b"q")
+            proc.stdin.flush()
+            proc.wait(timeout=8)
+        except Exception:
+            proc.kill()
+        return True, reason or f"채널 {channel} 송출을 멈췄습니다."
+
+    def on_record_stop(self, channel):
+        st = self.status()
+        if st["streaming"] and st["channel"] == channel:
+            return self.stop(f"채널 {channel} 녹화가 끝나 송출도 멈췄습니다.")
+        return False, ""
+
+    def _watch(self, proc):
+        tail = []
+        try:
+            for line in proc.stderr:
+                tail.append(self._sanitize(
+                    line.decode("utf-8", "replace")).rstrip())
+                tail = tail[-10:]
+        except Exception:
+            pass
+        with self.lock:
+            if tail and self.proc is proc:
+                self.error = "\n".join(tail)
+
+
+STREAMER = StreamManager()
+
+
 def stream_cmd(path, start, resolution="hd", gpu="auto"):
     info = probe(path) or {}
     vf = []
@@ -956,6 +1300,8 @@ class Handler(BaseHTTPRequestHandler):
                         "sources": sources, "note": note})
         elif u.path == "/api/gpu":
             self._json(detect_gpu())
+        elif u.path == "/api/storage/devices":
+            self._json({"devices": list_storage_devices()})
         elif u.path == "/api/record/capacity":
             self._json(record_capacity(q.get("codec", ["h264"])[0],
                                        q.get("resolution", ["hd"])[0],
@@ -968,9 +1314,37 @@ class Handler(BaseHTTPRequestHandler):
                 "recording": bool(running),
                 "elapsed": max((c["elapsed"] for c in running), default=0),
                 "monitor": MONITOR.status(),
+                "stream": STREAMER.status(),
             })
         elif u.path == "/api/settings":
             self._json(load_settings())
+        elif u.path == "/api/stream/status":
+            self._json(STREAMER.status())
+        elif u.path == "/oauth/callback":
+            code = q.get("code", [""])[0]
+            state = q.get("state", [""])[0]
+            if not code or state not in _OAUTH_STATES:
+                text = "구글 로그인이 취소됐거나 상태가 맞지 않습니다. 창을 닫고 다시 시도해 주세요."
+            else:
+                _OAUTH_STATES.discard(state)
+                try:
+                    oauth_exchange_code(code)
+                    ok, text = oauth_fetch_stream_key()
+                    if ok:
+                        text = ("구글 로그인 완료. 유튜브 스트림 키를 가져와 "
+                                "저장했습니다. 이 창을 닫고 프로그램으로 돌아가세요.")
+                except Exception as e:
+                    text = f"구글 로그인 처리 실패: {e}"
+            data = ("<!DOCTYPE html><html lang=\"ko\"><meta charset=\"utf-8\">"
+                    "<title>유튜브 로그인</title>"
+                    "<body style=\"font-family:sans-serif;padding:40px;"
+                    "font-size:20px;line-height:1.6\"><h1>유튜브 로그인</h1><p>"
+                    + text + "</p></body></html>").encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
         elif u.path == "/api/output/status":
             status = OUTPUTTER.status()
             mon = MONITOR.status()
@@ -1154,6 +1528,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             ok, msg, outfile = rec.stop()
             if ok:
+                STREAMER.on_record_stop(ch)
                 # 모니터로 나가던 채널이면 다른 채널로 넘기거나 출력 정지
                 MONITOR.on_record_stop(
                     ch, load_settings().get("port_monitor_out", ""))
@@ -1168,6 +1543,86 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": ok, "message": msg, "channel": ch,
                         "outfile": outfile,
                         "info": info, "upload_queued": uploaded})
+        elif u.path == "/api/stream/start":
+            d = self._body_json()
+            st = load_settings()
+            ch = d.get("channel", 1)
+            ok, msg = STREAMER.start(
+                ch, d.get("stream_key", ""), bool(d.get("save_key")),
+                d.get("bitrate_kbps", 6000), d.get("gpu", st["gpu"]))
+            if ok:
+                save_settings({"stream_channel": ch,
+                               "stream_bitrate": STREAMER.bitrate_kbps})
+            self._json({"ok": ok, "message": msg,
+                        "stream": STREAMER.status()})
+        elif u.path == "/api/stream/stop":
+            self._body_json()
+            ok, msg = STREAMER.stop()
+            self._json({"ok": ok, "message": msg,
+                        "stream": STREAMER.status()})
+        elif u.path == "/api/stream/key":
+            d = self._body_json()
+            if d.get("action") == "delete":
+                clear_saved_stream_key()
+                self._json({"ok": True, "message": "저장된 스트림 키를 삭제했습니다.",
+                            "stream": STREAMER.status()})
+            else:
+                key = (d.get("stream_key") or "").strip()
+                if not key:
+                    self._json({"ok": False, "message": "스트림 키를 넣어 주세요.",
+                                "stream": STREAMER.status()})
+                else:
+                    save_stream_key(key)
+                    self._json({"ok": True,
+                                "message": "스트림 키를 저장했습니다. (••••••••)",
+                                "stream": STREAMER.status()})
+        elif u.path == "/api/oauth/client":
+            d = self._body_json()
+            if d.get("action") == "delete":
+                for f in (OAUTH_CLIENT_FILE, OAUTH_TOKEN_FILE):
+                    try:
+                        f.unlink()
+                    except OSError:
+                        pass
+                self._json({"ok": True, "message": "OAuth 설정과 로그인을 지웠습니다.",
+                            "stream": STREAMER.status()})
+            else:
+                cid = (d.get("client_id") or "").strip()
+                secret = (d.get("client_secret") or "").strip()
+                if not cid or not secret:
+                    self._json({"ok": False,
+                                "message": "OAuth 클라이언트 ID와 시크릿을 넣어 주세요.",
+                                "stream": STREAMER.status()})
+                else:
+                    _save_private_json(OAUTH_CLIENT_FILE,
+                                       {"client_id": cid,
+                                        "client_secret": secret})
+                    self._json({"ok": True, "message": "OAuth 클라이언트를 저장했습니다.",
+                                "stream": STREAMER.status()})
+        elif u.path == "/api/oauth/start":
+            self._body_json()
+            url = oauth_auth_url()
+            if not url:
+                self._json({"ok": False,
+                            "message": "먼저 OAuth 클라이언트 ID와 시크릿을 저장해 주세요. "
+                                       "안 되면 스트림 키 직접 입력을 쓰세요.",
+                            "stream": STREAMER.status()})
+            else:
+                self._json({"ok": True, "auth_url": url,
+                            "stream": STREAMER.status()})
+        elif u.path == "/api/oauth/fetch":
+            self._body_json()
+            ok, msg = oauth_fetch_stream_key()
+            self._json({"ok": ok, "message": msg,
+                        "stream": STREAMER.status()})
+        elif u.path == "/api/oauth/disconnect":
+            self._body_json()
+            try:
+                OAUTH_TOKEN_FILE.unlink()
+            except OSError:
+                pass
+            self._json({"ok": True, "message": "구글 로그인을 해제했습니다.",
+                        "stream": STREAMER.status()})
         elif u.path == "/api/settings":
             d = self._body_json()
             allowed = {k: d[k] for k in DEFAULT_SETTINGS if k in d}
@@ -1293,6 +1748,10 @@ DEFAULT_SETTINGS = {
     # 채널별 입력 소스 (OBS식 소스 선택: decklink/ndi/url/test)
     "source1_kind": "decklink", "source1_ndi": "", "source1_url": "",
     "source2_kind": "decklink", "source2_ndi": "", "source2_url": "",
+    "stream_channel": 1,      # 유튜브 송출 채널 (스트림 키는 여기 저장 안 함)
+    "stream_bitrate": 6000,   # 송출 비트레이트 kbps
+    "stream_record_together": False,  # 송출 시작 때 녹화도 같이 시작
+    "storage_device": "",     # 선택한 저장 장치 (내장/외장 하드/외장 SSD)
 }
 
 
