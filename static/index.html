@@ -16,9 +16,9 @@
   .rec-dot { width:16px; height:16px; border-radius:50%; background:#e02020;
              animation:blink 1s steps(2) infinite; }
   @keyframes blink { 50% { opacity:.25; } }
-  main { display:flex; gap:14px; padding:14px; align-items:flex-start; }
-  .left { flex:1 1 auto; min-width:0; }
-  .right { width:380px; flex:0 0 380px; display:flex; flex-direction:column; gap:14px; }
+  main { display:flex; gap:14px; padding:14px; align-items:flex-start; max-width:1920px; margin:0 auto; }
+  .left { flex:1 1 auto; min-width:0; order:2; }
+  .right { width:460px; flex:0 0 460px; order:1; display:flex; flex-direction:column; gap:14px; }
   .card { background:#fff; border:1px solid #d8dee9; border-radius:14px; padding:14px; }
   video { width:100%; aspect-ratio:16/9; background:#000; border-radius:10px; }
   .now { font-size:19px; font-weight:700; margin:10px 2px 2px; word-break:break-all; }
@@ -57,16 +57,16 @@
   .drop { border:2px dashed #9db2d4; border-radius:10px; padding:16px; text-align:center;
           color:#44557a; font-size:16px; margin-top:10px; background:#f6f9ff; }
   .drop.over { background:#dbeafe; }
-  #list { list-style:none; margin:10px 0 0; padding:0; max-height:52vh; overflow:auto; }
-  #list li { display:flex; gap:10px; align-items:center; padding:11px 10px;
+  #list,#recList { list-style:none; margin:10px 0 0; padding:0; max-height:52vh; overflow:auto; }
+  #list li,#recList li { display:flex; gap:10px; align-items:center; padding:11px 10px;
              border:1px solid #d8dee9; border-radius:10px; margin-bottom:8px;
              background:#fbfcfe; cursor:grab; }
-  #list li.playing { background:#dbeafe; border-color:#2563eb; }
+  #list li.playing,#recList li.playing { background:#dbeafe; border-color:#2563eb; }
   #list li.dragging { opacity:.45; }
-  #list .grip { color:#8a97b3; font-size:20px; }
-  #list .meta { flex:1; min-width:0; }
-  #list .name { font-size:16px; font-weight:700; word-break:break-all; }
-  #list .sub { font-size:13px; color:#5b6b8c; }
+  #list .grip,#recList .grip { color:#8a97b3; font-size:20px; }
+  #list .meta,#recList .meta { flex:1; min-width:0; }
+  #list .name,#recList .name { font-size:16px; font-weight:700; word-break:break-all; }
+  #list .sub,#recList .sub { font-size:13px; color:#5b6b8c; }
   #list .del { border:0; background:#eef1f6; border-radius:8px; font-size:16px;
                padding:7px 10px; cursor:pointer; }
   label.f { display:block; font-size:15px; font-weight:700; margin:12px 0 5px; }
@@ -82,7 +82,7 @@
                  border-bottom:0; border-radius:12px 12px 0 0; background:#dfe6f2; cursor:pointer; }
   .tabs button.on { background:#fff; color:#2563eb; }
   .tabpage { display:none; }
-  .tabpage.on { display:block; }
+  .tabpage.on { display:flex; }
   .bigrec { display:flex; align-items:center; gap:16px; margin:14px 0; }
   .bigrec button { width:110px; height:110px; border-radius:50%; border:0; cursor:pointer;
                    background:#3a3f52; color:#fff; font-size:18px; font-weight:700; }
@@ -92,12 +92,43 @@
   .upjob { display:flex; justify-content:space-between; gap:10px; padding:9px 10px;
            border:1px solid #d8dee9; border-radius:9px; margin-bottom:7px; font-size:15px; }
   @media (max-width:900px){ main{flex-direction:column} .right{width:100%;flex:none} }
+
+  .statusbar{display:flex;gap:10px;align-items:center;margin-left:auto;font-weight:700}
+  .pill{padding:7px 14px;border-radius:999px;background:#e2e8f0;color:#475569;font-size:15px}
+  .pill.onair{background:#dc2626;color:#fff}
+  .pill.rec{background:#7f1d1d;color:#fff}
+  .clock{font-family:Consolas,monospace;font-size:22px;background:#101623;color:#fff;padding:6px 14px;border-radius:8px}
+  .plhead{display:grid;grid-template-columns:38px 1fr 86px 74px 34px;gap:8px;padding:9px 10px;background:#1e3a5f;color:#fff;border-radius:9px 9px 0 0;font-weight:700;font-size:14px;margin-top:10px}
+  #list{margin-top:0}
+  #list li{display:grid;grid-template-columns:38px 1fr 86px 74px 34px;gap:8px;border-radius:0;margin-bottom:0;border-top:0}
+  #list li.playing{background:#fef3c7;border-color:#d97706;box-shadow:inset 5px 0 0 #dc2626}
+  #list li.next{background:#ecfdf5}
+  .st{font-size:13px;font-weight:700;text-align:center}
+  .st.play{color:#dc2626}.st.next{color:#059669}.st.wait{color:#64748b}
+  .durcell{font-family:Consolas,monospace;font-size:15px}
+  .summary{display:flex;gap:14px;flex-wrap:wrap;background:#f1f5f9;border-radius:9px;padding:10px 12px;margin-top:10px;font-size:15px;font-weight:700}
+  .remain{font-family:Consolas,monospace;font-size:30px;font-weight:700;color:#dc2626}
+  .meterwrap{display:flex;gap:6px;align-items:flex-end;height:64px;background:#101623;border-radius:9px;padding:8px}
+  .meter{flex:1;background:#1f2937;height:100%;position:relative;border-radius:4px;overflow:hidden}
+  .meter>div{position:absolute;bottom:0;left:0;right:0;height:0;background:linear-gradient(to top,#22c55e 65%,#eab308 82%,#ef4444 95%)}
+  .previewwrap{position:relative}
+  .onairtag{position:absolute;top:12px;left:12px;background:#dc2626;color:#fff;font-weight:800;padding:6px 14px;border-radius:6px;display:none;letter-spacing:1px}
+  .onairtag.on{display:block}
+  .nextbox{background:#ecfdf5;border:1px solid #a7f3d0;border-radius:9px;padding:10px 12px;margin-top:10px;font-size:16px}
+
+  button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #f59e0b;outline-offset:2px}
+  .vcr button,.row button,.wide{min-height:48px}
+  #list .del{min-width:36px;min-height:40px}
+  video{max-height:62vh;object-fit:contain}
+  @media (max-width:1100px){.right{width:380px;flex-basis:380px}}
+  @media (max-width:900px){.left,.right{order:initial;width:100%}}
 </style>
 </head>
 <body>
 <header>
   <h1>플레이리스트 플레이어</h1>
   <div class="rec-ind" id="recInd"><span class="rec-dot"></span>녹화 중 <span id="recElapsed">00:00:00</span></div>
+<div class="statusbar"><span class="pill" id="pillPlay">대기</span><span class="pill" id="pillRec">녹화 대기</span><span class="clock" id="clock">--:--:--</span></div>
 </header>
 <div class="tabs">
   <button id="tabPlay" class="on">▶ 재생</button>
@@ -106,9 +137,11 @@
 <main class="tabpage on" id="pagePlay">
   <section class="left">
     <div class="card">
-      <video id="video" playsinline></video>
+      <div class="previewwrap"><video id="video" playsinline></video><div class="onairtag" id="onairTag">ON AIR</div></div>
       <div class="now" id="nowTitle">재생할 파일을 목록에서 고르세요</div>
-      <div style="margin-top:8px"><span class="counter"><span id="counter">0:00:00</span> <small>/ <span id="dur">0:00:00</span></small></span></div>
+      <div style="margin-top:8px;display:flex;gap:18px;align-items:center;flex-wrap:wrap"><span class="counter"><span id="counter">0:00:00</span> <small>/ <span id="dur">0:00:00</span></small></span><span>남은 시간 <span class="remain" id="remain">0:00:00</span></span></div>
+      <div class="nextbox" id="nextBox">다음 파일: 없음</div>
+      <label class="f">오디오 레벨</label><div class="meterwrap"><div class="meter"><div id="meterL"></div></div><div class="meter"><div id="meterR"></div></div></div>
       <div class="progress" id="progress"><div id="bar"></div></div>
 
       <div class="vcr">
@@ -144,17 +177,21 @@
       </div>
       <div id="msg"></div>
     </div>
-  </section>
-
-  <aside class="right">
-    <div class="card">
-      <h2>동영상 목록</h2>
+    <div class="card" style="margin-top:14px">
+      <h2>소스 목록</h2>
       <div class="row">
         <input type="text" id="folder" placeholder="폴더 경로 예: D:\영상">
         <button id="btnScan">폴더 불러오기</button>
       </div>
       <div class="drop" id="drop">파일을 여기에 끌어다 놓아도 됩니다</div>
-      <ul id="list"></ul>
+    </div>
+  </section>
+
+  <aside class="right">
+    <div class="card">
+      <h2>플레이리스트</h2>
+      <div class="plhead"><span>번호</span><span>파일명</span><span>길이</span><span>상태</span><span></span></div><ul id="list"></ul>
+      <div class="summary"><span id="sumCount">0개</span><span id="sumTotal">전체 0:00:00</span><span id="sumLeft">남은 목록 0:00:00</span></div>
       <div class="note">끌어서 순서 변경 · 두 번 눌러 재생 · 끝나면 다음 파일 자동 재생</div>
       <label class="f">플레이리스트 저장 / 불러오기</label>
       <div class="row">
@@ -170,7 +207,24 @@
   </aside>
 </main>
 <main class="tabpage" id="pageRec">
+  <aside class="right">
+    <div class="card">
+      <h2>목록</h2>
+      <div class="plhead"><span>번호</span><span>파일명</span><span>길이</span><span>상태</span><span></span></div>
+      <ul id="recList"></ul>
+      <div class="note">녹화한 파일이 이 목록에 추가됩니다.</div>
+    </div>
+  </aside>
   <section class="left">
+    <div class="card" style="margin-bottom:14px">
+      <h2>입력 미리보기</h2>
+      <div class="previewwrap"><video id="recPreview" playsinline muted></video><div class="onairtag" id="recTag">● REC</div></div>
+      <div class="row" style="margin-top:10px">
+        <button id="btnPreview">미리보기 켜기</button>
+        <button id="btnPreviewOff" style="background:#475569">미리보기 끄기</button>
+      </div>
+      <div class="note">선택한 입력 장치의 신호를 보여줍니다. 녹화 중에는 미리보기가 꺼질 수 있습니다.</div>
+    </div>
     <div class="card">
       <h2>덱링크 녹화</h2>
       <div class="bigrec">
@@ -189,6 +243,23 @@
         <option value="h264">H.264 (MP4)</option>
         <option value="xdcam">소니 XDCAM HD422 (MXF)</option>
       </select>
+      <label class="f">해상도 (녹화·재생)</label>
+      <select id="resolution">
+        <option value="sd">SD (720×480)</option>
+        <option value="hd" selected>HD (1920×1080)</option>
+        <option value="4k">4K (3840×2160)</option>
+      </select>
+      <div class="note">XDCAM HD422는 HD 규격이라 4K를 골라도 1920×1080으로 저장됩니다. 4K 녹화는 H.264를 쓰세요. 덱링크 카드가 4K를 지원하는 모델이어야 4K 입력이 들어옵니다.</div>
+      <label class="f">GPU 가속 인코딩 (H.264)</label>
+      <select id="gpu">
+        <option value="auto" selected>자동 감지</option>
+        <option value="nvenc">엔비디아 NVENC</option>
+        <option value="qsv">인텔 QuickSync</option>
+        <option value="videotoolbox">맥 VideoToolbox</option>
+        <option value="cpu">CPU (가속 없음)</option>
+      </select>
+      <div class="note" id="gpuNote"></div>
+      <button class="wide" id="btnQualitySave">해상도·GPU 설정 저장</button>
       <label class="f">저장 폴더</label>
       <input type="text" class="full" id="recFolder" placeholder="예: D:\녹화">
       <label class="f">파일 이름 (비우면 날짜·시간)</label>
@@ -257,11 +328,16 @@ function render(){
     const li = document.createElement("li");
     li.draggable = true; li.dataset.i = i;
     if (i === current) li.className = "playing";
-    li.innerHTML = `<span class="grip">☰</span>
+    else if (i === current + 1) li.className = "next";
+    const st = i === current ? '<span class="st play">▶ 재생중</span>'
+      : i === current + 1 ? '<span class="st next">다음</span>'
+      : '<span class="st wait">대기</span>';
+    li.innerHTML = `<span class="grip">${i+1}</span>
       <div class="meta"><div class="name"></div>
-      <div class="sub">${fmt(it.duration)} · ${it.codec || ""} ${it.width ? it.width+"×"+it.height : ""}</div></div>
+      <div class="sub">${it.codec || ""} ${it.width ? it.width+"×"+it.height : ""}</div></div>
+      <span class="durcell">${fmt(it.duration)}</span>${st}
       <button class="del" title="목록에서 빼기">✕</button>`;
-    li.querySelector(".name").textContent = (i+1) + ". " + it.name;
+    li.querySelector(".name").textContent = it.name;
     li.addEventListener("dblclick", () => play(i, 0));
     li.querySelector(".del").addEventListener("click", e => {
       e.stopPropagation();
@@ -288,6 +364,19 @@ function render(){
     });
     ul.appendChild(li);
   });
+  const total = items.reduce((a,x)=>a+(x.duration||0),0);
+  const left = items.slice(Math.max(0,current)).reduce((a,x)=>a+(x.duration||0),0);
+  $("sumCount").textContent = items.length + "개";
+  $("sumTotal").textContent = "전체 " + fmt(total);
+  $("sumLeft").textContent = "남은 목록 " + fmt(current>=0?left:total);
+  const rl = $("recList");
+  if (rl) rl.innerHTML = items.map((it,i)=>
+    `<li class="${i===current?'playing':''}"><span class="grip">${i+1}</span>
+     <div class="meta"><div class="name">${it.name}</div>
+     <div class="sub">${it.codec||""} ${it.width?it.width+"×"+it.height:""}</div></div>
+     <span class="durcell">${fmt(it.duration)}</span>
+     <span class="st ${i===current?'play':'wait'}">${i===current?'▶ 재생중':'대기'}</span><span></span></li>`).join("");
+  $("nextBox").textContent = "다음 파일: " + (items[current+1] ? items[current+1].name : "없음");
 }
 
 function play(i, startAt){
@@ -336,9 +425,12 @@ $("progress").onclick = e => {
 };
 video.addEventListener("timeupdate", () => {
   $("counter").textContent = fmt(pos());
+  if (cur()) $("remain").textContent = fmt(Math.max(0,(cur().duration||0)-pos()));
   const it = cur();
   if (it && it.duration) $("bar").style.width = (pos() / it.duration * 100) + "%";
 });
+video.addEventListener("play", () => { $("pillPlay").textContent="ON AIR"; $("pillPlay").classList.add("onair"); $("onairTag").classList.add("on"); startMeter(); });
+video.addEventListener("pause", () => { $("pillPlay").textContent="일시정지"; $("pillPlay").classList.remove("onair"); $("onairTag").classList.remove("on"); });
 video.addEventListener("ended", () => {
   if (seeking) return;
   if (current < items.length - 1) play(current + 1, 0);
@@ -418,7 +510,9 @@ async function toggleRecord(){
       device: $("device").value,
       codec: $("codec").value,
       folder: $("recFolder").value.trim() || "recordings",
-      name: $("recName").value.trim()
+      name: $("recName").value.trim(),
+      resolution: $("resolution").value,
+      gpu: $("gpu").value
     };
     const r = await fetch("/api/record/start", { method:"POST",
       headers:{"Content-Type":"application/json"}, body:JSON.stringify(body) });
@@ -444,6 +538,9 @@ async function pollRecord(){
     $("btnRec").classList.toggle("recording", recording);
     $("btnRec2").classList.toggle("recording", recording);
     $("recState").textContent = recording ? "녹화 중 " + fmt(d.elapsed) : "녹화 대기";
+    $("pillRec").textContent = recording ? "● REC " + fmt(d.elapsed) : "녹화 대기";
+    $("pillRec").classList.toggle("rec", recording);
+    $("recTag").classList.toggle("on", recording);
     if (recording) $("recElapsed").textContent = fmt(d.elapsed);
   } catch(e) {}
 }
@@ -495,6 +592,8 @@ async function loadSettings(){
   const r = await fetch("/api/settings");
   const d = await r.json();
   $("driveOn").checked = !!d.drive_enabled;
+  if (d.resolution) $("resolution").value = d.resolution;
+  if (d.gpu) $("gpu").value = d.gpu;
   $("rcloneRemote").value = d.rclone_remote || "gdrive:";
   $("driveFolder").value = d.drive_folder || "";
 }
@@ -574,6 +673,52 @@ async function toggleOutput(kind, btn){
 }
 $("btnPlayOut").onclick = e => toggleOutput("play", e.currentTarget);
 $("btnMonitorOut").onclick = e => toggleOutput("monitor", e.currentTarget);
+
+setInterval(()=>{ const d=new Date(); $("clock").textContent=d.toTimeString().slice(0,8); },500);
+let meterStarted=false;
+function startMeter(){
+  if (meterStarted) return; meterStarted=true;
+  try{
+    const ctx=new (window.AudioContext||window.webkitAudioContext)();
+    const src=ctx.createMediaElementSource(video);
+    const an=ctx.createAnalyser(); an.fftSize=256;
+    src.connect(an); an.connect(ctx.destination);
+    const data=new Uint8Array(an.frequencyBinCount);
+    (function loop(){
+      an.getByteTimeDomainData(data);
+      let peak=0; for(const v of data) peak=Math.max(peak,Math.abs(v-128)/128);
+      const h=Math.min(100,peak*140)+"%";
+      $("meterL").style.height=h; $("meterR").style.height=h;
+      requestAnimationFrame(loop);
+    })();
+  }catch(e){ /* 미터 실패해도 재생 유지 */ }
+}
+
+$("btnQualitySave").onclick = async () => {
+  await fetch("/api/settings", { method:"POST",
+    headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({ resolution:$("resolution").value, gpu:$("gpu").value }) });
+  msg("해상도와 GPU 설정을 저장했습니다.");
+};
+(async () => {
+  try {
+    const r = await fetch("/api/gpu"); const d = await r.json();
+    const names = {nvenc:"NVENC", qsv:"QuickSync", videotoolbox:"VideoToolbox", cpu:"CPU"};
+    const avail = Object.keys(d.available).filter(k=>d.available[k]).map(k=>names[k]);
+    $("gpuNote").textContent = "감지됨: " + (avail.length ? avail.join(", ") : "GPU 가속 없음")
+      + " · 자동 선택 시 " + names[d.auto] + " 사용";
+  } catch(e) {}
+})();
+
+$("btnPreview").onclick = () => {
+  const v = $("recPreview");
+  v.src = "/preview?device=" + encodeURIComponent($("device").value);
+  v.play().catch(()=>{});
+};
+$("btnPreviewOff").onclick = () => {
+  const v = $("recPreview");
+  v.pause(); v.removeAttribute("src"); v.load();
+};
 </script>
 </body>
 </html>

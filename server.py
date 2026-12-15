@@ -99,6 +99,70 @@ def list_decklink_devices():
     return devices, ""
 
 
+
+RESOLUTIONS = {"sd": (720, 480), "hd": (1920, 1080), "4k": (3840, 2160)}
+GPU_ENCODERS = {"nvenc": "h264_nvenc", "qsv": "h264_qsv",
+                "videotoolbox": "h264_videotoolbox"}
+_gpu_cache = None
+
+
+def detect_gpu():
+    """ffmpeg 인코더 목록에서 GPU 가속 가능 여부를 감지한다."""
+    global _gpu_cache
+    if _gpu_cache is not None:
+        return _gpu_cache
+    try:
+        r = subprocess.run([FFMPEG, "-hide_banner", "-encoders"],
+                           capture_output=True, text=True, timeout=20)
+        text = r.stdout + r.stderr
+    except Exception:
+        text = ""
+    found = {}
+    for k, v in GPU_ENCODERS.items():
+        if v not in text:
+            found[k] = False
+            continue
+        # 목록에 있어도 실제 GPU가 없으면 실패하므로 짧게 시험 인코딩
+        try:
+            r = subprocess.run(
+                [FFMPEG, "-hide_banner", "-loglevel", "error", "-f", "lavfi",
+                 "-i", "testsrc2=size=640x360:rate=30", "-t", "0.2",
+                 "-c:v", v, "-pix_fmt", "yuv420p", "-f", "null", "-"],
+                capture_output=True, text=True, timeout=25)
+            found[k] = r.returncode == 0
+        except Exception:
+            found[k] = False
+    # 플랫폼 기본값: 맥은 VideoToolbox, 그 외 NVENC > QuickSync 순
+    order = (["videotoolbox", "nvenc", "qsv"] if sys.platform == "darwin"
+             else ["nvenc", "qsv", "videotoolbox"])
+    auto = next((k for k in order if found.get(k)), "cpu")
+    _gpu_cache = {"available": found, "auto": auto}
+    return _gpu_cache
+
+
+def h264_encoder_args(gpu, bitrate="25M", realtime=False):
+    """선택한 GPU 가속으로 H.264 인코더 인자를 만든다. 없으면 CPU 폴백."""
+    info = detect_gpu()
+    if gpu == "cpu":
+        choice = "cpu"
+    else:
+        choice = gpu if gpu in GPU_ENCODERS else info["auto"]
+    if choice in GPU_ENCODERS and info["available"].get(choice):
+        enc = GPU_ENCODERS[choice]
+        if choice == "nvenc":
+            args = ["-c:v", enc, "-preset", "p4", "-rc", "cbr"]
+        elif choice == "qsv":
+            args = ["-c:v", enc, "-preset", "veryfast"]
+        else:
+            args = ["-c:v", enc, "-realtime", "1" if realtime else "0"]
+        return args + ["-b:v", bitrate, "-maxrate", bitrate,
+                       "-bufsize", bitrate, "-pix_fmt", "yuv420p"], choice
+    preset = "ultrafast" if realtime else "veryfast"
+    return (["-c:v", "libx264", "-preset", preset, "-b:v", bitrate,
+             "-maxrate", bitrate, "-bufsize", bitrate,
+             "-pix_fmt", "yuv420p"], "cpu")
+
+
 class Recorder:
     def __init__(self):
         self.proc = None
@@ -119,7 +183,7 @@ class Recorder:
                 "error": self.error,
             }
 
-    def start(self, device, codec, folder, name):
+    def start(self, device, codec, folder, name, resolution="hd", gpu="auto"):
         with self.lock:
             if self.proc is not None and self.proc.poll() is None:
                 return False, "이미 녹화 중입니다."
@@ -139,8 +203,9 @@ class Recorder:
 
             if device == "__test__":
                 # 덱링크 없이 코덱 경로를 확인하는 테스트 신호
+                w, h = RESOLUTIONS.get(resolution, RESOLUTIONS["hd"])
                 src = ["-f", "lavfi", "-i",
-                       "testsrc2=size=1920x1080:rate=30000/1001,format=yuv422p",
+                       f"testsrc2=size={w}x{h}:rate=30000/1001,format=yuv422p",
                        "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000",
                        "-shortest"]
                 # lavfi 두 입력은 -shortest로 끝나지 않으므로 정지 명령으로 끝낸다
@@ -148,7 +213,11 @@ class Recorder:
             else:
                 src = ["-f", "decklink", "-i", device]
 
+            w, h = RESOLUTIONS.get(resolution, RESOLUTIONS["hd"])
+            scale = ["-vf", f"scale={w}:{h}"] if device != "__test__" else []
             if codec == "xdcam":
+                # XDCAM HD422는 HD 규격이라 4K 선택 시에도 1920x1080으로 저장
+                scale = ["-vf", "scale=1920:1080"] if device != "__test__" else []
                 enc = ["-c:v", "mpeg2video", "-pix_fmt", "yuv422p",
                        "-b:v", "50M", "-minrate", "50M", "-maxrate", "50M",
                        "-bufsize", "17825792", "-g", "15", "-bf", "2",
@@ -156,12 +225,12 @@ class Recorder:
                        "-c:a", "pcm_s24le", "-ar", "48000", "-ac", "2",
                        "-f", "mxf"]
             else:
-                enc = ["-c:v", "libx264", "-preset", "veryfast",
-                       "-b:v", "25M", "-maxrate", "25M", "-bufsize", "50M",
-                       "-pix_fmt", "yuv420p", "-g", "60",
+                bitrate = {"sd": "8M", "hd": "25M", "4k": "80M"}.get(resolution, "25M")
+                venc, used_gpu = h264_encoder_args(gpu, bitrate)
+                enc = [*venc, "-g", "60",
                        "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
                        "-movflags", "+faststart", "-f", "mp4"]
-            cmd = [FFMPEG, "-hide_banner", "-y", *src, *enc, str(outfile)]
+            cmd = [FFMPEG, "-hide_banner", "-y", *src, *scale, *enc, str(outfile)]
             try:
                 self.proc = subprocess.Popen(
                     cmd, stdin=subprocess.PIPE,
@@ -213,17 +282,18 @@ class Recorder:
 RECORDER = Recorder()
 
 
-def stream_cmd(path, start):
+def stream_cmd(path, start, resolution="hd", gpu="auto"):
     info = probe(path) or {}
     vf = []
     if info.get("field_order") in ("tt", "bb", "tb", "bt"):
         vf.append("yadif=0:-1:0")
-    vf.append("scale='min(1920,iw)':-2")
+    maxw = RESOLUTIONS.get(resolution, RESOLUTIONS["hd"])[0]
+    vf.append(f"scale='min({maxw},iw)':-2")
+    venc, _used = h264_encoder_args(gpu, "25M", realtime=True)
     cmd = [FFMPEG, "-hide_banner", "-loglevel", "error"]
     if start > 0:
         cmd += ["-ss", f"{start:.3f}"]
-    cmd += ["-i", str(path), "-vf", ",".join(vf),
-            "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-crf", "21",
+    cmd += ["-i", str(path), "-vf", ",".join(vf), *venc,
             "-g", "50", "-sc_threshold", "0",
             "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
             "-f", "mp4",
@@ -284,6 +354,8 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path == "/api/decklink/devices":
             devices, note = list_decklink_devices()
             self._json({"devices": devices, "note": note})
+        elif u.path == "/api/gpu":
+            self._json(detect_gpu())
         elif u.path == "/api/record/status":
             self._json(RECORDER.status())
         elif u.path == "/api/settings":
@@ -312,6 +384,8 @@ class Handler(BaseHTTPRequestHandler):
                 info = probe(p) if Path(p).exists() else None
                 (files if info else missing).append(info or p)
             self._json({"files": files, "missing": missing})
+        elif u.path == "/preview":
+            self._preview(q)
         elif u.path == "/stream":
             self._stream(q)
         else:
@@ -326,8 +400,45 @@ class Handler(BaseHTTPRequestHandler):
         if not path or not Path(path).exists():
             self._json({"error": "파일을 찾을 수 없습니다."}, 404)
             return
-        proc = subprocess.Popen(stream_cmd(path, start),
+        st = load_settings()
+        proc = subprocess.Popen(stream_cmd(path, start, st["resolution"], st["gpu"]),
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            while True:
+                chunk = proc.stdout.read(65536)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
+    def _preview(self, q):
+        device = q.get("device", ["__test__"])[0]
+        if device == "__test__":
+            src = ["-f", "lavfi", "-i",
+                   "testsrc2=size=1280x720:rate=30000/1001",
+                   "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000"]
+        else:
+            src = ["-f", "decklink", "-i", device]
+        st = load_settings()
+        venc, _u = h264_encoder_args(st["gpu"], "8M", realtime=True)
+        cmd = [FFMPEG, "-hide_banner", "-loglevel", "error", *src,
+               "-vf", "scale='min(1280,iw)':-2", *venc, "-g", "50",
+               "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
+               "-f", "mp4",
+               "-movflags", "frag_keyframe+empty_moov+default_base_moof+faststart",
+               "pipe:1"]
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL)
         try:
             self.send_response(200)
             self.send_header("Content-Type", "video/mp4")
@@ -350,8 +461,11 @@ class Handler(BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path)
         if u.path == "/api/record/start":
             d = self._body_json()
+            st = load_settings()
             ok, msg = RECORDER.start(d.get("device", ""), d.get("codec", "h264"),
-                                     d.get("folder", ""), d.get("name", ""))
+                                     d.get("folder", ""), d.get("name", ""),
+                                     d.get("resolution", st["resolution"]),
+                                     d.get("gpu", st["gpu"]))
             self._json({"ok": ok, "message": msg,
                         "outfile": RECORDER.outfile if ok else ""})
         elif u.path == "/api/record/stop":
@@ -458,6 +572,8 @@ DEFAULT_SETTINGS = {
     "port_play_out": "",      # 재생 출력 1
     "port_monitor_out": "",   # 모니터 출력 1
     "monitor_source": "play",  # play=재생 화면, record=녹화 입력
+    "resolution": "hd",       # sd / hd / 4k
+    "gpu": "auto",            # auto / nvenc / qsv / videotoolbox / cpu
 }
 
 
