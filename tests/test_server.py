@@ -72,6 +72,22 @@ def test_monitor_select_not_recording():
     assert server.MONITOR.status()["running"] is False
 
 
+def test_record_capacity():
+    with tempfile.TemporaryDirectory() as d:
+        hd264 = server.record_capacity("h264", "hd", d)
+        assert hd264["total_mbps"] == 25.192
+        assert hd264["bytes_per_hour"] == int(25.192e6 / 8 * 3600)
+        assert hd264["disk_free"] > 0
+        assert hd264["seconds_2ch"] == hd264["seconds_1ch"] // 2 or \
+            abs(hd264["seconds_1ch"] - hd264["seconds_2ch"] * 2) <= 1
+        # H.265는 H.264보다 오래, XDCAM은 해상도와 무관하게 같은 비트레이트
+        assert server.record_capacity("h265", "hd", d)["seconds_1ch"] > hd264["seconds_1ch"]
+        assert server.record_capacity("xdcam", "4k", d)["total_mbps"] == \
+            server.record_capacity("xdcam", "hd", d)["total_mbps"] == 52.304
+        # 없는 폴더는 상위 폴더 디스크로 계산
+        assert server.record_capacity("h264", "hd", str(Path(d) / "없는폴더"))["disk_free"] > 0
+
+
 def test_validate_ports_two_record_inputs():
     base = {"port_record_in": "A", "port_record_in2": "B",
             "port_play_out": "C", "port_monitor_out": "D"}

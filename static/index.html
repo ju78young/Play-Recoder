@@ -84,6 +84,14 @@
   select, input[type=text].full { width:100%; font-size:17px; padding:11px;
     border:1px solid #b9c4d8; border-radius:9px; }
   .note { font-size:14px; color:#5b6b8c; margin-top:8px; line-height:1.5; }
+  .capacity { margin-top:12px; border:2px solid #2563eb; border-radius:12px;
+              padding:12px 14px; background:#f0f6ff; }
+  .capacity h3 { margin:0 0 8px; font-size:18px; }
+  .capacity .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:8px 18px; }
+  .capacity .item { font-size:15px; color:#44557a; }
+  .capacity .item b { display:block; font-size:21px; color:#1c2433; margin-top:2px; }
+  .capacity .big b { font-size:27px; color:#1d4ed8; }
+  .capacity .warnline { color:#b45309; font-weight:700; }
   .warn { color:#b45309; font-weight:700; }
   .check { display:flex; gap:8px; align-items:center; font-size:16px; margin-top:12px; }
   .check input { width:20px; height:20px; }
@@ -384,6 +392,7 @@
       <label class="f">저장 코덱</label>
       <select id="codec">
         <option value="h264">H.264 (MP4)</option>
+        <option value="h265">H.265 (MP4, 용량 절반)</option>
         <option value="xdcam">소니 XDCAM HD422 (MXF)</option>
       </select>
       <label class="f">해상도 (녹화·재생)</label>
@@ -405,6 +414,11 @@
       <button class="wide" id="btnQualitySave">해상도·GPU 설정 저장</button>
       <label class="f">저장 폴더</label>
       <input type="text" class="full" id="recFolder" placeholder="예: D:\녹화">
+      <div class="capacity" id="capacityBox" aria-live="polite">
+        <h3>💾 녹화 가능 시간</h3>
+        <div class="grid" id="capacityGrid"><div class="item">계산 중…</div></div>
+        <div class="note" id="capacityNote"></div>
+      </div>
       <label class="f">파일 이름 (비우면 날짜·시간)</label>
       <input type="text" class="full" id="recName" placeholder="예: 뉴스녹화">
       <label class="check"><input type="checkbox" id="addAfter" checked>
@@ -865,6 +879,7 @@ async function loadSettings(){
     $("srcUrl" + ch).value = d["source" + ch + "_url"] || "";
     setSourceKind(ch, d["source" + ch + "_kind"] || "decklink", false);
   });
+  if (typeof refreshCapacity === "function") refreshCapacity();
 }
 $("btnDriveSave").onclick = async () => {
   await fetch("/api/settings", { method:"POST",
@@ -966,6 +981,55 @@ function startMeter(){
     })();
   }catch(e){ /* 미터 실패해도 재생 유지 */ }
 }
+
+/* 녹화 가능 시간: 코덱·해상도·저장 폴더가 바뀌면 바로 다시 계산 */
+function fmtBytes(n){
+  if (!n && n !== 0) return "-";
+  const u = ["B","KB","MB","GB","TB"];
+  let i = 0; while (n >= 1000 && i < u.length - 1) { n /= 1000; i++; }
+  return (i >= 3 ? n.toFixed(1) : Math.round(n)) + " " + u[i];
+}
+function fmtDur(sec){
+  if (!sec) return "0분";
+  const d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600),
+        m = Math.floor(sec % 3600 / 60);
+  if (d) return d + "일 " + h + "시간";
+  if (h) return h + "시간 " + m + "분";
+  return m + "분";
+}
+let capacityTimer = null;
+async function refreshCapacity(){
+  const q = "?codec=" + encodeURIComponent($("codec").value)
+    + "&resolution=" + encodeURIComponent($("resolution").value)
+    + "&folder=" + encodeURIComponent($("recFolder").value.trim() || "recordings");
+  try {
+    const r = await fetch("/api/record/capacity" + q);
+    const d = await r.json();
+    const codecName = {h264:"H.264", h265:"H.265", xdcam:"XDCAM HD422"}[d.codec];
+    const resName = {sd:"SD", hd:"HD", "4k":"4K"}[d.resolution];
+    $("capacityGrid").innerHTML =
+      '<div class="item">' + codecName + " · " + resName + " 비트레이트<b>"
+        + d.total_mbps + " Mbps</b></div>"
+      + '<div class="item">시간당 용량 (1채널)<b>' + fmtBytes(d.bytes_per_hour) + "</b></div>"
+      + '<div class="item">시간당 용량 (2채널)<b>' + fmtBytes(d.bytes_per_hour * 2) + "</b></div>"
+      + '<div class="item">디스크 남은 용량<b>' + fmtBytes(d.disk_free)
+        + " / " + fmtBytes(d.disk_total) + "</b></div>"
+      + '<div class="item big">녹화 가능 (1채널)<b>' + fmtDur(d.seconds_1ch) + "</b></div>"
+      + '<div class="item big">녹화 가능 (2채널 동시)<b>' + fmtDur(d.seconds_2ch) + "</b></div>";
+    $("capacityNote").innerHTML = d.error
+      ? '<span class="warnline">' + d.error + "</span>"
+      : "저장 폴더: " + d.folder
+        + (d.seconds_2ch < 3600
+           ? ' · <span class="warnline">2채널 동시 녹화 1시간이 안 됩니다. 용량을 비우거나 코덱을 바꿔 주세요.</span>' : "");
+  } catch(e) {
+    $("capacityGrid").innerHTML = '<div class="item">용량을 확인할 수 없습니다.</div>';
+  }
+}
+function queueCapacity(){ clearTimeout(capacityTimer); capacityTimer = setTimeout(refreshCapacity, 250); }
+["codec", "resolution"].forEach(id => $(id).addEventListener("change", refreshCapacity));
+$("recFolder").addEventListener("input", queueCapacity);
+refreshCapacity();
+setInterval(refreshCapacity, 30000);
 
 $("btnQualitySave").onclick = async () => {
   await fetch("/api/settings", { method:"POST",

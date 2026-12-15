@@ -223,6 +223,50 @@ def source_input_args(kind, device="", url="", channel=1, resolution="hd",
 RESOLUTIONS = {"sd": (720, 480), "hd": (1920, 1080), "4k": (3840, 2160)}
 GPU_ENCODERS = {"nvenc": "h264_nvenc", "qsv": "h264_qsv",
                 "videotoolbox": "h264_videotoolbox"}
+GPU_ENCODERS_H265 = {"nvenc": "hevc_nvenc", "qsv": "hevc_qsv",
+                     "videotoolbox": "hevc_videotoolbox"}
+# 코덱·해상도별 영상 비트레이트(Mbps). 녹화 인코딩과 용량 계산이 같은 값을 쓴다.
+CODEC_VIDEO_MBPS = {
+    "h264": {"sd": 8.0, "hd": 25.0, "4k": 80.0},
+    "h265": {"sd": 4.0, "hd": 13.0, "4k": 40.0},
+    "xdcam": {"sd": 50.0, "hd": 50.0, "4k": 50.0},  # HD 규격, 해상도 무관
+}
+CODEC_AUDIO_MBPS = {"h264": 0.192, "h265": 0.192, "xdcam": 2.304}  # AAC 192k / PCM 24bit 스테레오
+
+
+def record_capacity(codec, resolution, folder):
+    """선택한 코덱·해상도의 시간당 용량과 저장 폴더 기준 녹화 가능 시간."""
+    codec = codec if codec in CODEC_VIDEO_MBPS else "h264"
+    resolution = resolution if resolution in RESOLUTIONS else "hd"
+    video_mbps = CODEC_VIDEO_MBPS[codec][resolution]
+    audio_mbps = CODEC_AUDIO_MBPS[codec]
+    total_mbps = video_mbps + audio_mbps
+    bytes_per_hour = total_mbps * 1_000_000 / 8 * 3600
+    folder_p = Path(folder or "recordings").expanduser()
+    if not folder_p.is_absolute():
+        folder_p = BASE / folder_p
+    # 폴더가 아직 없으면 가장 가까운 기존 상위 폴더의 디스크로 계산
+    probe_p = folder_p
+    while not probe_p.exists() and probe_p.parent != probe_p:
+        probe_p = probe_p.parent
+    try:
+        usage = shutil.disk_usage(probe_p)
+        free, total = usage.free, usage.total
+        error = ""
+    except Exception as e:
+        free, total, error = 0, 0, f"디스크 용량을 확인할 수 없습니다: {e}"
+    bps = total_mbps * 1_000_000 / 8
+    return {
+        "codec": codec, "resolution": resolution,
+        "video_mbps": video_mbps, "audio_mbps": audio_mbps,
+        "total_mbps": round(total_mbps, 3),
+        "bytes_per_hour": int(bytes_per_hour),
+        "folder": str(folder_p),
+        "disk_free": free, "disk_total": total,
+        "seconds_1ch": int(free / bps) if bps else 0,
+        "seconds_2ch": int(free / (bps * 2)) if bps else 0,
+        "error": error,
+    }
 _gpu_cache = None
 
 
@@ -237,38 +281,42 @@ def detect_gpu():
         text = r.stdout + r.stderr
     except Exception:
         text = ""
-    found = {}
-    for k, v in GPU_ENCODERS.items():
-        if v not in text:
-            found[k] = False
-            continue
+    def _test(enc):
+        if enc not in text:
+            return False
         # 목록에 있어도 실제 GPU가 없으면 실패하므로 짧게 시험 인코딩
         try:
             r = subprocess.run(
                 [FFMPEG, "-hide_banner", "-loglevel", "error", "-f", "lavfi",
                  "-i", "testsrc2=size=640x360:rate=30", "-t", "0.2",
-                 "-c:v", v, "-pix_fmt", "yuv420p", "-f", "null", "-"],
+                 "-c:v", enc, "-pix_fmt", "yuv420p", "-f", "null", "-"],
                 capture_output=True, text=True, timeout=25)
-            found[k] = r.returncode == 0
+            return r.returncode == 0
         except Exception:
-            found[k] = False
+            return False
+    found = {k: _test(v) for k, v in GPU_ENCODERS.items()}
+    found_h265 = {k: (_test(GPU_ENCODERS_H265[k]) if found.get(k) else False)
+                  for k in GPU_ENCODERS}
     # 플랫폼 기본값: 맥은 VideoToolbox, 그 외 NVENC > QuickSync 순
     order = (["videotoolbox", "nvenc", "qsv"] if sys.platform == "darwin"
              else ["nvenc", "qsv", "videotoolbox"])
     auto = next((k for k in order if found.get(k)), "cpu")
-    _gpu_cache = {"available": found, "auto": auto}
+    _gpu_cache = {"available": found, "available_h265": found_h265,
+                  "auto": auto}
     return _gpu_cache
 
 
-def h264_encoder_args(gpu, bitrate="25M", realtime=False):
-    """선택한 GPU 가속으로 H.264 인코더 인자를 만든다. 없으면 CPU 폴백."""
+def h264_encoder_args(gpu, bitrate="25M", realtime=False, codec="h264"):
+    """선택한 GPU 가속으로 H.264/H.265 인코더 인자를 만든다. 없으면 CPU 폴백."""
     info = detect_gpu()
+    encoders = GPU_ENCODERS_H265 if codec == "h265" else GPU_ENCODERS
     if gpu == "cpu":
         choice = "cpu"
     else:
-        choice = gpu if gpu in GPU_ENCODERS else info["auto"]
-    if choice in GPU_ENCODERS and info["available"].get(choice):
-        enc = GPU_ENCODERS[choice]
+        choice = gpu if gpu in encoders else info["auto"]
+    avail = info.get("available_h265" if codec == "h265" else "available", {})
+    if choice in encoders and avail.get(choice):
+        enc = encoders[choice]
         if choice == "nvenc":
             args = ["-c:v", enc, "-preset", "p4", "-rc", "cbr"]
         elif choice == "qsv":
@@ -278,7 +326,8 @@ def h264_encoder_args(gpu, bitrate="25M", realtime=False):
         return args + ["-b:v", bitrate, "-maxrate", bitrate,
                        "-bufsize", bitrate, "-pix_fmt", "yuv420p"], choice
     preset = "ultrafast" if realtime else "veryfast"
-    return (["-c:v", "libx264", "-preset", preset, "-b:v", bitrate,
+    cpu_enc = "libx265" if codec == "h265" else "libx264"
+    return (["-c:v", cpu_enc, "-preset", preset, "-b:v", bitrate,
              "-maxrate", bitrate, "-bufsize", bitrate,
              "-pix_fmt", "yuv420p"], "cpu")
 
@@ -476,8 +525,10 @@ class Recorder:
                        "-f", "mxf"]
             else:
                 rec_scale = f"scale={w}:{h}"
-                bitrate = {"sd": "8M", "hd": "25M", "4k": "80M"}.get(resolution, "25M")
-                venc, used_gpu = h264_encoder_args(gpu, bitrate)
+                mbps = CODEC_VIDEO_MBPS.get(codec, CODEC_VIDEO_MBPS["h264"]) \
+                    .get(resolution, 25.0)
+                bitrate = f"{mbps:g}M"
+                venc, used_gpu = h264_encoder_args(gpu, bitrate, codec=codec)
                 enc = [*venc, "-g", "60",
                        "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
                        "-movflags", "+faststart", "-f", "mp4"]
@@ -905,6 +956,10 @@ class Handler(BaseHTTPRequestHandler):
                         "sources": sources, "note": note})
         elif u.path == "/api/gpu":
             self._json(detect_gpu())
+        elif u.path == "/api/record/capacity":
+            self._json(record_capacity(q.get("codec", ["h264"])[0],
+                                       q.get("resolution", ["hd"])[0],
+                                       q.get("folder", [""])[0]))
         elif u.path == "/api/record/status":
             channels = {str(ch): r.status() for ch, r in RECORDERS.items()}
             running = [c for c in channels.values() if c["recording"]]
