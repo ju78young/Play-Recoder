@@ -191,3 +191,287 @@ def test_hyperdeck_protocol_mock():
     finally:
         deck.disconnect()
         srv.close()
+
+
+def test_update_version_compare_and_asset_pick():
+    assert server.version_newer("v1.6.0", "1.5.0")
+    assert server.version_newer("1.5.1", "1.5.0")
+    assert not server.version_newer("v1.5.0", "1.5.0")
+    assert not server.version_newer("v1.4.9", "1.5.0")
+    assert not server.version_newer("", "1.5.0")
+    assets = [
+        {"name": "Play-Recoder.exe", "browser_download_url": "https://x/e"},
+        {"name": "other.zip", "browser_download_url": "https://x/o"},
+        {"name": "Play-Recoder-windows.zip",
+         "browser_download_url": "https://x/w"},
+    ]
+    assert server.pick_update_asset(assets)["name"] == "Play-Recoder-windows.zip"
+    assert server.pick_update_asset(assets[:1]) is None
+    assert server.pick_update_asset([]) is None
+
+
+def test_updater_download_extract_preserves_user_files():
+    """가짜 GitHub 릴리즈로 확인→다운로드→풀기→교체 준비를 검증한다."""
+    import hashlib
+    import io
+    import zipfile
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("server.py", "# new version\n")
+        z.writestr("static/index.html", "<html>new</html>")
+        z.writestr("settings.json", '{"evil": true}')      # 덮으면 안 됨
+        z.writestr("stream_key.txt", "evil")               # 덮으면 안 됨
+        z.writestr("recordings/keep.mp4", "evil")
+    zip_bytes = buf.getvalue()
+    digest = "sha256:" + hashlib.sha256(zip_bytes).hexdigest()
+
+    class FakeGitHub(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            if self.path == "/latest":
+                body = json.dumps({
+                    "tag_name": "v9.9.9",
+                    "html_url": "https://example.invalid/releases/v9.9.9",
+                    "assets": [{
+                        "name": "Play-Recoder-windows.zip",
+                        "size": len(zip_bytes), "digest": digest,
+                        "browser_download_url":
+                            f"http://127.0.0.1:{port}/update.zip",
+                    }],
+                }).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif self.path == "/update.zip":
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(zip_bytes)))
+                self.end_headers()
+                self.wfile.write(zip_bytes)
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), FakeGitHub)
+    port = httpd.server_address[1]
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    old_env = os.environ.get("PLAYRECODER_UPDATE_API_URL")
+    os.environ["PLAYRECODER_UPDATE_API_URL"] = f"http://127.0.0.1:{port}/latest"
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            (base / "settings.json").write_text('{"mine": true}')
+            up = server.Updater(base=base, current="1.6.0",
+                                api_url=f"http://127.0.0.1:{port}/latest")
+            up._check()
+            st = up.status()
+            assert st["update_available"] and st["latest"] == "9.9.9", st
+            assert st["asset_name"] == "Play-Recoder-windows.zip"
+            ok, _ = up.apply_async()
+            assert ok
+            for _ in range(100):
+                if up.status()["state"] in ("ready", "error"):
+                    break
+                time.sleep(0.05)
+            st = up.status()
+            assert st["state"] == "ready" and st["progress"] == 100, st
+            src = Path(up.src_dir)
+            assert (src / "server.py").read_text() == "# new version\n"
+            # 설정·키·녹화는 교체 대상에서 빠졌고 원본은 그대로
+            assert not (src / "settings.json").exists()
+            assert not (src / "stream_key.txt").exists()
+            assert not (src / "recordings").exists()
+            assert (base / "settings.json").read_text() == '{"mine": true}'
+            assert up.script and Path(up.script).exists()
+    finally:
+        httpd.shutdown()
+        if old_env is None:
+            os.environ.pop("PLAYRECODER_UPDATE_API_URL", None)
+        else:
+            os.environ["PLAYRECODER_UPDATE_API_URL"] = old_env
+
+
+def test_updater_rejects_zip_slip():
+    import io
+    import zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("../evil.txt", "evil")
+        z.writestr("server.py", "# x\n")
+    with tempfile.TemporaryDirectory() as d:
+        zp = Path(d) / "u.zip"
+        zp.write_bytes(buf.getvalue())
+        up = server.Updater(base=Path(d), current="1.6.0")
+        try:
+            up._extract(zp, Path(d) / "out")
+            raise AssertionError("zip slip을 막지 못함")
+        except ValueError:
+            pass
+        assert not (Path(d) / "evil.txt").exists()
+
+
+def test_hyperdeck_record_together_mock():
+    """같이 녹화: 자동 연결→녹화, 같이 정지. 수동 녹화는 같이 정지 안 함."""
+    import socket
+    import threading
+
+    state = {"status": "stopped"}
+    srv = socket.socket()
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 0))
+    port = srv.getsockname()[1]
+    srv.listen(5)
+
+    def serve():
+        while True:
+            try:
+                conn, _ = srv.accept()
+            except OSError:
+                return
+            f = conn.makefile("r", encoding="utf-8", newline="\n")
+            conn.sendall(b"500 connection info:\nprotocol version: 1.11\n"
+                         b"model: HyperDeck Studio Pro\n\n")
+            for line in f:
+                cmd = line.strip()
+                if cmd == "transport info":
+                    body = (f"208 transport info:\nstatus: {state['status']}\n"
+                            "speed: 100\nslot id: 1\nclip id: 1\n"
+                            "display timecode: 01:00:00:00\n\n")
+                elif cmd == "slot info":
+                    body = ("202 slot info:\nslot id: 1\nstatus: mounted\n"
+                            "volume name: SSD1\nrecording time: 3600\n"
+                            "video format: 1080i59.94\n\n")
+                elif cmd in ("record", "play", "stop"):
+                    state["status"] = {"record": "record", "play": "play",
+                                       "stop": "stopped"}[cmd]
+                    body = "200 ok\n\n"
+                else:
+                    body = "200 ok\n\n"
+                conn.sendall(body.encode())
+            conn.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    old_settings = server.SETTINGS_FILE
+    mgr = server.HyperDeckManager()
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            server.SETTINGS_FILE = Path(d) / "settings.json"
+            server.save_settings({"hyperdeck1_ip": f"127.0.0.1:{port}"})
+            # 연결 안 된 상태에서도 저장된 IP로 자동 연결해 같이 녹화
+            ok, msg = mgr.record_together(1)
+            assert ok and "같이 녹화" in msg, msg
+            assert state["status"] == "record"
+            ok, msg = mgr.stop_together(1)
+            assert ok and "같이 정지" in msg, msg
+            assert state["status"] == "stopped"
+            # 수동으로 녹화 중이면 같이 녹화/정지 대상이 아니다
+            ok, _ = mgr.command(1, "record")
+            assert ok and state["status"] == "record"
+            ok, msg = mgr.record_together(1)
+            assert ok and "이미 녹화 중" in msg, msg
+            ok, msg = mgr.stop_together(1)
+            assert ok and msg == "" and state["status"] == "record"
+            mgr.command(1, "stop")
+    finally:
+        server.SETTINGS_FILE = old_settings
+        mgr.decks[1].disconnect()
+        srv.close()
+
+
+def test_explore_folder_lists_dirs_and_videos_only():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root / "하위폴더").mkdir()
+        (root / "b.mp4").write_bytes(b"x" * 10)
+        (root / "a.mxf").write_bytes(b"x" * 20)
+        (root / "메모.txt").write_text("x", encoding="utf-8")
+        out = server.explore_folder(str(root))
+        assert out["folder"] == str(root)
+        assert out["parent"] == str(root.parent)
+        assert [x["name"] for x in out["dirs"]] == ["하위폴더"]
+        assert [x["name"] for x in out["files"]] == ["a.mxf", "b.mp4"]
+        assert out["files"][0]["ext"] == "MXF"
+        assert server.explore_folder(str(root / "없음"))["error"]
+
+
+def test_codec_label_for_playlist_thumbnail():
+    assert server.codec_label("h264", "a.mp4", 1920, 1080) == "H.264"
+    assert server.codec_label("hevc", "a.mp4", 3840, 2160) == "H.265"
+    assert server.codec_label("mpeg2video", "a.mxf", 1920, 1080) == "HD422"
+    assert server.codec_label("mpeg2video", "a.mpg", 720, 480) == "MPEG-2"
+    assert server.codec_label("prores", "a.mov", 1920, 1080) == "ProRes"
+
+
+def test_make_thumbnail_jpeg():
+    if not server.shutil.which(server.FFMPEG):
+        return
+    with tempfile.TemporaryDirectory() as d:
+        src = Path(d) / "thumb.mp4"
+        subprocess.run(
+            [server.FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
+             "-f", "lavfi", "-i", "testsrc=size=320x180:rate=10:duration=2",
+             "-c:v", "libx264", "-pix_fmt", "yuv420p", str(src)],
+            check=True, timeout=30)
+        info = server.probe(src)
+        assert info["codec_label"] == "H.264"
+        data = server.make_thumbnail(src)
+        assert data and data[:2] == b"\xff\xd8" and len(data) > 1000
+        assert server.make_thumbnail(Path(d) / "없음.mp4") is None
+
+
+def test_record_layout_and_thumbnail_markup():
+    html = (Path(server.BASE) / "static" / "index.html").read_text(
+        encoding="utf-8")
+    # 좌측 CH1·CH2, 우측 큰 미리보기 → 유튜브 송출 → 코덱 순서
+    assert html.index('id="chanPanel1"') < html.index('id="chanPanel2"')
+    assert html.index('id="chanPanel2"') < html.index('id="recPreviewMain"')
+    assert html.index('id="recPreviewMain"') < html.index('id="streamFixed"')
+    assert html.index('id="streamFixed"') < html.index('class="codecbar"')
+    assert 'class="thumbcodec"' in html
+    assert '"/thumbnail?path="' in html
+    # 재생 탭 3단 순서: 플레이리스트 → 파일 탐색기 → 미리보기
+    assert '플레이리스트 | 파일 탐색기 | 미리보기' in html
+    assert html.index("#pagePlay .right") < html.index("#pagePlay .explorer")
+    assert html.index("#pagePlay .explorer") < html.index("#pagePlay .left")
+    # 재생 방식은 항목마다 연속/멈춤 선택, 멈춤은 끝 화면 일시정지
+    assert 'class="modebtn' in html
+    assert "it.stopAfter = !it.stopAfter" in html
+    assert "cur() && cur().stopAfter" in html
+    assert "video.pause();" in html
+    # 3단 너비는 경계 2곳을 끌어서 조절
+    assert 'class="splitter splitter1" data-col="1"' in html
+    assert 'class="splitter splitter2" data-col="2"' in html
+    assert "playRecoderColWidths" in html
+    # 재생 버튼 하나(재생/일시정지 토글) + 다음 파일 스킵, 별도 일시정지 버튼 없음
+    assert 'id="btnPause"' not in html
+    assert 'id="btnSkip"' in html and "스킵" in html
+
+
+def test_trim_segment():
+    # 1분 파일에서 55초만: 0:05~끝 또는 0~0:55
+    assert server.clean_trim(5, 60, 60) == (5.0, None)
+    assert server.clean_trim(0, 55, 60) == (0.0, 55.0)
+    assert server.clean_trim(5, 55, 60) == (5.0, 55.0)
+    assert server.clean_trim(70, 10, 60)[1] is None
+    cmd = server.stream_cmd("x.mp4", 5, end=60)
+    assert cmd[cmd.index("-t") + 1] == "55.000"
+    assert "-t" not in server.stream_cmd("x.mp4", 0)
+    html = (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
+    assert 'id="trimEditor"' in html and "✂ 상세" in html
+    assert "segDur(x)" in html  # 전체/남은 시간은 구간 길이 기준
+    assert "trimStart:trimStart(x)" in html  # 플레이리스트 저장에 구간 포함
+    # +/-는 상세 편집기가 아니라 플레이리스트 목록 행 안에 바로 보인다
+    assert 'class="trimline"' in html
+    for step in ("start:-1", "start:1", "end:-1", "end:1"):
+        assert html.count(f'data-trimstep="{step}"') == 1
+    assert "function stepTrim(i, which, delta)" in html
+    # 플레이리스트 목록은 고정 높이 안에서 스크롤되고, 다시 그려도 위치 유지
+    assert "overflow-y:auto" in html and "keepScroll" in html
+    # 재생 중 탐색기 드래그 추가: 재생 중인 항목 위치를 경로로 다시 찾는다
+    assert "playingPath" in html and "application/x-play-recoder-files" in html

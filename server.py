@@ -9,6 +9,7 @@ Python 표준 라이브러리만 사용한다. 재생/녹화는 ffmpeg가 담당
   XDCAM HD422 MXF로 저장한다. 덱링크가 없으면 안내만 하고 죽지 않는다.
 """
 import ftplib
+import hashlib
 import json
 import os
 import queue
@@ -22,6 +23,7 @@ import time
 import secrets
 import urllib.parse
 import urllib.request
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -35,6 +37,12 @@ else:
 UPLOAD_DIR = BASE / "uploads"
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
+# 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "1.6.0")
+UPDATE_API_URL = os.environ.get(
+    "PLAYRECODER_UPDATE_API_URL",
+    "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
+UPDATE_PAGE_URL = "https://github.com/ju78young/Play-Recoder/releases/latest"
 # 채널별 모니터 피드 로컬 포트: 녹화 피드 수신 19101/19102,
 # 모니터 출력 프로세스 연결 19201/19202 (둘 다 127.0.0.1 전용)
 MONITOR_FEED_BASE = 19100
@@ -62,6 +70,28 @@ FFMPEG = find_ffmpeg("ffmpeg")
 FFPROBE = find_ffmpeg("ffprobe")
 
 
+def codec_label(codec, path="", width=0, height=0):
+    """목록 썸네일에 짧게 보여줄 코덱 이름."""
+    codec = (codec or "").lower()
+    if codec == "h264":
+        return "H.264"
+    if codec in ("hevc", "h265"):
+        return "H.265"
+    if codec == "mpeg2video":
+        # 방송용 XDCAM HD422(MXF MPEG-2 4:2:2)는 현장에서 쓰는 이름으로 표시
+        if Path(path).suffix.lower() == ".mxf" or (width, height) == (1920, 1080):
+            return "HD422"
+        return "MPEG-2"
+    return {
+        "prores": "ProRes",
+        "dnxhd": "DNxHD",
+        "av1": "AV1",
+        "vp9": "VP9",
+        "mpeg4": "MPEG-4",
+        "mjpeg": "MJPEG",
+    }.get(codec, codec.upper())
+
+
 def probe(path):
     """ffprobe로 길이·코덱·인터레이스 여부를 읽는다."""
     try:
@@ -84,6 +114,8 @@ def probe(path):
         "name": Path(path).name,
         "duration": duration,
         "codec": v.get("codec_name", ""),
+        "codec_label": codec_label(v.get("codec_name", ""), path,
+                                   v.get("width", 0), v.get("height", 0)),
         "width": v.get("width", 0),
         "height": v.get("height", 0),
         "field_order": v.get("field_order", ""),
@@ -91,6 +123,63 @@ def probe(path):
         "size": int(fmt.get("size") or 0),
     }
 
+
+
+def thumbnail_cmd(path, at=1.0):
+    """플레이리스트 썸네일 한 장을 JPEG로 뽑는 ffmpeg 명령."""
+    return [FFMPEG, "-hide_banner", "-loglevel", "error",
+            "-ss", f"{max(0.0, at):.3f}", "-i", str(path),
+            "-frames:v", "1", "-an",
+            "-vf", "yadif=0:-1:0,scale=320:-2",
+            "-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", "4", "pipe:1"]
+
+
+def make_thumbnail(path):
+    """영상 앞부분에서 썸네일 JPEG를 만든다. 짧은 파일은 첫 장면으로 재시도."""
+    p = Path(path)
+    if not p.is_file() or p.suffix.lower() not in VIDEO_EXTS:
+        return None
+    for at in (1.0, 0.0):
+        try:
+            r = subprocess.run(thumbnail_cmd(p, at), capture_output=True,
+                               timeout=20)
+        except Exception:
+            return None
+        if r.returncode == 0 and r.stdout[:2] == b"\xff\xd8":
+            return r.stdout
+    return None
+
+
+def explore_folder(folder=""):
+    """탐색기용 폴더 목록: 하위 폴더 + 영상 파일(프로브 없이 빠르게)."""
+    if folder:
+        p = Path(folder).expanduser()
+        if not p.is_absolute():
+            p = BASE / p
+    else:
+        p = BASE / "recordings"
+    if not p.is_dir():
+        return {"error": "폴더를 찾을 수 없습니다.", "folder": str(p),
+                "parent": "", "dirs": [], "files": []}
+    dirs, files = [], []
+    try:
+        entries = sorted(p.iterdir(), key=lambda x: x.name.casefold())
+    except OSError as e:
+        return {"error": f"폴더를 읽을 수 없습니다: {e}", "folder": str(p),
+                "parent": "", "dirs": [], "files": []}
+    for f in entries:
+        try:
+            if f.is_dir():
+                dirs.append({"name": f.name, "path": str(f)})
+            elif f.is_file() and f.suffix.lower() in VIDEO_EXTS:
+                st = f.stat()
+                files.append({"name": f.name, "path": str(f),
+                              "size": st.st_size, "modified": st.st_mtime,
+                              "ext": f.suffix.lower().lstrip(".").upper()})
+        except OSError:
+            continue
+    parent = str(p.parent) if p.parent != p else ""
+    return {"folder": str(p), "parent": parent, "dirs": dirs, "files": files}
 
 def list_decklink_devices():
     """ffmpeg decklink 입력 장치 목록. 없으면 빈 목록 + 사유."""
@@ -1228,7 +1317,7 @@ class StreamManager:
 STREAMER = StreamManager()
 
 
-def stream_cmd(path, start, resolution="hd", gpu="auto"):
+def stream_cmd(path, start, resolution="hd", gpu="auto", end=None):
     info = probe(path) or {}
     vf = []
     if info.get("field_order") in ("tt", "bb", "tb", "bt"):
@@ -1239,7 +1328,11 @@ def stream_cmd(path, start, resolution="hd", gpu="auto"):
     cmd = [FFMPEG, "-hide_banner", "-loglevel", "error"]
     if start > 0:
         cmd += ["-ss", f"{start:.3f}"]
-    cmd += ["-i", str(path), "-vf", ",".join(vf), *venc,
+    cmd += ["-i", str(path)]
+    if end is not None and end > start:
+        # 구간 끝에서 정확히 멈추게 길이를 제한한다 (ended 발생 보장)
+        cmd += ["-t", f"{end - start:.3f}"]
+    cmd += ["-vf", ",".join(vf), *venc,
             "-g", "50", "-sc_threshold", "0",
             "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
             "-f", "mp4",
@@ -1247,6 +1340,29 @@ def stream_cmd(path, start, resolution="hd", gpu="auto"):
             "pipe:1"]
     return cmd
 
+
+
+def clean_trim(start, end, duration):
+    """구간 시작/끝(초)을 파일 길이 안으로 정리. 전체 재생이면 (0, None)."""
+    try:
+        start = max(0.0, float(start or 0))
+    except (TypeError, ValueError):
+        start = 0.0
+    try:
+        end = float(end) if end not in (None, "") else None
+    except (TypeError, ValueError):
+        end = None
+    if duration:
+        start = min(start, max(0.0, duration - 0.1))
+        if end is not None:
+            end = min(end, duration)
+    if end is not None and end <= start + 0.05:
+        end = None
+    if start <= 0.01:
+        start = 0.0
+    if end is not None and duration and end >= duration - 0.01:
+        end = None
+    return start, end
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -1277,6 +1393,7 @@ class Handler(BaseHTTPRequestHandler):
             data = (STATIC / "index.html").read_bytes()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -1284,6 +1401,8 @@ class Handler(BaseHTTPRequestHandler):
             path = q.get("path", [""])[0]
             info = probe(path) if path and Path(path).exists() else None
             self._json(info or {"error": "파일을 찾을 수 없습니다."}, 200 if info else 404)
+        elif u.path == "/api/explore":
+            self._json(explore_folder(q.get("folder", [""])[0]))
         elif u.path == "/api/scan":
             folder = q.get("folder", [""])[0]
             p = Path(folder).expanduser()
@@ -1324,6 +1443,9 @@ class Handler(BaseHTTPRequestHandler):
             })
         elif u.path == "/api/settings":
             self._json(load_settings())
+        elif u.path == "/api/update/status":
+            UPDATER.ensure_checked()
+            self._json(UPDATER.status())
         elif u.path == "/api/hyperdeck/status":
             self._json(HYPERDECKS.status())
         elif u.path == "/api/hyperdeck/files":
@@ -1383,14 +1505,38 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"error": "플레이리스트를 찾을 수 없습니다.", "files": []})
                 return
             try:
-                paths = json.loads(f.read_text(encoding="utf-8")).get("paths", [])
+                data = json.loads(f.read_text(encoding="utf-8"))
             except Exception:
-                paths = []
+                data = {}
+            # 항목별 연속/멈춤(items) 우선, 옛 형식(paths)도 그대로 읽는다
+            entries = data.get("items") or data.get("paths", [])
             files, missing = [], []
-            for p in paths:
-                info = probe(p) if Path(p).exists() else None
-                (files if info else missing).append(info or p)
+            for e in entries:
+                path = e.get("path", "") if isinstance(e, dict) else e
+                info = probe(path) if path and Path(path).exists() else None
+                if info:
+                    info["stopAfter"] = bool(
+                        e.get("stopAfter")) if isinstance(e, dict) else False
+                    if isinstance(e, dict):
+                        ts, te = clean_trim(e.get("trimStart"),
+                                            e.get("trimEnd"),
+                                            info.get("duration") or 0)
+                        info["trimStart"], info["trimEnd"] = ts, te
+                    files.append(info)
+                else:
+                    missing.append(path)
             self._json({"files": files, "missing": missing})
+        elif u.path == "/thumbnail":
+            data = make_thumbnail(q.get("path", [""])[0])
+            if not data:
+                self._json({"error": "썸네일을 만들 수 없습니다."}, 404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Cache-Control", "private, max-age=3600")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
         elif u.path == "/preview":
             self._preview(q)
         elif u.path == "/stream":
@@ -1404,16 +1550,25 @@ class Handler(BaseHTTPRequestHandler):
             start = max(0.0, float(q.get("t", ["0"])[0]))
         except ValueError:
             start = 0.0
+        try:
+            end = float(q.get("end", [""])[0])
+            if end <= start:
+                end = None
+        except ValueError:
+            end = None
         if not path or not Path(path).exists():
             self._json({"error": "파일을 찾을 수 없습니다."}, 404)
             return
         st = load_settings()
-        proc = subprocess.Popen(stream_cmd(path, start, st["resolution"], st["gpu"]),
+        proc = subprocess.Popen(stream_cmd(path, start, st["resolution"], st["gpu"], end=end),
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         try:
             self.send_response(200)
             self.send_header("Content-Type", "video/mp4")
             self.send_header("Cache-Control", "no-store")
+            # 파일이 끝나면 연결을 닫아야 브라우저가 재생 종료(ended)를 안다
+            self.send_header("Connection", "close")
+            self.close_connection = True
             self.end_headers()
             while True:
                 chunk = proc.stdout.read(65536)
@@ -1522,18 +1677,28 @@ class Handler(BaseHTTPRequestHandler):
                                 d.get("source_url", ""),
                                 monitor_device=st.get("port_monitor_out", ""))
             mon_ok, mon_msg = (False, "")
+            hd_ok, hd_msg = (True, "")
+            together = d.get("hyperdeck_together")
+            if together is None:
+                together = st.get(f"hyperdeck{ch}_record_together", False)
             if ok:
                 OUTPUTTER.stop("monitor")  # 수동 모니터와 포트 충돌 방지
                 mon_ok, mon_msg = MONITOR.on_record_start(
                     ch, st.get("port_monitor_out", ""))
-                save_settings({"monitor_channel": MONITOR.selected})
+                save_settings({"monitor_channel": MONITOR.selected,
+                               f"hyperdeck{ch}_record_together": bool(together)})
+                if together:
+                    # 같은 번호 하이퍼덱(CH1→하이퍼덱 1)도 같이 녹화
+                    hd_ok, hd_msg = HYPERDECKS.record_together(ch)
             mon = MONITOR.status()
             self._json({"ok": ok, "message": msg, "channel": ch,
                         "outfile": rec.outfile if ok else "",
                         "monitor_active": mon["running"],
                         "monitor_channel": mon["channel"],
                         "monitor_device": mon["device"],
-                        "monitor_error": "" if mon_ok else mon_msg})
+                        "monitor_error": "" if mon_ok else mon_msg,
+                        "hyperdeck_ok": hd_ok,
+                        "hyperdeck_message": hd_msg})
         elif u.path == "/api/record/stop":
             d = self._body_json()
             ch = d.get("channel", 1)
@@ -1542,7 +1707,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "message": "채널은 1 또는 2입니다."})
                 return
             ok, msg, outfile = rec.stop()
+            hd_ok, hd_msg = (True, "")
             if ok:
+                hd_ok, hd_msg = HYPERDECKS.stop_together(ch)
                 STREAMER.on_record_stop(ch)
                 # 모니터로 나가던 채널이면 다른 채널로 넘기거나 출력 정지
                 MONITOR.on_record_stop(
@@ -1557,7 +1724,9 @@ class Handler(BaseHTTPRequestHandler):
                 uploaded = True
             self._json({"ok": ok, "message": msg, "channel": ch,
                         "outfile": outfile,
-                        "info": info, "upload_queued": uploaded})
+                        "info": info, "upload_queued": uploaded,
+                        "hyperdeck_ok": hd_ok,
+                        "hyperdeck_message": hd_msg})
         elif u.path == "/api/stream/start":
             d = self._body_json()
             st = load_settings()
@@ -1724,6 +1893,28 @@ class Handler(BaseHTTPRequestHandler):
                 d.get("deck", 1), d.get("name", ""), folder)
             self._json({"ok": ok, "message": msg, "job": job,
                         **HYPERDECKS.status()})
+        elif u.path == "/api/update/check":
+            self._body_json()
+            UPDATER.check_async(force=True)
+            self._json({**UPDATER.status(), "ok": True})
+        elif u.path == "/api/update/apply":
+            self._body_json()
+            busy = update_busy_reason()
+            if busy:
+                self._json({**UPDATER.status(), "ok": False, "message": busy})
+                return
+            ok, msg = UPDATER.apply_async()
+            self._json({**UPDATER.status(), "ok": ok, "message": msg})
+        elif u.path == "/api/update/restart":
+            self._body_json()
+            busy = update_busy_reason()
+            if busy:
+                self._json({**UPDATER.status(), "ok": False, "message": busy})
+                return
+            ok, msg = UPDATER.restart()
+            self._json({**UPDATER.status(), "ok": ok, "message": msg})
+            if ok:
+                schedule_server_shutdown()
         elif u.path == "/api/upload/retry":
             self._body_json()
             self._json({"ok": True, "retried": UPLOADER.retry_failed()})
@@ -1735,7 +1926,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             PLAYLIST_DIR.mkdir(parents=True, exist_ok=True)
             (PLAYLIST_DIR / (name + ".json")).write_text(
-                json.dumps({"name": name, "paths": d.get("paths", [])},
+                json.dumps({"name": name, "paths": d.get("paths", []),
+                            "items": d.get("items", [])},
                            ensure_ascii=False, indent=2), encoding="utf-8")
             self._json({"ok": True, "message": f"'{name}' 플레이리스트를 저장했습니다."})
         elif u.path == "/api/upload":
@@ -1758,11 +1950,30 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": "not found"}, 404)
 
 
+SERVER = None  # 자동 업데이트 재시작 때 종료시키기 위해 보관
+
+
+def schedule_server_shutdown():
+    """응답을 보낸 뒤 서버를 종료한다 (업데이터가 교체·재실행)."""
+    def _stop():
+        time.sleep(0.5)
+        # 어떤 스레드가 매달려 있어도 업데이터가 교체할 수 있게 확실히 끝낸다
+        # (녹화·송출 중에는 재시작 자체를 막아 둔 상태다)
+        threading.Timer(3.0, lambda: os._exit(0)).start()
+        if SERVER is not None:
+            SERVER.shutdown()
+            SERVER.server_close()
+        os._exit(0)
+    threading.Thread(target=_stop, daemon=True).start()
+
+
 def main():
+    global SERVER
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    SERVER = server
     url = f"http://127.0.0.1:{PORT}/"
-    print(f"플레이리스트 플레이어: {url}")
+    print(f"Play-Recoder v{APP_VERSION}: {url}")
     print(f"ffmpeg: {FFMPEG}")
     if "--no-browser" not in sys.argv:
         try:
@@ -1805,6 +2016,10 @@ DEFAULT_SETTINGS = {
     "hyperdeck1_ip": "192.168.100.11",  # 하이퍼덱 1 IP (같은 대역, 끝자리만 다르게)
     "hyperdeck2_ip": "192.168.100.12",  # 하이퍼덱 2 IP
     "hyperdeck_download_folder": "",     # 하이퍼덱에서 가져온 파일 저장 폴더
+    "hyperdeck1_record_together": False,  # CH1 녹화 시작 때 하이퍼덱 1도 같이 녹화
+    "hyperdeck2_record_together": False,  # CH2 녹화 시작 때 하이퍼덱 2도 같이 녹화
+    "hyperdeck1_preview_channel": 1,      # 하이퍼덱 1 미리보기로 볼 덱링크 입력 채널
+    "hyperdeck2_preview_channel": 2,      # 하이퍼덱 2 미리보기로 볼 덱링크 입력 채널
 }
 
 
@@ -2196,6 +2411,7 @@ class HyperDeckManager:
 
     def __init__(self):
         self.decks = {1: HyperDeck(1), 2: HyperDeck(2)}
+        self.together_started = set()  # PC 녹화와 같이 시작한 하이퍼덱 번호
         self.jobs = []
         self.jobs_lock = threading.Lock()
         self._job_seq = 0
@@ -2223,6 +2439,39 @@ class HyperDeckManager:
     def command(self, index, action):
         deck = self._deck(index)
         return deck.command(action) if deck else (False, "하이퍼덱은 1 또는 2입니다.")
+
+    def record_together(self, index):
+        """PC 녹화 시작에 맞춰 하이퍼덱도 녹화한다.
+
+        연결이 안 돼 있으면 저장된 IP로 먼저 연결을 시도한다.
+        이미 녹화 중이면(수동 시작) 건드리지 않고, 같이 정지 대상에서도 뺀다.
+        """
+        deck = self._deck(index)
+        if deck is None:
+            return False, "하이퍼덱은 1 또는 2입니다."
+        if not deck.connected:
+            ip = load_settings().get(f"hyperdeck{deck.index}_ip", "")
+            ok, msg = deck.connect(ip)
+            if not ok:
+                return False, (f"하이퍼덱 {deck.index} 같이 녹화 실패: {msg}")
+        if deck.status().get("state") == "녹화 중":
+            return True, f"하이퍼덱 {deck.index}는 이미 녹화 중입니다."
+        ok, msg = deck.command("record")
+        if ok:
+            self.together_started.add(deck.index)
+            return True, f"하이퍼덱 {deck.index}도 같이 녹화를 시작했습니다."
+        return False, f"하이퍼덱 {deck.index} 같이 녹화 실패: {msg}"
+
+    def stop_together(self, index):
+        """같이 시작한 하이퍼덱만 PC 녹화 정지에 맞춰 멈춘다."""
+        deck = self._deck(index)
+        if deck is None or deck.index not in self.together_started:
+            return True, ""
+        self.together_started.discard(deck.index)
+        ok, msg = deck.command("stop")
+        if ok:
+            return True, f"하이퍼덱 {deck.index}도 같이 정지했습니다."
+        return False, f"하이퍼덱 {deck.index} 정지 실패: {msg}"
 
     # -- FTP ---------------------------------------------------------------
     def _ftp(self, deck):
@@ -2419,6 +2668,294 @@ HYPERDECKS = HyperDeckManager()
 
 
 UPLOADER = Uploader()
+
+
+# --- 자동 업데이트 (GitHub 릴리즈 확인 → zip 다운로드 → 재시작 때 교체) ---
+# 실행 중인 exe는 윈도우에서 덮어쓸 수 없어서, 받아서 풀어 둔 뒤
+# 재시작 시점에 작은 스크립트(업데이터)가 종료를 기다렸다가 교체하고
+# 다시 실행한다. 설정·스트림 키·녹화 파일은 교체 대상에서 뺀다.
+UPDATE_PRESERVE = {
+    "settings.json", "stream_key.txt", "oauth_client.json",
+    "oauth_token.json", "playlists", "recordings", "uploads",
+    "hyperdeck_tmp", ".update", "__pycache__",
+}
+UPDATE_CHECK_INTERVAL = 600  # 확인 결과 캐시(초). 수동 확인은 강제
+
+
+def parse_version(text):
+    """'v1.6.0' → (1, 6, 0). 숫자가 없으면 빈 튜플."""
+    nums = re.findall(r"\d+", str(text or ""))
+    return tuple(int(n) for n in nums[:3])
+
+
+def version_newer(latest, current):
+    a, b = parse_version(latest), parse_version(current)
+    if not a or not b:
+        return False
+    a += (0,) * (3 - len(a))
+    b += (0,) * (3 - len(b))
+    return a > b
+
+
+def pick_update_asset(assets):
+    """릴리즈 첨부 중 업데이트 zip을 고른다 (ffmpeg 포함 zip 우선)."""
+    zips = [a for a in (assets or [])
+            if str(a.get("name", "")).lower().endswith(".zip")
+            and a.get("browser_download_url")]
+    for a in zips:
+        if a["name"].lower() == "play-recoder-windows.zip":
+            return a
+    return zips[0] if zips else None
+
+
+def update_busy_reason():
+    """녹화·송출 중에는 업데이트를 막는다."""
+    if any(r.status()["recording"] for r in RECORDERS.values()):
+        return "녹화 중에는 업데이트할 수 없습니다. 녹화를 멈춘 뒤 다시 눌러 주세요."
+    if STREAMER.status().get("streaming"):
+        return "유튜브 송출 중에는 업데이트할 수 없습니다. 송출을 멈춘 뒤 다시 눌러 주세요."
+    return ""
+
+
+class Updater:
+    def __init__(self, base=None, current=None, api_url=None):
+        self.base = Path(base) if base else BASE
+        self.current = current or APP_VERSION
+        self.api_url = api_url or UPDATE_API_URL
+        self.lock = threading.Lock()
+        self.state = "idle"  # idle/checking/available/downloading/ready/error
+        self.latest = ""
+        self.release_url = UPDATE_PAGE_URL
+        self.asset = None
+        self.progress = 0
+        self.message = ""
+        self.error = ""
+        self.checked_at = 0.0
+        self.src_dir = None      # 풀어 둔 새 파일 폴더
+        self.script = None       # 재시작 때 돌릴 업데이터 스크립트
+
+    # -- 상태 --
+    def status(self):
+        with self.lock:
+            return {
+                "current": self.current,
+                "latest": self.latest,
+                "update_available": bool(
+                    self.latest and version_newer(self.latest, self.current)),
+                "state": self.state,
+                "progress": self.progress,
+                "message": self.message,
+                "error": self.error,
+                "release_url": self.release_url,
+                "asset_name": (self.asset or {}).get("name", ""),
+                "asset_size": (self.asset or {}).get("size", 0),
+                "checked_at": self.checked_at,
+            }
+
+    def _set(self, **kw):
+        with self.lock:
+            for k, v in kw.items():
+                setattr(self, k, v)
+
+    # -- 확인 --
+    def ensure_checked(self):
+        if self.state in ("checking", "downloading", "ready"):
+            return
+        if time.time() - self.checked_at >= UPDATE_CHECK_INTERVAL:
+            self.check_async()
+
+    def check_async(self, force=False):
+        with self.lock:
+            if self.state in ("checking", "downloading"):
+                return
+            if not force and time.time() - self.checked_at < UPDATE_CHECK_INTERVAL:
+                return
+            self.state = "checking"
+            self.error = ""
+        threading.Thread(target=self._check, daemon=True).start()
+
+    def _open(self, url, timeout=20):
+        # 실제 릴리즈는 https만. 시험용 로컬 주소(환경변수 지정)만 http 허용
+        u = urllib.parse.urlparse(url)
+        local = u.hostname in ("127.0.0.1", "localhost")
+        if u.scheme != "https" and not (local and "PLAYRECODER_UPDATE_API_URL"
+                                        in os.environ):
+            raise ValueError(f"허용되지 않은 주소입니다: {url}")
+        req = urllib.request.Request(url, headers={
+            "User-Agent": f"Play-Recoder/{self.current}",
+            "Accept": "application/vnd.github+json"})
+        return urllib.request.urlopen(req, timeout=timeout)
+
+    def _check(self):
+        try:
+            with self._open(self.api_url) as r:
+                data = json.loads(r.read().decode("utf-8"))
+            tag = str(data.get("tag_name") or "").lstrip("vV")
+            if not parse_version(tag):
+                raise ValueError("릴리즈 버전을 읽을 수 없습니다.")
+            asset = pick_update_asset(data.get("assets"))
+            avail = version_newer(tag, self.current)
+            self._set(
+                latest=tag,
+                release_url=data.get("html_url") or UPDATE_PAGE_URL,
+                asset=asset, checked_at=time.time(), error="",
+                state="available" if avail else "idle",
+                message=(f"새 버전 v{tag}가 나왔어요." if avail
+                         else "최신 버전입니다."))
+        except Exception as e:
+            # 오프라인이어도 프로그램은 그대로 쓴다. 알림만 안 뜬다.
+            self._set(state="error", checked_at=time.time(),
+                      error=f"업데이트 확인 실패: {e}",
+                      message="업데이트를 확인하지 못했습니다. 인터넷 연결을 확인해 주세요.")
+
+    # -- 다운로드·준비 --
+    def apply_async(self):
+        with self.lock:
+            if self.state == "downloading":
+                return False, "이미 업데이트를 받고 있습니다."
+            if self.state == "ready":
+                return True, "업데이트 준비가 끝났습니다. 재시작하면 교체됩니다."
+            if not (self.latest and version_newer(self.latest, self.current)):
+                return False, "새 버전이 없습니다. 먼저 업데이트 확인을 눌러 주세요."
+            if not self.asset:
+                return False, ("릴리즈에 업데이트 zip이 없습니다. "
+                               "릴리즈 페이지에서 직접 받아 주세요.")
+            self.state = "downloading"
+            self.progress = 0
+            self.error = ""
+            self.message = f"v{self.latest} 받는 중…"
+        threading.Thread(target=self._download, daemon=True).start()
+        return True, self.message
+
+    def _download(self):
+        try:
+            work = self.base / ".update"
+            extracted = work / "extracted"
+            shutil.rmtree(work, ignore_errors=True)
+            extracted.mkdir(parents=True)
+            zip_path = work / "update.zip"
+            url = self.asset["browser_download_url"]
+            total = int(self.asset.get("size") or 0)
+            digest = hashlib.sha256()
+            got = 0
+            with self._open(url, timeout=60) as r, open(zip_path, "wb") as f:
+                total = total or int(r.headers.get("Content-Length") or 0)
+                while True:
+                    chunk = r.read(262144)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    digest.update(chunk)
+                    got += len(chunk)
+                    if total:
+                        self._set(progress=min(99, int(got / total * 100)))
+            want = str(self.asset.get("digest") or "")
+            if want.startswith("sha256:") and digest.hexdigest() != want[7:]:
+                raise ValueError("받은 파일이 릴리즈와 다릅니다(해시 불일치). 다시 시도해 주세요.")
+            if total and got != total:
+                raise ValueError("다운로드가 중간에 끊겼습니다. 다시 시도해 주세요.")
+            src = self._extract(zip_path, extracted)
+            self._sanitize(src)
+            if not any((src / name).exists() for name in
+                       ("Play-Recoder.exe", "PlayRecoder.exe", "server.py")):
+                raise ValueError("zip 안에 실행 파일이 없습니다. 릴리즈 페이지에서 직접 받아 주세요.")
+            script = self._write_updater_script(work, src)
+            self._set(state="ready", progress=100, src_dir=src, script=script,
+                      message=(f"v{self.latest} 다운로드 완료. "
+                               "재시작하면 새 버전으로 교체됩니다."))
+        except Exception as e:
+            self._set(state="error", error=str(e),
+                      message=f"업데이트 실패: {e}")
+
+    def _extract(self, zip_path, dest):
+        with zipfile.ZipFile(zip_path) as z:
+            infos = z.infolist()
+            if len(infos) > 5000 or sum(i.file_size for i in infos) > 2_000_000_000:
+                raise ValueError("zip이 너무 큽니다.")
+            dest_resolved = dest.resolve()
+            for info in infos:
+                target = (dest / info.filename).resolve()
+                if dest_resolved != target and dest_resolved not in target.parents:
+                    raise ValueError("zip 안에 잘못된 경로가 있습니다.")
+            z.extractall(dest)
+        # 폴더 하나로 감싸진 zip이면 그 안을 쓴다
+        entries = [p for p in dest.iterdir() if p.name != "__MACOSX"]
+        if len(entries) == 1 and entries[0].is_dir():
+            return entries[0]
+        return dest
+
+    def _sanitize(self, src):
+        """설정·키·녹화 파일이 zip에 있어도 기존 것을 덮지 않게 뺀다."""
+        for name in UPDATE_PRESERVE:
+            p = src / name
+            if p.is_dir():
+                shutil.rmtree(p, ignore_errors=True)
+            elif p.exists():
+                p.unlink()
+
+    # -- 재시작·교체 --
+    def _relaunch_cmd(self):
+        if getattr(sys, "frozen", False):
+            return [str(Path(sys.executable).resolve())]
+        return [sys.executable, str(self.base / "server.py"), "--no-browser"]
+
+    def _write_updater_script(self, work, src):
+        pid = os.getpid()
+        log = work / "update.log"
+        cmd = self._relaunch_cmd()
+        if os.name == "nt":
+            script = work / "apply-update.bat"
+            start = " ".join(f'"{c}"' for c in cmd)
+            script.write_text(
+                "@echo off\r\n"
+                ":wait\r\n"
+                f'tasklist /FI "PID eq {pid}" 2>NUL | find "{pid}" >NUL\r\n'
+                "if not errorlevel 1 (\r\n"
+                "  timeout /t 1 /nobreak >nul\r\n"
+                "  goto wait\r\n"
+                ")\r\n"
+                f'robocopy "{src}" "{self.base}" /E /R:10 /W:1 '
+                f'/XD .update __pycache__ > "{log}" 2>&1\r\n'
+                f'start "" /D "{self.base}" {start}\r\n',
+                encoding="utf-8")
+        else:
+            script = work / "apply-update.sh"
+            start = " ".join(f'"{c}"' for c in cmd)
+            script.write_text(
+                "#!/bin/sh\n"
+                f"while kill -0 {pid} 2>/dev/null && "
+                f"[ \"$(ps -o stat= -p {pid} 2>/dev/null | cut -c1)\" != \"Z\" ]; "
+                "do sleep 1; done\n"
+                f'cp -R "{src}/." "{self.base}/" >> "{log}" 2>&1\n'
+                f'cd "{self.base}" && nohup {start} >> "{log}" 2>&1 &\n',
+                encoding="utf-8")
+            script.chmod(0o755)
+        return script
+
+    def restart(self):
+        with self.lock:
+            if self.state != "ready" or not self.script:
+                return False, "먼저 업데이트를 받아 주세요."
+            script = self.script
+            self.state = "restarting"
+            self.message = "재시작하면서 새 버전으로 교체합니다…"
+        try:
+            if os.name == "nt":
+                subprocess.Popen(
+                    ["cmd", "/c", str(script)], cwd=str(self.base),
+                    creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+            else:
+                subprocess.Popen(["/bin/sh", str(script)], cwd=str(self.base),
+                                 start_new_session=True,
+                                 stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+        except Exception as e:
+            self._set(state="ready", error=str(e))
+            return False, f"재시작을 시작하지 못했습니다: {e}"
+        return True, self.message
+
+
+UPDATER = Updater()
 
 
 if __name__ == "__main__":
