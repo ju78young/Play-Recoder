@@ -526,10 +526,13 @@
          background:#101623;color:#c6d2ea;display:flex;align-items:center;
          justify-content:center;font-size:20px;flex:0 0 auto}
   .thumb img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
-  .thumb .thumbcodec{position:absolute;top:2px;right:2px;z-index:1;
-                     background:rgba(16,22,35,.88);color:#fff;font-size:10px;
-                     font-weight:800;line-height:1;padding:3px 5px;border-radius:4px;
-                     letter-spacing:.2px;white-space:nowrap}
+  /* v1.9.2: 코덱 표시는 썸네일 위에 얹지 않고 파일명 아래 줄(해상도 옆)에 인라인으로.
+     좁아지면 해상도만 말줄임되고 코덱(H.264 등)은 끝까지 보인다 */
+  #list .sub{display:flex;align-items:center;gap:3px;min-width:0}
+  #list .sub .listch{flex:0 0 auto;margin-right:0}
+  #list .sub .dims{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #list .sub .sep{flex:0 0 auto;color:#94a3b8}
+  #list .sub .codecmeta{flex:0 0 auto;font-weight:800;color:#1d4ed8}
   .thumb.empty{background:#e2e8f0;color:#94a3b8}
 
   /* 녹화 탭: 좌측 CH1·CH2 위아래 / 우측 큰 미리보기·유튜브 송출·코덱 */
@@ -1149,6 +1152,63 @@
   .rec-left .previewpane .sidemeter span{font-size:11px}
   /* 미리보기 칸은 조금 넓게(44%), 양옆 오디오 미터는 슬림하게 → 16:9 화면이 더 커진다 */
   .rec-left .chanpanel{grid-template-columns:minmax(240px,44%) minmax(0,1fr)}
+
+  /* ===================== v1.9.2 ===================== */
+  /* 실제 재생 화면(Windows 맑은 고딕)에서 겹침·잘림 수정 — 재생 탭 오른쪽 미리보기 카드 */
+  /* 1) 시간줄: 4칸 고정 그리드, 숫자 크기는 창 너비(vw)와 무관한 고정 px로.
+        '0:00:00'~'99:59:59' 8글자가 가장 좁은 미리보기 칸(약 444px)에서도 칸 밖으로 나가지 않는다 */
+  #pagePlay .timebar{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));
+    gap:4px 6px;align-items:end;margin-top:5px;overflow:visible;justify-content:stretch}
+  #pagePlay .timeitem{min-width:0;display:flex;flex-direction:column;gap:1px;overflow:hidden}
+  #pagePlay .timelbl{display:block;font-size:12px;line-height:1.2;white-space:nowrap;
+    overflow:hidden;text-overflow:ellipsis}
+  #pagePlay .timebar .counter,#pagePlay .timebar .remain,#pagePlay .timebar .playclock{
+    display:block;width:100%;min-width:0;max-width:100%;box-sizing:border-box;
+    text-align:center;font-size:19px;line-height:1.25;letter-spacing:0;
+    padding:3px 4px;white-space:nowrap;overflow:hidden;font-variant-numeric:tabular-nums}
+  #pagePlay .timebar .counter.total{color:#0d47a1}
+  /* 2) VCR 조작부: 두 줄 모두 라벨·아이콘이 잘리지 않게 글자·여백을 줄이고
+        '일시정지'가 길어진 재생 버튼에 칸을 조금 더 준다 */
+  #pagePlay .vcr{padding:8px;gap:5px;margin-top:8px}
+  #pagePlay .vcr .lbl{font-size:12px;line-height:1.25;margin:0;white-space:nowrap;
+    overflow:hidden;text-overflow:ellipsis}
+  #pagePlay .vcrrow{gap:5px}
+  #pagePlay .vcrrow>button,#pagePlay .vcrrow>select{height:46px;min-height:46px;
+    font-size:13.5px;letter-spacing:-.3px;padding:0 2px}
+  #pagePlay .vcr-transport{grid-template-columns:minmax(0,.84fr) minmax(0,1fr) minmax(0,1.24fr) minmax(0,.84fr) minmax(0,1fr) minmax(0,.84fr)}
+  #pagePlay .vcr-deck{grid-template-columns:repeat(5,minmax(0,1fr))}
+  #pagePlay .vcr-transport>.play{font-size:15px}
+  #pagePlay .vcr-transport>.stop{font-size:14px}
+  #pagePlay .vcrrow>.lentrim-btn{font-size:13px;letter-spacing:-.4px}
+  @media (max-width:760px){
+    #pagePlay .timebar{grid-template-columns:repeat(2,minmax(0,1fr))}
+  }
+  /* 3) 위 카드(미리보기·시간줄·다음 파일·VCR)가 1600×900 기준 화면 높이 안에 스크롤 없이 다 들어오게.
+        송출 상태 띠가 두 줄로 접혀도 잘리지 않고, 긴 한글 파일명은 2줄까지만 보이고
+        전체 이름은 마우스를 올리면(title) 보인다 */
+  /* 4) 송출 상태 띠: 두 줄 고정 그리드(위: 상태·모드·현재 항목·시각 / 아래: 다음 항목·SDI 버튼·모니터).
+        다음 파일 이름이 길어도 줄이 늘어나거나 잘리지 않고 말줄임으로 보인다 */
+  #pagePlay .onairbar{display:grid;grid-template-columns:auto auto minmax(0,1fr) auto auto;
+    grid-template-rows:auto auto;align-items:center;gap:3px 6px;max-height:none;min-height:0;
+    padding:4px 8px;font-size:13px;line-height:1.3;overflow:hidden}
+  #pagePlay .onairbar>.oastate{grid-column:1;grid-row:1}
+  #pagePlay .onairbar>.oamode{grid-column:2;grid-row:1;font-size:12px;padding:1px 8px}
+  #pagePlay .onairbar>.oaitem{grid-column:3 / span 2;grid-row:1;min-width:0;justify-self:stretch}
+  #pagePlay .onairbar>.oatime{grid-column:5;grid-row:1;font-size:12px;justify-self:end}
+  #pagePlay .onairbar>.oastd{display:none}
+  #pagePlay .onairbar>.oanext{grid-column:1 / span 3;grid-row:2;font-size:11.5px;min-width:0;
+    justify-self:stretch}
+  #pagePlay .onairbar>.oabtn{grid-column:4;grid-row:2;font-size:12px;padding:4px 7px;min-height:0}
+  #pagePlay .onairbar>.oasel{grid-column:5;grid-row:2;font-size:12px;gap:4px}
+  #pagePlay .onairbar .oasel select{font-size:12px;padding:3px 4px;min-height:0}
+  #pagePlay .videobox{width:min(100%,calc((var(--refh) - 620px) * 16 / 9))}
+  #pagePlay .now{font-size:17px;line-height:1.25;margin:4px 2px 0;
+    display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  #pagePlay .nextbox{margin-top:5px;padding:5px 9px;font-size:13px;line-height:1.3;
+    display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  #pagePlay .progress{margin:6px 0 2px;height:14px}
+  #pagePlay #msg{min-height:0;margin-top:4px;font-size:13px;line-height:1.3;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 </style>
 </head>
 <body>
@@ -2061,12 +2121,13 @@ function render(){
       : i === current ? '<span class="st play">▶ 재생중</span>'
       : i === nextIdx ? '<span class="st next">다음</span>'
       : '<span class="st wait">대기</span>';
+    /* 코덱(H.264·H.265·HD422 등)은 썸네일 위 배지 대신 해상도 옆에 표시해 썸네일을 가리지 않는다 */
+    const codecText = codecLabel(it);
     li.innerHTML = `<span class="grip">${i+1}</span>
       <div class="thumb"><span aria-hidden="true">🎞</span>
-        <img alt="" loading="lazy" decoding="async">
-        <span class="thumbcodec"></span></div>
+        <img alt="" loading="lazy" decoding="async"></div>
       <div class="meta"><div class="name"></div>
-      <div class="sub">${channelOf(it) ? '<span class="listch">CH'+channelOf(it)+'</span>' : ""}${it.width ? it.width+"×"+it.height : ""}</div></div>
+      <div class="sub">${channelOf(it) ? '<span class="listch">CH'+channelOf(it)+'</span>' : ""}${it.width ? '<span class="dims">'+it.width+"×"+it.height+'</span>' : ""}${codecText ? (it.width ? '<span class="sep">·</span>' : "") + '<span class="codecmeta">' + codecText + '</span>' : ""}</div></div>
       <span class="durcell" title="${hasTrim(it) ? "구간 길이 (전체 " + fmt(it.duration) + ")" : ""}">${fmt(segDur(it))}</span><span class="startcell${starts[i] && starts[i].blocked ? " blocked" : ""}" title="${starts[i] ? starts[i].title : ""}">${starts[i] ? starts[i].text : "--:--:--"}</span>${st}
       <button class="modebtn${it.stopAfter ? " stop" : ""}"
         aria-pressed="${!!it.stopAfter}" ${isExcluded(it) ? "disabled" : ""}
@@ -2082,7 +2143,6 @@ function render(){
         ${hasTrim(it) ? '<span class="lenfull">/ 전체 ' + fmtMS(it.duration) + '</span>' : ""}
       </div>`;
     li.querySelector(".name").textContent = it.name;
-    li.querySelector(".thumbcodec").textContent = codecLabel(it);
     const thumbImg = li.querySelector(".thumb img");
     thumbImg.addEventListener("error", () => thumbImg.remove());
     thumbImg.src = "/thumbnail?path=" + encodeURIComponent(it.path)
@@ -2235,6 +2295,7 @@ function render(){
     : (cur() && cur().stopAfter)
     ? "이 파일 끝나면 멈춤" + (nextItem ? " · 다음 파일: " + nextItem.name : "")
     : "다음 파일: " + (nextItem ? nextItem.name : "없음");
+  $("nextBox").title = $("nextBox").textContent;
 }
 
 /* 스트림 주소: 같은 주소를 브라우저가 캐시에서 재사용하면 처음부터 재생되는
@@ -2260,6 +2321,7 @@ function play(i, startAt, keepPaused){
   offset = (startAt == null) ? trimStart(it)
     : Math.min(Math.max(startAt, trimStart(it)), Math.max(trimStart(it), endPoint - 0.1));
   $("nowTitle").textContent = it.name;
+  $("nowTitle").title = it.name;
   ensureDuration(it);
   updateTimeDisplays();
   beginSeekGuard();
@@ -2334,6 +2396,7 @@ function swapPlayback(i){
   streamEnd = it.trimEnd != null ? trimEnd(it) : null;
   streamBase = next._base || 0;
   $("nowTitle").textContent = it.name;
+  $("nowTitle").title = it.name;
   next.muted = false;
   next.playbackRate = Number($("speed").value) || 1;
   next.classList.add("live");     /* 새 화면을 위로 올린다 */

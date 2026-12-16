@@ -432,7 +432,10 @@ def test_record_layout_and_thumbnail_markup():
     assert html.index('id="chanPanel2"') < html.index('id="recPreviewMain"')
     assert html.index('id="recPreviewMain"') < html.index('id="streamFixed"')
     assert html.index('id="streamFixed"') < html.index('class="codecbar"')
-    assert 'class="thumbcodec"' in html
+    # v1.9.2: 코덱 배지는 썸네일 위가 아니라 파일명 아래 줄에 인라인으로
+    assert 'class="thumbcodec"' not in html
+    assert '.thumbcodec' not in html
+    assert 'class="codecmeta"' in html
     assert '"/thumbnail?path="' in html
     # 재생 탭 3단 순서: 플레이리스트 → 파일 탐색기 → 미리보기
     assert '플레이리스트 | 파일 탐색기 | 미리보기' in html
@@ -779,9 +782,9 @@ def _index_html():
     return (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
 
 
-def test_app_version_is_1_9_1():
-    assert server.APP_VERSION == "1.9.1"
-    assert 'PLAYRECODER_VERSION", "1.9.1"' in (
+def test_app_version_is_1_9_2():
+    assert server.APP_VERSION == "1.9.2"
+    assert 'PLAYRECODER_VERSION", "1.9.2"' in (
         Path(server.BASE) / "server.py").read_text(encoding="utf-8")
 
 
@@ -2141,6 +2144,87 @@ def test_v191_top_chrome_is_compacted():
     assert "main { display:flex; gap:0; padding:10px 14px 14px;" in html
     # 각 탭 높이는 여전히 실제 머리글+탭 높이를 빼서 계산한다 (자동으로 늘어난 만큼 더 보인다)
     assert 'document.documentElement.style.setProperty("--chrome", h + "px");' in html
+
+
+
+
+# ==========================================================================
+# v1.9.2: 실제 재생 화면(Windows 맑은 고딕) 겹침·잘림 수정
+# ==========================================================================
+
+def test_v192_thumbnail_codec_inline_not_overlay():
+    """코덱(H.264 등) 배지를 썸네일 위에 얹지 않고 파일명 아래 줄(해상도 옆)에 표시한다."""
+    html = _index_html()
+    assert 'class="thumbcodec"' not in html
+    assert ".thumb .thumbcodec" not in html
+    assert "#list .sub{display:flex;align-items:center;gap:3px;min-width:0}" in html
+    assert "#list .sub .dims{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" in html
+    assert "#list .sub .codecmeta{flex:0 0 auto;font-weight:800;color:#1d4ed8}" in html
+    assert "const codecText = codecLabel(it);" in html
+    # 목록 렌더링: 썸네일 div 안에는 그림만, 코덱은 해상도 옆에 ' · H.264'
+    a = html.index('li.innerHTML = `<span class="grip">')
+    tpl = html[a:html.index("li.querySelector(\".name\").textContent", a)]
+    assert '<div class="thumb"><span aria-hidden="true">🎞</span>' in tpl
+    assert '<img alt="" loading="lazy" decoding="async"></div>' in tpl
+    assert "'<span class=\"dims\">'+it.width+\"×\"+it.height+'</span>'" in tpl
+    assert "'<span class=\"sep\">·</span>'" in tpl
+    assert "'<span class=\"codecmeta\">' + codecText + '</span>'" in tpl
+    assert "thumbcodec" not in tpl
+
+
+def test_v192_timebar_grid_fixed_px_no_overlap():
+    """시간줄 4칸은 고정 그리드 + 고정 px 글씨 — 창·열 너비가 달라도 겹치지 않는다."""
+    html = _index_html()
+    assert ("#pagePlay .timebar{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));\n"
+            "    gap:4px 6px;align-items:end;margin-top:5px;overflow:visible;justify-content:stretch}") in html
+    assert "#pagePlay .timeitem{min-width:0;display:flex;flex-direction:column;gap:1px;overflow:hidden}" in html
+    assert ("#pagePlay .timelbl{display:block;font-size:12px;line-height:1.2;white-space:nowrap;\n"
+            "    overflow:hidden;text-overflow:ellipsis}") in html
+    assert ("#pagePlay .timebar .counter,#pagePlay .timebar .remain,#pagePlay .timebar .playclock{\n"
+            "    display:block;width:100%;min-width:0;max-width:100%;box-sizing:border-box;\n"
+            "    text-align:center;font-size:19px;line-height:1.25;letter-spacing:0;\n"
+            "    padding:3px 4px;white-space:nowrap;overflow:hidden;font-variant-numeric:tabular-nums}") in html
+    # 아주 좁은 화면(휴대폰)에서는 2×2
+    assert ("@media (max-width:760px){\n"
+            "    #pagePlay .timebar{grid-template-columns:repeat(2,minmax(0,1fr))}") in html
+
+
+def test_v192_vcr_buttons_fit_without_clipping():
+    """VCR 두 줄 버튼: '◀◀ -10초'·'일시정지'·'+10초 ▶▶'·'전체화면'이 잘리지 않게."""
+    html = _index_html()
+    assert "#pagePlay .vcr{padding:8px;gap:5px;margin-top:8px}" in html
+    assert ("#pagePlay .vcr .lbl{font-size:12px;line-height:1.25;margin:0;white-space:nowrap;\n"
+            "    overflow:hidden;text-overflow:ellipsis}") in html
+    assert ("#pagePlay .vcrrow>button,#pagePlay .vcrrow>select{height:46px;min-height:46px;\n"
+            "    font-size:13.5px;letter-spacing:-.3px;padding:0 2px}") in html
+    assert ("#pagePlay .vcr-transport{grid-template-columns:minmax(0,.84fr) minmax(0,1fr) "
+            "minmax(0,1.24fr) minmax(0,.84fr) minmax(0,1fr) minmax(0,.84fr)}") in html
+    assert "#pagePlay .vcr-transport>.play{font-size:15px}" in html
+    assert "#pagePlay .vcr-transport>.stop{font-size:14px}" in html
+    assert "#pagePlay .vcrrow>.lentrim-btn{font-size:13px;letter-spacing:-.4px}" in html
+
+
+def test_v192_play_card_fits_1600x900_and_keeps_onair_bar():
+    """재생 탭 오른쪽 카드: 송출 상태 띠를 두 줄 그리드로 고정하고 카드 전체가 스크롤 없이 들어온다."""
+    html = _index_html()
+    assert ("#pagePlay .onairbar{display:grid;grid-template-columns:auto auto minmax(0,1fr) auto auto;\n"
+            "    grid-template-rows:auto auto;align-items:center;gap:3px 6px;max-height:none;min-height:0;\n"
+            "    padding:4px 8px;font-size:13px;line-height:1.3;overflow:hidden}") in html
+    assert "#pagePlay .onairbar>.oaitem{grid-column:3 / span 2;grid-row:1;min-width:0;justify-self:stretch}" in html
+    assert ("#pagePlay .onairbar>.oanext{grid-column:1 / span 3;grid-row:2;font-size:11.5px;min-width:0;\n"
+            "    justify-self:stretch}") in html
+    assert "#pagePlay .onairbar>.oabtn{grid-column:4;grid-row:2;font-size:12px;padding:4px 7px;min-height:0}" in html
+    assert "#pagePlay .onairbar>.oasel{grid-column:5;grid-row:2;font-size:12px;gap:4px}" in html
+    # 미리보기 최대 크기를 줄이고, 긴 파일명은 두 줄 말줄임 + title 툴팁
+    assert "#pagePlay .videobox{width:min(100%,calc((var(--refh) - 620px) * 16 / 9))}" in html
+    assert "#pagePlay .now{font-size:17px;line-height:1.25;margin:4px 2px 0;" in html
+    assert "-webkit-line-clamp:2" in html
+    assert "#pagePlay .nextbox{margin-top:5px;padding:5px 9px;font-size:13px;line-height:1.3;" in html
+    assert "#pagePlay .progress{margin:6px 0 2px;height:14px}" in html
+    assert "#pagePlay #msg{min-height:0;margin-top:4px;font-size:13px;line-height:1.3;" in html
+    assert '$("nextBox").title = $("nextBox").textContent;' in html
+    assert '$("nowTitle").title = it.name;' in html
+    assert html.count('$("nowTitle").title = it.name;') >= 2
 
 
 if __name__ == "__main__":
