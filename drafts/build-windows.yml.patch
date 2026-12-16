@@ -1,0 +1,52 @@
+diff --git a/.github/workflows/build-windows.yml b/.github/workflows/build-windows.yml
+index 04eecca..3e9fcbf 100644
+--- a/.github/workflows/build-windows.yml
++++ b/.github/workflows/build-windows.yml
+@@ -5,8 +5,26 @@ on:
+   workflow_dispatch:
+ permissions:
+   contents: write
++env:
++  # ffmpeg 버전을 고정한다. 예전에는 ffmpeg-release-essentials.zip(항상 최신)을 받아
++  # FFmpeg 9에서 XDCAM 녹화 옵션(-top)이 사라진 것을 빌드가 알아채지 못했다.
++  FFMPEG_VERSION: "9.1"
++  FFMPEG_ZIP: "ffmpeg-9.1-essentials_build.zip"
+ jobs:
++  test:
++    runs-on: ubuntu-latest
++    steps:
++      - uses: actions/checkout@v4
++      - uses: actions/setup-python@v5
++        with:
++          python-version: "3.12"
++      - run: pip install pytest
++      - name: ffmpeg 설치 (시험용)
++        run: sudo apt-get update && sudo apt-get install -y ffmpeg
++      - name: 시험 전체 실행
++        run: python -m pytest tests/ -q
+   build:
++    needs: test
+     runs-on: windows-latest
+     steps:
+       - uses: actions/checkout@v4
+@@ -15,12 +33,18 @@ jobs:
+           python-version: "3.12"
+       - run: pip install pyinstaller
+       - run: pyinstaller --onefile --name Play-Recoder --add-data "static;static" --icon icon.ico server.py
+-      - name: Download ffmpeg
++      - name: Download ffmpeg (${{ env.FFMPEG_VERSION }} 고정)
+         shell: pwsh
+         run: |
+-          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile ffmpeg.zip
++          $url = "https://www.gyan.dev/ffmpeg/builds/packages/${{ env.FFMPEG_ZIP }}"
++          Invoke-WebRequest -Uri $url -OutFile ffmpeg.zip
+           Expand-Archive ffmpeg.zip -DestinationPath ffmpeg-extract
+           $bin = Get-ChildItem -Recurse -Directory ffmpeg-extract | Where-Object Name -eq bin | Select-Object -First 1
++          & "$($bin.FullName)/ffmpeg.exe" -version | Select-Object -First 1
++          $ver = (& "$($bin.FullName)/ffmpeg.exe" -version | Select-Object -First 1)
++          if ($ver -notmatch "ffmpeg version n?${{ env.FFMPEG_VERSION }}") {
++            throw "ffmpeg 버전이 고정값(${{ env.FFMPEG_VERSION }})과 다릅니다: $ver"
++          }
+           New-Item -ItemType Directory -Force package | Out-Null
+           Copy-Item dist/Play-Recoder.exe package/
+           Copy-Item "$($bin.FullName)/ffmpeg.exe" package/
