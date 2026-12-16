@@ -455,14 +455,15 @@ def test_record_layout_and_thumbnail_markup():
     # 재생 버튼 하나(재생/일시정지 토글) + 다음 파일 스킵, 별도 일시정지 버튼 없음
     assert 'id="btnPause"' not in html
     assert 'id="btnSkip"' in html and "스킵" in html
-    # VCR 조작부: 위 줄 되감기 → 재생 → 빨리감기 → 이전,
-    # 아래 줄 정지 → 다음 스킵을 크게 (vcr-main)
+    # VCR 조작부: 방송용 VTR·플레이아웃 데크 배치
+    # 1줄 = 이전 → -10초 → 재생 → 정지 → +10초 → 다음 스킵
     vcr_order = [html.index('id="%s"' % b) for b in
-                 ("btnRew", "btnPlay", "btnFf", "btnPrev", "btnStop", "btnSkip")]
+                 ("btnPrev", "btnRew", "btnPlay", "btnStop", "btnFf", "btnSkip")]
     assert vcr_order == sorted(vcr_order)
-    assert 'class="vcrrow vcr-main"' in html
-    assert html.index('class="vcrrow vcr-main"') < html.index('id="btnStop"')
-    assert ".vcr-main > button" in html and "min-height:76px" in html
+    assert 'class="vcrrow vcr-transport"' in html
+    assert 'class="vcrrow vcr-deck"' in html
+    assert "#pagePlay .vcr-transport{grid-template-columns:repeat(6" in html
+    assert "#pagePlay .vcr-deck{grid-template-columns:repeat(6" in html
     # 목록 항목 선택 후 스킵하면 재생에서 제외 (다시 선택해 스킵하면 해제)
     assert "let selected = -1" in html
     assert "it.excluded = true" in html and "it.excluded = false" in html
@@ -567,15 +568,20 @@ def test_seek_does_not_skip_to_next_file():
     # 목표 지점부터 다시 열고, 주소 캐시 재사용도 막는다.
     assert "video.currentTime = local" not in html
     assert "play(current, t, video.paused)" in html
-    assert '"&r=" + (++streamSeq)' in html
+    assert "function streamUrl(it, start, tag)" in html
+    assert '(++streamSeq) + "-" + Date.now()' in html
     assert "seekable" in html
+    # 길이가 0인 항목도 -10초/+10초가 처음으로 되돌아가지 않는다
+    assert "function itemDuration(it, el)" in html
+    assert "길이를 모르면 상한 없이" in html
     # 길이 -1초(끝 줄이기)는 스트림을 다시 열지 않아 바로 적용된다
     assert "needReload" in html and "streamEnd" in html
     # 버튼 클릭이 행 드래그에 씹히지 않는다
     assert "guardButton" in html and "pointerdown" in html
     # 재로딩 중 온 옛 스트림의 ended는 무시하고, 재생이 시작되면 가드를 푼다
     assert "function beginSeekGuard()" in html
-    assert 'video.addEventListener("playing"' in html
+    assert 'el.addEventListener("playing"' in html
+    assert 'if (el !== video) return;' in html
     assert "if (seeking) return;" in html
     assert "setTimeout(()=> seeking=false, 600)" not in html
     # 파일 끝을 넘어가려 해도 다음 파일로 넘기지 않는다
@@ -670,9 +676,10 @@ def test_os_explorer_drag_drop_and_big_start_time():
     assert "addOsFiles(droppedOsFiles(e), i)" in html      # 행 위치에 삽입
     assert "uploads 폴더로 복사" in html
     assert 'window.addEventListener("drop"' in html        # 빗나가도 화면 안 넘어감
-    # 예정 시작 시각 크게
+    # 예정 시작 시각·길이·상태 칸 크기 (길이·상태를 크게)
     assert ".startcell{font-size:19px" in html
-    assert "100px 50px 42px 24px" in html
+    assert "72px 90px 80px 40px 24px" in html
+    assert ".durcell{font-size:17px" in html
     # 미리보기 영상 위 남은 시간
     assert 'id="remainOverlay"' in html and 'id="remainBig"' in html
     # 루프 재생: 전체 반복 / 한 파일 반복
@@ -736,7 +743,10 @@ def test_preview_time_total_remain_and_one_click_update():
     html = (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
     # 미리보기: 재생 시간 / 총 길이 / 클립 남은 시간 라벨과 함께 표시
     assert "총 길이" in html and "클립 남은 시간" in html
-    assert 'id="durBig"' in html and 'id="remainBig"' in html
+    # 영상 위에는 남은 시간만 (총 길이는 아래 시간줄에)
+    assert 'id="remainOverlay"' in html and 'id="remainBig"' in html
+    assert 'id="dur"' in html
+    assert "남은 시간 <b id=\"remainBig\">" in html
     assert "function updateTimeDisplays()" in html
     assert "function ensureDuration(" in html
     # 10초 감기: 스트림 타임스탬프가 0이 아니어도 위치 계산이 어긋나지 않게
@@ -755,3 +765,213 @@ def test_preview_time_total_remain_and_one_click_update():
     src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
     assert "릴리즈 페이지" not in src
     assert '"-ExecutionPolicy", "Bypass"' in src
+
+
+# ---------------------------------------------------------------- v1.8.2
+def _section(html, start, end):
+    """html에서 start 문자열부터 end 문자열 앞까지 잘라 낸다."""
+    a = html.index(start)
+    return html[a:html.index(end, a)]
+
+
+def _index_html():
+    return (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
+
+
+def test_app_version_is_1_8_2():
+    assert server.APP_VERSION == "1.8.2"
+    assert 'PLAYRECODER_VERSION", "1.8.2"' in (
+        Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+
+
+def test_probe_korean_filename_keeps_duration():
+    """한글 경로·파일 이름: ffprobe 출력을 UTF-8로 읽어 길이·코덱이 살아 있어야 한다.
+
+    윈도우에서 cp949로 풀면 UnicodeDecodeError로 길이가 0이 되고, 목록에
+    0:00:00으로 들어가 -10초/+10초·-1초/+1초까지 함께 망가졌다.
+    """
+    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    assert 'encoding="utf-8", errors="replace"' in src
+    assert "def _duration_from_streams(" in src
+    assert "def _duration_from_packets(" in src
+    assert '"-read_intervals", "99%"' in src
+    if not server.shutil.which(server.FFMPEG):
+        return
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "UBC 프라임뉴스 2026년 12월 16일.mp4"
+        subprocess.run(
+            [server.FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
+             "-f", "lavfi", "-i", "testsrc=size=320x180:rate=10:duration=3",
+             "-c:v", "libx264", "-pix_fmt", "yuv420p", str(p)],
+            check=True, timeout=60)
+        info = server.probe(p)
+        assert info, "한글 이름 파일의 정보를 읽지 못함"
+        assert info["name"] == p.name and info["path"] == str(p)
+        assert 2.5 < info["duration"] < 3.6, info["duration"]
+        assert info["codec_label"] == "H.264"
+        assert (info["width"], info["height"]) == (320, 180)
+        # 패킷 시각으로 길이를 재는 보조 방법도 같은 값을 낸다
+        assert 2.4 < server._duration_from_packets(p) < 3.8
+
+
+def test_v182_playlist_row_shows_duration_and_state_big():
+    html = _index_html()
+    # 길이 칸을 키우고 상태는 색 있는 배지로
+    assert ".durcell{font-size:17px;font-weight:800" in html
+    assert ".st{font-size:15px;font-weight:900" in html
+    assert ".st.play{color:#fff;background:#dc2626}" in html
+    assert ".st.next{color:#fff;background:#15803d}" in html
+    assert ".st.standby{color:#fff;background:#b45309}" in html
+    assert ("grid-template-columns:26px 52px minmax(60px,1fr) 72px 90px 80px 40px 24px"
+            in html)
+    # 길이를 못 읽은 항목도 브라우저가 읽은 길이·스트림 끝으로 대신한다
+    assert "function itemDuration(it, el)" in html
+    assert "if (it && !it.duration && isFinite(el.duration) && el.duration > 0)" in html
+
+
+def test_v182_seek_buttons_do_not_restart_and_jog_is_gone():
+    html = _index_html()
+    # 조그(-1분/-10초/-1초/+1초/+10초/+1분) 줄은 완전히 삭제
+    assert "data-seek" not in html
+    assert 'class="jog"' not in html
+    assert "$(\"btnRew\").onclick = () => seekBy(-10);" in html
+    assert "$(\"btnFf\").onclick = () => seekBy(10);" in html
+    # 길이를 모르는 항목에서 +10초가 0으로 되돌아가지 않게 상한을 두지 않는다
+    assert "function seekTo(t)" in html
+    assert "길이를 모르면 상한 없이" in html
+    assert "t = Math.max(lo, hi == null ? t : Math.min(t, hi));" in html
+    # 진행 막대는 누르거나 끌어서 이동
+    assert "function progressTimeAt(clientX)" in html
+    assert "function showScrub(t)" in html
+    assert 'progressBar.addEventListener("pointerdown"' in html
+    assert 'progressBar.addEventListener("pointermove"' in html
+    assert 'progressBar.addEventListener("pointerup", endScrub)' in html
+    assert 'progressBar.addEventListener("pointercancel", endScrub)' in html
+    assert "$(\"progress\").onclick" not in html
+
+
+def test_v182_standby_button_and_ready_label():
+    html = _index_html()
+    play = _section(html, 'id="pagePlay"', 'id="pageRec"')
+    assert 'id="btnStandby"' in play and "스탠바이" in play
+    assert "재생 준비중" in html
+    assert "$(\"btnStandby\").onclick" in html
+    assert "cueStandby(i);" in html
+    assert '<span class="st standby">⏸ 준비중</span>' in html
+    assert 'tag.textContent = on ? "⏸ 재생 준비중 · "' in html
+    assert "#pagePlay #btnStandby.on{background:#f59e0b" in html
+    # 영상 위에는 남은 시간만 (총 길이는 아래 시간줄에)
+    assert '남은 시간 <b id="remainBig">' in play
+    assert 'id="durBig"' not in html
+
+
+def test_v182_settings_tab_and_simplified_rec_tab():
+    html = _index_html()
+    assert 'id="tabSettings"' in html and "⚙ 설정" in html
+    assert 'id="pageSettings"' in html
+    assert "$(\"tabSettings\").onclick = () => showTab(\"settings\");" in html
+    rec = _section(html, 'id="pageRec"', 'id="pageSettings"')
+    settings = _section(html, 'id="pageSettings"', 'id="pageHyper"')
+    # 무거운 설정은 모두 설정 탭으로
+    for moved in ('id="streamKey"', 'id="codec"', 'id="resolution"', 'id="gpu"',
+                  'id="portPlayOut"', 'id="portMonitorOut"', 'id="portRecordIn"',
+                  'id="portRecordIn2"', 'id="recFolder"', 'id="driveOn"',
+                  'id="btnPlayOut"', 'id="btnMonitorOut"', 'id="capacityBox"',
+                  'id="streamBitrate"', 'id="addAfter"'):
+        assert moved not in rec, moved
+        assert moved in settings, moved
+    # 녹화 탭은 소스 선택·REC·미리보기만
+    for kept in ('id="chanPanel1"', 'id="chanPanel2"', 'id="srcKinds1"',
+                 'id="srcKinds2"', 'id="device1"', 'id="device2"', 'id="btnRecCh1"',
+                 'id="btnRecCh2"', 'id="recPreviewMain"', 'id="streamFixed"',
+                 'id="btnStream"', 'id="btnMonCh1"'):
+        assert kept in rec, kept
+    # SDI 출력 이름: 1번 SDI 실제 출력 / 2번 모니터용 출력 / 3·4번 입력
+    assert "1번 · SDI 실제 출력" in settings
+    assert "2번 · 모니터용 출력" in settings
+    assert "3번 · 녹화 입력 1 (CH1)" in settings
+    assert "4번 · 녹화 입력 2 (CH2)" in settings
+    assert "📺 SDI 실제 출력" in settings and "🖥 모니터용 출력" in settings
+    # 설정 탭은 스크롤, 코드 바는 카드 전체 폭
+    assert "#pageSettings.on{display:block;height:calc(100dvh - 150px);overflow-y:auto" in html
+    assert ".settingsgrid>.settingswide{grid-column:1/-1}" in html
+
+
+def test_v182_hyperdeck_preview_pinned_settings_scroll():
+    html = _index_html()
+    hyper = _section(html, 'id="pageHyper"', '<div id="ctxMenu"')
+    assert 'class="hyper-fixed"' in hyper and 'class="hyper-scroll"' in hyper
+    assert hyper.index('class="hyper-fixed"') < hyper.index('class="hyper-scroll"')
+    fixed = _section(hyper, 'class="hyper-fixed"', 'class="hyper-scroll"')
+    scroll = hyper[hyper.index('class="hyper-scroll"'):]
+    # 미리보기·재생/정지 버튼은 위에 고정
+    for kept in ('id="hdPreview1"', 'id="hdPreview2"', 'id="btnHdRec1"',
+                 'id="btnHdStop2"', 'id="btnHdPlay1"', 'id="hyperSplitter"'):
+        assert kept in fixed, kept
+    # 연결 설정·상태·파일 전송은 아래 스크롤 영역
+    for moved in ('id="hdIp1"', 'id="hdIp2"', 'id="btnHdConnect1"',
+                  'id="hdRemain1"', 'id="hdFormat2"', 'id="btnHdUpload"',
+                  'id="btnHdFiles"', 'id="deckSet1"', 'id="deckSet2"'):
+        assert moved not in fixed, moved
+        assert moved in scroll, moved
+    assert "#pageHyper.on{display:flex;height:calc(100dvh - 150px);overflow:hidden" in html
+    assert ".hyper-scroll{flex:1 1 auto;min-height:0;overflow-y:auto" in html
+    assert ".hyper-fixed{flex:0 0 auto;display:grid;" in html
+
+
+def test_v182_ab_preload_removes_black_gap():
+    html = _index_html()
+    play = _section(html, 'id="pagePlay"', 'id="pageRec"')
+    assert 'id="video" playsinline></video><video id="videoB" playsinline></video>' in play
+    assert 'const videoB = $("videoB");' in html
+    assert "function idleVideo()" in html
+    assert "function preloadNext()" in html
+    assert "function swapPlayback(i)" in html
+    assert "function advanceTo(i)" in html
+    # 끝나기 8초 전에 반대쪽 <video>로 미리 받기 (무음)
+    assert "if (left <= 8 && left > 0.3) preloadNext();" in html
+    assert "el.muted = true;" in html
+    # 넘어갈 때 미리 받은 화면으로 바로 교체하고, 새 화면이 뜬 뒤에 옛 화면 정리
+    assert "if (preloadIdx === i && preloadReady && swapPlayback(i)) return true;" in html
+    assert 'next.classList.add("live");' in html
+    assert "if (next.readyState >= 3) setTimeout(cleanup, 300);" in html
+    assert "#pagePlay .videobox video.live{opacity:1}" in html
+    # 두 요소 모두 같은 처리(활성 요소만 반영)
+    assert "bindPlayVideo(videoA);" in html and "bindPlayVideo(videoB);" in html
+    assert 'if (el !== video) return;' in html
+    assert "if (nxt >= 0) advanceTo(nxt);" in html
+
+
+def test_v182_trim_one_second_in_preview_and_list():
+    html = _index_html()
+    play = _section(html, 'id="pagePlay"', 'id="pageRec"')
+    # 미리보기 시간줄 + VCR 조작부에 각각 -1초/+1초
+    assert play.count('data-lentrim="-1"') == 2
+    assert play.count('data-lentrim="1"') == 2
+    assert 'id="lenVal"' in play
+    assert "function trimCurrent(dir)" in html
+    assert 'document.querySelectorAll("[data-lentrim]")' in html
+    # 목록 행 버튼: 길이가 없으면 다시 읽어 적용
+    assert "async function stepLength(i, delta)" in html
+    assert "if (!itemDuration(it)) {" in html
+    assert "it.duration = d;" in html
+    assert "updateTimeDisplays();" in html
+
+
+def test_v182_vcr_deck_layout():
+    html = _index_html()
+    play = _section(html, 'id="pagePlay"', 'id="pageRec"')
+    order = [play.index('id="%s"' % b) for b in
+             ("btnPrev", "btnRew", "btnPlay", "btnStop", "btnFf", "btnSkip")]
+    assert order == sorted(order)
+    assert 'class="vcrrow vcr-transport"' in play
+    deck = _section(play, 'class="vcrrow vcr-deck"', "</div>")
+    for kept in ('id="btnStandby"', 'id="speed"', 'id="btnLoop"', 'id="btnFull"'):
+        assert kept in deck, kept
+    assert 'data-lentrim="-1"' in deck and 'data-lentrim="1"' in deck
+    # 출력 버튼은 재생 탭에서 사라지고 설정 탭에만 남는다
+    assert 'id="btnPlayOut"' not in play
+    assert 'id="btnMonitorOut"' not in play
+    # 한 화면에 들어가게: 카드가 영상 높이를 줄여 VCR까지 보인다
+    assert "#pagePlay .left>.card{display:flex;flex-direction:column;overflow:hidden}" in html
+    assert "#pagePlay .left>.card>.previewwrap{flex:1 1 auto;min-height:150px}" in html

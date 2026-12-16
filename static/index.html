@@ -60,12 +60,6 @@
   .vcrrow > button { flex:1 1 0; font-size:18px; padding:14px 8px;
                      white-space:nowrap; }
   .vcrrow > .play { flex:1.5 1 0; font-size:24px; }
-  .vcr-main > button { flex:1 1 0; font-size:28px; padding:20px 24px;
-                       min-height:76px; border-radius:12px; }
-  .vcr-main .stop { background:#991b1b; }
-  .vcr-main .stop:hover { background:#b91c1c; }
-  .vcr-main #btnSkip { background:#b45309; }
-  .vcr-main #btnSkip:hover { background:#d97706; }
   .vcr .recbtn { background:#3a3f52; border-radius:50%; width:74px; height:74px;
                   padding:0; font-size:15px; }
   .vcr .recbtn .dot { display:block; width:30px; height:30px; margin:0 auto 2px;
@@ -73,7 +67,6 @@
   .vcr .recbtn.recording { background:#5b1a1a; outline:3px solid #e02020; }
   .vcr select { font-size:18px; padding:12px; border-radius:10px; border:0; }
   .vcr .lbl { color:#c6d2ea; font-size:15px; width:100%; margin-bottom:-4px; }
-  .jog { display:flex; gap:10px; align-items:center; }
   h2 { font-size:19px; margin:0 0 10px; }
   .row { display:flex; gap:8px; }
   .row input[type=text] { flex:1; font-size:17px; padding:11px; border:1px solid #b9c4d8;
@@ -103,8 +96,8 @@
   #list .del { border:0; background:#eef1f6; border-radius:8px; font-size:16px;
                padding:7px 10px; cursor:pointer; }
   label.f { display:block; font-size:15px; font-weight:700; margin:12px 0 5px; }
-  select, input[type=text].full { width:100%; font-size:17px; padding:11px;
-    border:1px solid #b9c4d8; border-radius:9px; }
+  select, input[type=text].full, input[type=password].full {
+    width:100%; font-size:17px; padding:11px; border:1px solid #b9c4d8; border-radius:9px; }
   .note { font-size:14px; color:#5b6b8c; margin-top:8px; line-height:1.5; }
   .streamcard { border:2px solid #dc2626; }
   .streamcard.streaming { background:#fff5f5; }
@@ -597,10 +590,6 @@
   .vcr button:hover{background:#e3ecf7}
   .vcr .play{background:#1565c0;color:#fff;border-color:#1565c0}
   .vcr .play:hover{background:#0d47a1}
-  .vcr-main .stop{background:#fff;color:#b91c1c;border-color:#e5a3a3}
-  .vcr-main .stop:hover{background:#fef2f2}
-  .vcr-main #btnSkip{background:#fff7ed;color:#9a3412;border-color:#e8c39a}
-  .vcr-main #btnSkip:hover{background:#ffedd5}
   .vcr select{border:1.5px solid #b9c9dc;color:#0d3c6b;background:#fff}
   .row button,.wide{background:#1565c0;border-radius:8px}
   .explorer .pathrow button,.explorer .toolrow button.primary{background:#1565c0}
@@ -802,6 +791,107 @@
     .deckgrid,.hyper-bottom{grid-template-columns:1fr}
     #hyperSplitter{display:none}
   }
+  /* ===================== v1.8.2 ===================== */
+  /* 재생 탭 왼쪽 카드: 영상이 남는 높이를 차지하고 VCR 조작부는 늘 보이게 (스크롤 없음) */
+  #pagePlay .left>.card{display:flex;flex-direction:column;overflow:hidden}
+  #pagePlay .left>.card>*{flex:0 0 auto}
+  #pagePlay .left>.card>.previewwrap{flex:1 1 auto;min-height:150px}
+  /* 재생 화면 A/B: 다음 클립을 미리 받아 두었다가 검은 화면 없이 전환 */
+  #pagePlay .videobox{position:relative;background:#000;border-radius:10px;overflow:hidden;
+                      height:100%;min-height:0;width:100%}
+  #pagePlay .videobox video{position:absolute;inset:0;width:100%;height:100%;
+    object-fit:contain;border-radius:0;aspect-ratio:auto;background:#000;
+    opacity:0;transition:opacity .12s linear;pointer-events:none}
+  #pagePlay .videobox video.live{opacity:1}
+  #pagePlay .videobox .onairtag{z-index:4}
+  #pagePlay .videobox .remainoverlay{z-index:4;font-size:17px}
+  #pagePlay .videobox .standbytag{z-index:5}
+  /* 진행 막대: 끌어서 원하는 지점으로 이동 */
+  .progress{touch-action:none}
+  .progress.scrubbing{box-shadow:0 0 0 3px rgba(21,101,192,.4)}
+  /* 시간줄: 재생 길이 -1초/+1초 */
+  .timebar{align-items:flex-end;gap:18px;margin-top:6px}
+  #pagePlay .counter{font-size:30px}
+  #pagePlay .remain{font-size:26px}
+  #pagePlay .nextbox{padding:7px 10px;margin-top:7px;font-size:15px}
+  #pagePlay .progress{margin:9px 0 2px}
+  .lentrim{display:flex;align-items:center;gap:6px}
+  .lentrim-btn{font-size:15px;font-weight:800;padding:8px 12px;min-height:40px;
+    border:1.5px solid #b9c9dc;border-radius:8px;background:#fff;color:#0d3c6b;cursor:pointer}
+  .lentrim-btn:hover{background:#e3ecf7}
+  .lentrim .lenval{min-width:48px;text-align:center;font-family:Consolas,monospace;
+    font-size:17px;font-weight:800;color:#0d3c6b}
+  /* 플레이리스트 행: 길이·상태를 한눈에 보이게 크게 */
+  .plhead,#list li{grid-template-columns:26px 52px minmax(60px,1fr) 72px 90px 80px 40px 24px}
+  .plhead span:nth-child(4),.plhead span:nth-child(6){font-size:15px;font-weight:900}
+  .durcell{font-size:17px;font-weight:800;color:#0d3c6b;letter-spacing:.2px}
+  #list li.playing .durcell{color:#14532d}
+  .st{font-size:15px;font-weight:900;line-height:1.15;padding:5px 3px;border-radius:6px;
+      white-space:nowrap;overflow:hidden;text-overflow:ellipsis;letter-spacing:-.3px}
+  .st.play{color:#fff;background:#dc2626}
+  .st.next{color:#fff;background:#15803d}
+  .st.standby{color:#fff;background:#b45309}
+  .st.excluded{color:#fff;background:#94a3b8}
+  .st.wait{color:#33475f;background:#e2e8f0}
+  #list li.empty-slot .st{background:transparent;color:#94a3b8}
+  /* VCR 조작부: 방송용 VTR·플레이아웃 데크 배치 (3줄 → 2줄, 빈 버튼 없음) */
+  #pagePlay .vcr{padding:12px;gap:8px;margin-top:10px}
+  #pagePlay .vcr .lbl{width:100%;font-size:13px;font-weight:800;color:#65717f;margin:0}
+  #pagePlay .vcr .lblsub{font-weight:700;color:#8aa3c2}
+  #pagePlay .vcrrow{display:grid;gap:8px;width:100%}
+  #pagePlay .vcr-transport{grid-template-columns:repeat(6,minmax(0,1fr))}
+  #pagePlay .vcr-deck{grid-template-columns:repeat(6,minmax(0,1fr))}
+  #pagePlay .vcrrow>button,#pagePlay .vcrrow>select{width:100%;min-width:0;height:52px;
+    min-height:52px;font-size:15px;font-weight:800;padding:0 3px;border-radius:9px;
+    display:flex;align-items:center;justify-content:center;white-space:nowrap;
+    overflow:hidden;text-overflow:ellipsis;letter-spacing:-.5px}
+  #pagePlay .vcrrow>select{text-align:center;text-align-last:center;background:#fff}
+  #pagePlay .vcr-transport>.play{font-size:18px;background:#1565c0;color:#fff;border-color:#1565c0}
+  #pagePlay .vcr-transport>.play:hover{background:#0d47a1}
+  #pagePlay .vcr-transport>.stop{background:#fff;color:#b91c1c;border-color:#e5a3a3}
+  #pagePlay .vcr-transport>.stop:hover{background:#fef2f2}
+  #pagePlay #btnStandby.on{background:#f59e0b;border-color:#f59e0b;color:#fff}
+  #pagePlay .vcrrow>.lentrim-btn{font-size:14px;letter-spacing:-.6px}
+  @media (max-width:760px){
+    #pagePlay .vcr-transport,#pagePlay .vcr-deck{grid-template-columns:repeat(3,minmax(0,1fr))}
+  }
+  /* ⚙ 설정 탭 */
+  #pageSettings.on{display:block;height:calc(100dvh - 150px);overflow-y:auto;
+    padding:10px 14px 24px;overscroll-behavior:contain}
+  .settingsgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(520px,1fr));
+    gap:14px;align-items:start;max-width:1920px;margin:0 auto}
+  .settingsgrid>.card{margin:0!important}
+  .settingsgrid>.settingswide{grid-column:1/-1}
+  #pageSettings .codecbar{margin-top:0}
+  .rec-settings-hint{margin-top:8px;font-size:13px}
+  /* 하이퍼덱 탭: 미리보기는 위에 고정, 설정·파일 전송은 아래에서 스크롤 */
+  #pageHyper.on{display:flex;height:calc(100dvh - 150px);overflow:hidden;
+    padding:10px 14px 0;flex-direction:column}
+  #pageHyper .hyperwrap{height:100%;min-height:0;display:flex;flex-direction:column;gap:10px}
+  .hyper-fixed{flex:0 0 auto;display:grid;
+    grid-template-columns:minmax(330px,var(--hyperCol,50%)) 14px minmax(330px,1fr);gap:0 4px}
+  .hyper-fixed .deckcard{padding:10px 12px}
+  .hyper-fixed .deckcard h2{gap:8px;flex-wrap:wrap;font-size:17px;margin-bottom:6px}
+  .hyper-fixed .deckstate{font-size:20px;margin:0}
+  .hyper-fixed .decktc{font-size:17px;padding:3px 10px}
+  #pageHyper .hyper-fixed video{height:min(19dvh,210px);width:100%;object-fit:contain;
+    aspect-ratio:auto}
+  .hyper-fixed .hdpreview{margin-top:6px}
+  .hyper-fixed .hdprevbtns{margin-top:6px}
+  .hyper-fixed .deckbtns{margin-top:8px}
+  .hyper-fixed .deckbtns button{min-height:46px;padding:10px 8px;font-size:17px}
+  .hyper-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;
+    padding-right:4px;padding-bottom:16px}
+  .decksettings{display:grid;
+    grid-template-columns:minmax(330px,var(--hyperCol,50%)) 14px minmax(330px,1fr);gap:0 4px}
+  .decksettings>.card{min-width:0}
+  .hyperhint{margin-bottom:10px}
+  @media (max-width:900px){
+    #pageSettings.on,#pageHyper.on{height:auto;overflow:visible}
+    .hyper-fixed,.decksettings{grid-template-columns:1fr}
+    #pageHyper .hyper-fixed #hyperSplitter{display:none}
+    #pageHyper .hyper-fixed video{height:auto;aspect-ratio:16/9}
+  }
 </style>
 </head>
 <body>
@@ -826,53 +916,46 @@
   <button id="tabPlay" class="on">▶ 재생</button>
   <button id="tabRec">● 녹화</button>
   <button id="tabHyper">⏺ 하이퍼덱</button>
+  <button id="tabSettings">⚙ 설정</button>
 </div>
 <main class="tabpage on" id="pagePlay">
   <section class="left">
     <div class="card">
       <div class="previewwrap videorow">
         <div class="sidemeter" title="오디오 레벨 L"><div class="meter"><div id="meterL"></div></div><span>L</span></div>
-        <div class="videobox"><video id="video" playsinline></video><div class="onairtag" id="onairTag">ON AIR</div><div class="remainoverlay" id="remainOverlay">총 길이 <b id="durBig">0:00:00</b> · 클립 남은 시간 <b id="remainBig">0:00:00</b></div><div class="standbytag" id="standbyTag"></div></div>
+        <div class="videobox" id="playVideoBox"><video id="video" playsinline></video><video id="videoB" playsinline></video><div class="onairtag" id="onairTag">ON AIR</div><div class="remainoverlay" id="remainOverlay">남은 시간 <b id="remainBig">0:00:00</b></div><div class="standbytag" id="standbyTag"></div></div>
         <div class="sidemeter" title="오디오 레벨 R"><div class="meter"><div id="meterR"></div></div><span>R</span></div>
       </div>
       <div class="now" id="nowTitle">재생할 파일을 목록에서 고르세요</div>
-      <div class="timebar"><span class="timeitem"><span class="timelbl">재생 시간</span><span class="counter" id="counter">0:00:00</span></span><span class="timeitem"><span class="timelbl">총 길이</span><span class="counter total" id="dur">0:00:00</span></span><span class="timeitem"><span class="timelbl">클립 남은 시간</span><span class="remain" id="remain">0:00:00</span></span><span class="timeitem"><span class="timelbl">현재 시각</span><span class="playclock" id="playClock">--:--:--</span></span></div>
+      <div class="timebar"><span class="timeitem"><span class="timelbl">재생 시간</span><span class="counter" id="counter">0:00:00</span></span><span class="timeitem"><span class="timelbl">총 길이</span><span class="counter total" id="dur">0:00:00</span></span><span class="timeitem"><span class="timelbl">클립 남은 시간</span><span class="remain" id="remain">0:00:00</span></span><span class="timeitem" title="지금 클립의 재생 길이를 1초 단위로 늘리고 줄입니다"><span class="timelbl">재생 길이</span><span class="lentrim"><button class="lentrim-btn" data-lentrim="-1" title="재생 길이 1초 줄이기">-1초</button><span class="lenval" id="lenVal">0:00</span><button class="lentrim-btn" data-lentrim="1" title="재생 길이 1초 늘리기">+1초</button></span></span><span class="timeitem"><span class="timelbl">현재 시각</span><span class="playclock" id="playClock">--:--:--</span></span></div>
       <div class="nextbox" id="nextBox">다음 파일: 없음</div>
       <div class="progress" id="progress"><div id="bar"></div></div>
 
       <div class="vcr">
-        <div class="lbl">VCR 조작부</div>
-        <div class="vcrrow">
+        <div class="lbl">VCR 조작부 <span class="lblsub">· 진행 막대를 끌어서 원하는 지점으로 이동할 수 있습니다</span></div>
+        <div class="vcrrow vcr-transport">
+          <button id="btnPrev" title="이전 파일">⏮ 이전</button>
           <button id="btnRew" title="되감기 10초">◀◀ -10초</button>
           <button class="play" id="btnPlay" title="재생 / 일시정지">▶ 재생</button>
+          <button class="stop" id="btnStop" title="정지">■ 정지</button>
           <button id="btnFf" title="빨리감기 10초">+10초 ▶▶</button>
-          <button id="btnPrev" title="이전 파일">⏮ 이전</button>
+          <button id="btnSkip" title="선택한 항목이 있으면 그 항목을 재생에서 제외, 없으면 다음 파일로 스킵 (멈춤 항목은 끝 화면에서 멈춤)">⏭ 다음</button>
         </div>
-        <div class="vcrrow vcr-main">
-          <button class="stop" id="btnStop">⏹ 정지</button>
-          <button id="btnSkip" title="선택한 항목이 있으면 그 항목을 재생에서 제외, 없으면 다음 파일로 스킵 (멈춤 항목은 끝 화면에서 멈춤)">다음 스킵 ⏭</button>
+        <div class="vcrrow vcr-deck">
+          <button id="btnStandby" class="standb" title="선택한 클립(없으면 지금 클립)의 첫 화면을 띄워 재생 준비 상태로 둡니다">스탠바이</button>
+          <button class="lentrim-btn" data-lentrim="-1" title="지금 클립 재생 길이 1초 줄이기">길이 -1초</button>
+          <button class="lentrim-btn" data-lentrim="1" title="지금 클립 재생 길이 1초 늘리기">길이 +1초</button>
+          <select id="speed" title="재생 속도">
+            <option value="0.5">0.5배속</option>
+            <option value="0.75">0.75배속</option>
+            <option value="1" selected>1배속</option>
+            <option value="1.25">1.25배속</option>
+            <option value="1.5">1.5배속</option>
+            <option value="2">2배속</option>
+          </select>
+          <button id="btnLoop" aria-pressed="false" title="루프 재생: 누를 때마다 전체 반복 → 한 파일 반복 → 끄기">🔁 루프</button>
+          <button id="btnFull" title="전체화면">⛶ 전체</button>
         </div>
-        <div class="lbl">조그 (시간 미세 조정)</div>
-        <div class="jog">
-          <button data-seek="-60">-1분</button>
-          <button data-seek="-10">-10초</button>
-          <button data-seek="-1">-1초</button>
-          <button data-seek="1">+1초</button>
-          <button data-seek="10">+10초</button>
-          <button data-seek="60">+1분</button>
-        </div>
-        <select id="speed" title="재생 속도">
-          <option value="0.5">0.5배속</option>
-          <option value="0.75">0.75배속</option>
-          <option value="1" selected>1배속</option>
-          <option value="1.25">1.25배속</option>
-          <option value="1.5">1.5배속</option>
-          <option value="2">2배속</option>
-        </select>
-        <button id="btnLoop" aria-pressed="false" title="루프 재생: 누를 때마다 전체 반복 → 한 파일 반복 → 끄기">🔁 루프 끄기</button>
-        <button id="btnFull">⛶ 전체화면</button>
-        <button id="btnPlayOut">📺 재생 출력</button>
-        <button id="btnMonitorOut">🖥 모니터 출력</button>
       </div>
       <div id="msg"></div>
     </div>
@@ -938,10 +1021,9 @@
       <div class="rec-left" aria-label="녹화 채널">
         <div class="card rec-channels">
           <h2>녹화 채널 (2채널 동시 녹화)</h2>
-          <div class="note">채널마다 소스 종류(덱링크·NDI·인터넷 주소·테스트 신호)를 골라
-            따로 시작·정지할 수 있습니다.
-            코덱·해상도·GPU·저장 폴더는 두 채널 공통입니다.
-            파일 이름 끝에 _CH1, _CH2가 붙어 구분됩니다.</div>
+          <div class="note">채널마다 소스(덱링크·NDI·인터넷 주소·테스트 신호)를 골라
+            따로 시작·정지합니다. 코덱·해상도·GPU·저장 폴더·유튜브 송출·포트 배정은
+            <b>⚙ 설정</b> 탭에 모아 두었습니다. 파일 이름 끝에 _CH1, _CH2가 붙어 구분됩니다.</div>
           <div class="chanpanels">
         <div class="chanpanel" id="chanPanel1">
           <h3><span class="chbadge">CH1</span>채널 1</h3>
@@ -1049,24 +1131,6 @@
       <datalist id="ndiList"></datalist>
       <div class="note" id="deviceNote"></div>
       <button class="wide" id="btnDevices" style="background:#475569">장치 다시 찾기</button>
-      <label class="f">저장 장치 (내장 디스크 · 외장 하드 · 외장 SSD)</label>
-      <div class="row">
-        <select id="storageDevice" style="flex:1"></select>
-        <button id="btnStorageRefresh" style="background:#475569">장치 다시 찾기</button>
-      </div>
-      <div class="note" id="storageNote"></div>
-      <label class="f">저장 폴더</label>
-      <input type="text" class="full" id="recFolder" placeholder="예: D:\녹화">
-      <div class="capacity" id="capacityBox" aria-live="polite">
-        <h3>💾 녹화 가능 시간</h3>
-        <div class="grid" id="capacityGrid"><div class="item">계산 중…</div></div>
-        <div class="note" id="capacityNote"></div>
-      </div>
-      <label class="f">파일 이름 (비우면 날짜·시간)</label>
-      <input type="text" class="full" id="recName" placeholder="예: 뉴스녹화">
-      <label class="check"><input type="checkbox" id="addAfter" checked>
-        녹화 끝나면 목록에 바로 추가</label>
-      <div class="note">녹화는 이 녹화 탭에서만 시작·정지합니다.</div>
         </div>
       </div>
       <div class="splitter" id="recSplitter" role="separator" aria-orientation="vertical" tabindex="0"
@@ -1082,7 +1146,9 @@
         <button id="btnMonCh2">CH2</button>
         <span class="state" id="monState">모니터 출력 대기</span>
       </div>
-          <div class="note">미리보기 2개는 왼쪽 채널마다 보입니다. 녹화를 시작하면 미리보기가 자동으로 켜져 녹화 내내 재생되고, 덱링크 모니터 출력으로는 위에서 고른 채널 신호가 나갑니다.</div>
+          <div class="note">녹화를 시작하면 미리보기가 자동으로 켜져 녹화 내내 재생되고,
+            덱링크 모니터 출력으로는 위에서 고른 채널 신호가 나갑니다.
+            SDI 출력 포트는 <b>⚙ 설정</b> 탭에서 배정합니다.</div>
         </div>
       <div class="streamfixed" id="streamFixed">
         <span class="lbl">📺 유튜브 송출</span>
@@ -1093,115 +1159,151 @@
         <span class="streamstate" id="streamState">송출 대기</span>
         <button id="btnStream">▶ 유튜브 송출 시작</button>
       </div>
-      <div class="codecbar" aria-label="코덱 설정">
-        <span class="lbl">🎞 코덱 설정</span>
-        <select id="codec" aria-label="코덱 설정 (저장 코덱 변경)">
-          <option value="h264">H.264</option>
-          <option value="h265">H.265</option>
-          <option value="xdcam">HD422</option>
-        </select>
-        <label for="resolution">해상도</label>
-        <select id="resolution" aria-label="해상도 (녹화·재생)">
-          <option value="sd">SD (720×480)</option>
-          <option value="hd" selected>HD (1920×1080)</option>
-          <option value="4k">4K (3840×2160)</option>
-        </select>
-        <label for="gpu">GPU 가속</label>
-        <select id="gpu" aria-label="GPU 가속 인코딩 (H.264)">
-          <option value="auto" selected>자동 감지</option>
-          <option value="nvenc">엔비디아 NVENC</option>
-          <option value="qsv">인텔 QuickSync</option>
-          <option value="videotoolbox">맥 VideoToolbox</option>
-          <option value="cpu">CPU (가속 없음)</option>
-        </select>
-        <button id="btnQualitySave">설정 저장</button>
-        <div class="codecnote">HD422는 HD 규격이라 4K를 골라도 1920×1080으로 저장됩니다. 4K 녹화는 H.264를 쓰세요. <span id="gpuNote"></span></div>
+      <div class="note rec-settings-hint">스트림 키·비트레이트·코덱·저장 폴더는 <b>⚙ 설정</b> 탭에서 바꿉니다.</div>
       </div>
-    <div class="card streamcard" id="streamCard" style="margin-top:14px">
-      <h2>📺 유튜브 계정 · 송출 설정</h2>
-      <div class="note">녹화 중인 채널 신호를 나눠 송출합니다. 송출을 켜고 꺼도
-        녹화는 끊기지 않습니다. 송출 채널과 시작 버튼은 큰 미리보기 아래 유튜브 송출 칸에 있습니다.</div>
-      <label class="f">유튜브 스트림 키</label>
-      <input type="password" class="full" id="streamKey" autocomplete="off"
-             placeholder="유튜브 스튜디오에서 복사한 스트림 키">
-      <div class="keystate" id="streamKeyState">저장된 스트림 키 없음</div>
-      <div class="row" style="margin-top:8px">
-        <button id="btnStreamKeySave">스트림 키 저장</button>
-        <button id="btnStreamKeyDelete" style="background:#475569">저장된 키 삭제</button>
+    </div>
+  </section>
+</main>
+
+<main class="tabpage" id="pageSettings">
+  <section class="settingswrap">
+    <div class="settingsgrid">
+      <div class="card settingswide">
+        <h2>🎞 코덱 · 해상도 · GPU (녹화·재생 공통)</h2>
+        <div class="codecbar" aria-label="코덱 설정">
+          <select id="codec" aria-label="코덱 설정 (저장 코덱 변경)">
+            <option value="h264">H.264</option>
+            <option value="h265">H.265</option>
+            <option value="xdcam">HD422</option>
+          </select>
+          <label for="resolution">해상도</label>
+          <select id="resolution" aria-label="해상도 (녹화·재생)">
+            <option value="sd">SD (720×480)</option>
+            <option value="hd" selected>HD (1920×1080)</option>
+            <option value="4k">4K (3840×2160)</option>
+          </select>
+          <label for="gpu">GPU 가속</label>
+          <select id="gpu" aria-label="GPU 가속 인코딩 (H.264)">
+            <option value="auto" selected>자동 감지</option>
+            <option value="nvenc">엔비디아 NVENC</option>
+            <option value="qsv">인텔 QuickSync</option>
+            <option value="videotoolbox">맥 VideoToolbox</option>
+            <option value="cpu">CPU (가속 없음)</option>
+          </select>
+          <button id="btnQualitySave">설정 저장</button>
+          <div class="codecnote">HD422는 HD 규격이라 4K를 골라도 1920×1080으로 저장됩니다. 4K 녹화는 H.264를 쓰세요. <span id="gpuNote"></span></div>
+        </div>
       </div>
-      <label class="check"><input type="checkbox" id="streamSaveKey">
-        송출 시작할 때도 입력한 키를 이 PC에 저장 (설정 파일이 아닌 별도 파일에 보관)</label>
-      <div class="note">키는 마스킹(••••••••)으로만 표시되고 평문으로 화면에
-        나오지 않습니다. 스트림 키 직접 입력이 기본 방식입니다.</div>
-      <label class="f">또는 구글 로그인으로 스트림 키 자동 가져오기 (선택)</label>
-      <div class="keystate" id="oauthState">OAuth 클라이언트 설정 없음</div>
-      <input type="text" class="full" id="oauthClientId" autocomplete="off"
-             placeholder="OAuth 클라이언트 ID">
-      <input type="password" class="full" id="oauthClientSecret" autocomplete="off"
-             style="margin-top:8px" placeholder="OAuth 클라이언트 시크릿">
-      <div class="row" style="margin-top:8px;flex-wrap:wrap">
-        <button id="btnOAuthClientSave">OAuth 클라이언트 저장</button>
-        <button id="btnOAuthLogin" style="background:#047857">구글 로그인해서 스트림 키 가져오기</button>
-        <button id="btnOAuthFetch" style="background:#475569">키 다시 가져오기</button>
-        <button id="btnOAuthDisconnect" style="background:#475569">로그인 해제</button>
+      <div class="card streamcard" id="streamCard">
+        <h2>📺 유튜브 계정 · 송출 설정</h2>
+        <div class="note">녹화 중인 채널 신호를 나눠 송출합니다. 송출을 켜고 꺼도
+          녹화는 끊기지 않습니다. 송출 채널과 시작 버튼은 <b>● 녹화</b> 탭 큰 미리보기 아래에 있습니다.</div>
+        <label class="f">유튜브 스트림 키</label>
+        <input type="password" class="full" id="streamKey" autocomplete="off"
+               placeholder="유튜브 스튜디오에서 복사한 스트림 키">
+        <div class="keystate" id="streamKeyState">저장된 스트림 키 없음</div>
+        <div class="row" style="margin-top:8px">
+          <button id="btnStreamKeySave">스트림 키 저장</button>
+          <button id="btnStreamKeyDelete" style="background:#475569">저장된 키 삭제</button>
+        </div>
+        <label class="check"><input type="checkbox" id="streamSaveKey">
+          송출 시작할 때도 입력한 키를 이 PC에 저장 (설정 파일이 아닌 별도 파일에 보관)</label>
+        <div class="note">키는 마스킹(••••••••)으로만 표시되고 평문으로 화면에
+          나오지 않습니다. 스트림 키 직접 입력이 기본 방식입니다.</div>
+        <label class="f">또는 구글 로그인으로 스트림 키 자동 가져오기 (선택)</label>
+        <div class="keystate" id="oauthState">OAuth 클라이언트 설정 없음</div>
+        <input type="text" class="full" id="oauthClientId" autocomplete="off"
+               placeholder="OAuth 클라이언트 ID">
+        <input type="password" class="full" id="oauthClientSecret" autocomplete="off"
+               style="margin-top:8px" placeholder="OAuth 클라이언트 시크릿">
+        <div class="row" style="margin-top:8px;flex-wrap:wrap">
+          <button id="btnOAuthClientSave">OAuth 클라이언트 저장</button>
+          <button id="btnOAuthLogin" style="background:#047857">구글 로그인해서 스트림 키 가져오기</button>
+          <button id="btnOAuthFetch" style="background:#475569">키 다시 가져오기</button>
+          <button id="btnOAuthDisconnect" style="background:#475569">로그인 해제</button>
+        </div>
+        <div class="note">OAuth를 쓰려면 Google Cloud Console에서 YouTube Data API v3를
+          켜고 OAuth 클라이언트(웹 애플리케이션)를 만들어, 승인된 리디렉션 URI에
+          <b id="oauthRedirect">http://127.0.0.1:8090/oauth/callback</b> 를 넣어 주세요.
+          클라이언트 ID·시크릿은 이 PC의 별도 파일(권한 600)에만 저장되고
+          화면에 평문으로 나오지 않습니다. 설정이 번거로우면 위 스트림 키
+          직접 입력을 쓰세요.</div>
+        <label class="f">송출 비트레이트</label>
+        <select id="streamBitrate">
+          <option value="3000">3,000 kbps (720p)</option>
+          <option value="4500">4,500 kbps (720p 고화질)</option>
+          <option value="6000" selected>6,000 kbps (1080p)</option>
+          <option value="9000">9,000 kbps (1080p 고화질)</option>
+          <option value="12000">12,000 kbps (1080p 최고)</option>
+        </select>
+        <div class="note">송출 주소는 rtmp://a.rtmp.youtube.com/live2 로 고정입니다.
+          GPU 가속 인코딩을 쓰며, 녹화가 끝나면 송출도 함께 멈춥니다.</div>
+        <label class="check"><input type="checkbox" id="streamRecordTogether">
+          송출할 때 녹화도 같이 하기 (송출 시작 시 선택 채널 녹화 자동 시작)</label>
       </div>
-      <div class="note">OAuth를 쓰려면 Google Cloud Console에서 YouTube Data API v3를
-        켜고 OAuth 클라이언트(웹 애플리케이션)를 만들어, 승인된 리디렉션 URI에
-        <b id="oauthRedirect">http://127.0.0.1:8090/oauth/callback</b> 를 넣어 주세요.
-        클라이언트 ID·시크릿은 이 PC의 별도 파일(권한 600)에만 저장되고
-        화면에 평문으로 나오지 않습니다. 설정이 번거로우면 위 스트림 키
-        직접 입력을 쓰세요.</div>
-      <label class="f">송출 비트레이트</label>
-      <select id="streamBitrate">
-        <option value="3000">3,000 kbps (720p)</option>
-        <option value="4500">4,500 kbps (720p 고화질)</option>
-        <option value="6000" selected>6,000 kbps (1080p)</option>
-        <option value="9000">9,000 kbps (1080p 고화질)</option>
-        <option value="12000">12,000 kbps (1080p 최고)</option>
-      </select>
-      <div class="note">송출 주소는 rtmp://a.rtmp.youtube.com/live2 로 고정입니다.
-        GPU 가속 인코딩을 쓰며, 녹화가 끝나면 송출도 함께 멈춥니다.</div>
-      <label class="check"><input type="checkbox" id="streamRecordTogether">
-        송출할 때 녹화도 같이 하기 (송출 시작 시 선택 채널 녹화 자동 시작)</label>
-    </div>
-    <div class="card" style="margin-top:14px">
-      <h2>덱링크 포트 배정</h2>
-      <div class="note">4채널 덱링크(Duo 2) 포트 배정: 녹화 입력 CH1 + 녹화 입력 CH2 +
-        모니터 출력 1개 + 재생 출력 1개. 같은 포트를 두 곳에 배정할 수 없습니다.</div>
-      <label class="f">녹화 입력 1 (채널 1)</label>
-      <select id="portRecordIn"></select>
-      <label class="f">녹화 입력 2 (채널 2)</label>
-      <select id="portRecordIn2"></select>
-      <label class="f">재생 출력 1</label>
-      <select id="portPlayOut"></select>
-      <label class="f">모니터 출력 1</label>
-      <select id="portMonitorOut"></select>
-      <label class="f">모니터에 내보낼 화면</label>
-      <select id="monitorSource">
-        <option value="play">재생 화면</option>
-        <option value="record">녹화 입력 (들어오는 신호)</option>
-      </select>
-      <button class="wide" id="btnPortsSave">포트 배정 저장</button>
-      <div class="note" id="portMsg"></div>
-      <div class="note">녹화를 시작하면 모니터 출력이 자동으로 켜지고, 큰 미리보기 아래
-        CH1/CH2 버튼으로 모니터에 내보낼 채널을 전환할 수 있습니다. 전환해도
-        녹화는 끊기지 않습니다. 모니터로 나가던 채널이 멈추면 다른 녹화 채널로
-        넘어가고, 둘 다 멈추면 출력도 멈춥니다.</div>
-    </div>
-    <div class="card" style="margin-top:14px">
-      <h2>구글 드라이브 자동 업로드</h2>
-      <label class="check"><input type="checkbox" id="driveOn">
-        녹화 끝나면 드라이브에 자동 업로드</label>
-      <label class="f">rclone 원격 이름 (rclone config로 연결한 이름)</label>
-      <input type="text" class="full" id="rcloneRemote" placeholder="gdrive:">
-      <label class="f">드라이브 폴더</label>
-      <input type="text" class="full" id="driveFolder" placeholder="SDI녹화">
-      <button class="wide" id="btnDriveSave">설정 저장</button>
-      <div class="note" id="rcloneNote"></div>
-      <label class="f">업로드 상태</label>
-      <div id="uploadJobs"><div class="note">아직 업로드한 파일이 없습니다.</div></div>
-      <button class="wide" id="btnRetry" style="background:#475569">실패한 업로드 다시 시도</button>
-    </div>
+      <div class="card">
+        <h2>🔌 덱링크 포트 배정 · SDI 출력</h2>
+        <div class="note">4채널 덱링크(Duo 2) 기준 배정입니다.
+          <b>1번 SDI 실제 출력 · 2번 모니터용 출력 · 3번 녹화 입력 1(CH1) · 4번 녹화 입력 2(CH2)</b>.
+          포트 이름이 PC마다 다를 수 있으니 아래에서 바꿔 고르면 됩니다. 같은 포트를 두 곳에 배정할 수 없습니다.</div>
+        <label class="f">1번 · SDI 실제 출력 (재생 영상)</label>
+        <select id="portPlayOut"></select>
+        <label class="f">2번 · 모니터용 출력 (모니터 화면)</label>
+        <select id="portMonitorOut"></select>
+        <label class="f">3번 · 녹화 입력 1 (CH1)</label>
+        <select id="portRecordIn"></select>
+        <label class="f">4번 · 녹화 입력 2 (CH2)</label>
+        <select id="portRecordIn2"></select>
+        <label class="f">모니터용 출력에 내보낼 화면</label>
+        <select id="monitorSource">
+          <option value="play">재생 화면</option>
+          <option value="record">녹화 입력 (들어오는 신호)</option>
+        </select>
+        <button class="wide" id="btnPortsSave">포트 배정 저장</button>
+        <div class="note" id="portMsg"></div>
+        <label class="f">SDI 출력 켜기 / 끄기</label>
+        <div class="row" style="flex-wrap:wrap">
+          <button id="btnPlayOut">📺 SDI 실제 출력</button>
+          <button id="btnMonitorOut" style="background:#475569">🖥 모니터용 출력</button>
+        </div>
+        <div class="note"><b>SDI 실제 출력</b>은 재생 탭에서 재생 중인 화면을,
+          <b>모니터용 출력</b>은 위에서 고른 화면(재생/녹화 입력)을 SDI로 내보냅니다.
+          다시 누르면 꺼집니다. 녹화를 시작하면 모니터용 출력은 자동으로 켜지고,
+          큰 미리보기 아래 CH1/CH2 버튼으로 내보낼 채널을 전환할 수 있습니다.</div>
+      </div>
+      <div class="card">
+        <h2>💾 녹화 저장 (장치 · 폴더 · 용량)</h2>
+        <label class="f">저장 장치 (내장 디스크 · 외장 하드 · 외장 SSD)</label>
+        <div class="row">
+          <select id="storageDevice" style="flex:1"></select>
+          <button id="btnStorageRefresh" style="background:#475569">장치 다시 찾기</button>
+        </div>
+        <div class="note" id="storageNote"></div>
+        <label class="f">저장 폴더</label>
+        <input type="text" class="full" id="recFolder" placeholder="예: D:\녹화">
+        <div class="capacity" id="capacityBox" aria-live="polite">
+          <h3>💾 녹화 가능 시간</h3>
+          <div class="grid" id="capacityGrid"><div class="item">계산 중…</div></div>
+          <div class="note" id="capacityNote"></div>
+        </div>
+        <label class="f">파일 이름 (비우면 날짜·시간)</label>
+        <input type="text" class="full" id="recName" placeholder="예: 뉴스녹화">
+        <label class="check"><input type="checkbox" id="addAfter" checked>
+          녹화 끝나면 재생 목록에 바로 추가</label>
+      </div>
+      <div class="card">
+        <h2>☁ 구글 드라이브 자동 업로드</h2>
+        <label class="check"><input type="checkbox" id="driveOn">
+          녹화 끝나면 드라이브에 자동 업로드</label>
+        <label class="f">rclone 원격 이름 (rclone config로 연결한 이름)</label>
+        <input type="text" class="full" id="rcloneRemote" placeholder="gdrive:">
+        <label class="f">드라이브 폴더</label>
+        <input type="text" class="full" id="driveFolder" placeholder="SDI녹화">
+        <button class="wide" id="btnDriveSave">설정 저장</button>
+        <div class="note" id="rcloneNote"></div>
+        <label class="f">업로드 상태</label>
+        <div id="uploadJobs"><div class="note">아직 업로드한 파일이 없습니다.</div></div>
+        <button class="wide" id="btnRetry" style="background:#475569">실패한 업로드 다시 시도</button>
       </div>
     </div>
   </section>
@@ -1209,22 +1311,12 @@
 
 <main class="tabpage" id="pageHyper">
   <section class="hyperwrap">
-    <div class="card">
-      <h2>⏺ 하이퍼덱 연결</h2>
-      <div class="note">PC 랜선 하나를 기가비트 허브(또는 공유기)에 꽂고 하이퍼덱 2대를
-        각각 연결하세요. 하이퍼덱 IP는 PC와 같은 대역으로 끝자리만 다르게 정하면 됩니다.
-        예: PC 192.168.100.10, 하이퍼덱 1은 192.168.100.11, 하이퍼덱 2는 192.168.100.12</div>
-    </div>
-    <div class="deckgrid">
-      <div class="card deckcard" id="deckCard1">
+    <div class="hyper-fixed" aria-label="하이퍼덱 미리보기">
+      <div class="card deckcard deckprev" id="deckCard1">
         <h2><span class="chbadge">하이퍼덱 1</span><span class="connpill" id="hdConn1">연결 안 됨</span>
-          <span class="note" id="hdModel1" style="margin:0"></span></h2>
-        <label class="f">IP 주소</label>
-        <div class="row">
-          <input type="text" id="hdIp1" value="192.168.100.11" autocomplete="off">
-          <button id="btnHdConnect1">연결</button>
-          <button id="btnHdDisconnect1" style="background:#475569">해제</button>
-        </div>
+          <span class="note" id="hdModel1" style="margin:0"></span>
+          <span class="deckstate" id="hdState1">연결 안 됨</span>
+          <span class="counter decktc" id="hdTc1">--:--:--:--</span></h2>
         <div class="hdpreview">
           <div class="previewwrap videorow"><div class="sidemeter" title="오디오 레벨 L"><div class="meter"><div id="meterHd1L"></div></div><span>L</span></div><div class="videobox"><video id="hdPreview1" playsinline muted></video><div class="onairtag" id="hdRecTag1">● REC 하이퍼덱 1</div></div><div class="sidemeter" title="오디오 레벨 R"><div class="meter"><div id="meterHd1R"></div></div><span>R</span></div></div>
           <div class="hdprevbtns">
@@ -1237,14 +1329,6 @@
           <div class="note" id="hdPreviewNote1">하이퍼덱 VCR OUT을 덱링크 입력에
             연결하면 그 화면이 여기 보입니다. 녹화 탭 미리보기와 같은 입력입니다.</div>
         </div>
-        <div class="deckstate" id="hdState1">연결 안 됨</div>
-        <span class="counter" id="hdTc1">--:--:--:--</span>
-        <div class="deckmeta">
-          <div class="item">남은 녹화 시간<b id="hdRemain1">-</b></div>
-          <div class="item">슬롯 상태<b id="hdSlot1">-</b></div>
-          <div class="item">볼륨<b id="hdVolume1">-</b></div>
-          <div class="item">영상 포맷<b id="hdFormat1">-</b></div>
-        </div>
         <div class="deckbtns">
           <button class="brec" id="btnHdRec1">● 녹화</button>
           <button class="bstop" id="btnHdStop1">■ 정지</button>
@@ -1254,15 +1338,11 @@
       </div>
       <div class="splitter" id="hyperSplitter" role="separator" aria-orientation="vertical" tabindex="0"
            title="끌어서 하이퍼덱 탭 2단 너비 조절 (두 번 누르면 기본 너비)"></div>
-      <div class="card deckcard" id="deckCard2">
+      <div class="card deckcard deckprev" id="deckCard2">
         <h2><span class="chbadge">하이퍼덱 2</span><span class="connpill" id="hdConn2">연결 안 됨</span>
-          <span class="note" id="hdModel2" style="margin:0"></span></h2>
-        <label class="f">IP 주소</label>
-        <div class="row">
-          <input type="text" id="hdIp2" value="192.168.100.12" autocomplete="off">
-          <button id="btnHdConnect2">연결</button>
-          <button id="btnHdDisconnect2" style="background:#475569">해제</button>
-        </div>
+          <span class="note" id="hdModel2" style="margin:0"></span>
+          <span class="deckstate" id="hdState2">연결 안 됨</span>
+          <span class="counter decktc" id="hdTc2">--:--:--:--</span></h2>
         <div class="hdpreview">
           <div class="previewwrap videorow"><div class="sidemeter" title="오디오 레벨 L"><div class="meter"><div id="meterHd2L"></div></div><span>L</span></div><div class="videobox"><video id="hdPreview2" playsinline muted></video><div class="onairtag" id="hdRecTag2">● REC 하이퍼덱 2</div></div><div class="sidemeter" title="오디오 레벨 R"><div class="meter"><div id="meterHd2R"></div></div><span>R</span></div></div>
           <div class="hdprevbtns">
@@ -1275,20 +1355,52 @@
           <div class="note" id="hdPreviewNote2">하이퍼덱 VCR OUT을 덱링크 입력에
             연결하면 그 화면이 여기 보입니다. 녹화 탭 미리보기와 같은 입력입니다.</div>
         </div>
-        <div class="deckstate" id="hdState2">연결 안 됨</div>
-        <span class="counter" id="hdTc2">--:--:--:--</span>
-        <div class="deckmeta">
-          <div class="item">남은 녹화 시간<b id="hdRemain2">-</b></div>
-          <div class="item">슬롯 상태<b id="hdSlot2">-</b></div>
-          <div class="item">볼륨<b id="hdVolume2">-</b></div>
-          <div class="item">영상 포맷<b id="hdFormat2">-</b></div>
-        </div>
         <div class="deckbtns">
           <button class="brec" id="btnHdRec2">● 녹화</button>
           <button class="bstop" id="btnHdStop2">■ 정지</button>
           <button class="bplay" id="btnHdPlay2">▶ 재생</button>
         </div>
         <div class="note" id="hdError2"></div>
+      </div>
+    </div>
+    <div class="hyper-scroll" aria-label="하이퍼덱 설정과 파일 전송">
+    <div class="card hyperhint">
+      <h2>⏺ 하이퍼덱 연결</h2>
+      <div class="note">PC 랜선 하나를 기가비트 허브(또는 공유기)에 꽂고 하이퍼덱 2대를
+        각각 연결하세요. 하이퍼덱 IP는 PC와 같은 대역으로 끝자리만 다르게 정하면 됩니다.
+        예: PC 192.168.100.10, 하이퍼덱 1은 192.168.100.11, 하이퍼덱 2는 192.168.100.12</div>
+    </div>
+    <div class="decksettings">
+      <div class="card deckcard" id="deckSet1">
+        <h2><span class="chbadge">하이퍼덱 1</span>설정</h2>
+        <label class="f">IP 주소</label>
+        <div class="row">
+          <input type="text" id="hdIp1" value="192.168.100.11" autocomplete="off">
+          <button id="btnHdConnect1">연결</button>
+          <button id="btnHdDisconnect1" style="background:#475569">해제</button>
+        </div>
+        <div class="deckmeta">
+          <div class="item">남은 녹화 시간<b id="hdRemain1">-</b></div>
+          <div class="item">슬롯 상태<b id="hdSlot1">-</b></div>
+          <div class="item">볼륨<b id="hdVolume1">-</b></div>
+          <div class="item">영상 포맷<b id="hdFormat1">-</b></div>
+        </div>
+      </div>
+      <div aria-hidden="true"></div>
+      <div class="card deckcard" id="deckSet2">
+        <h2><span class="chbadge">하이퍼덱 2</span>설정</h2>
+        <label class="f">IP 주소</label>
+        <div class="row">
+          <input type="text" id="hdIp2" value="192.168.100.12" autocomplete="off">
+          <button id="btnHdConnect2">연결</button>
+          <button id="btnHdDisconnect2" style="background:#475569">해제</button>
+        </div>
+        <div class="deckmeta">
+          <div class="item">남은 녹화 시간<b id="hdRemain2">-</b></div>
+          <div class="item">슬롯 상태<b id="hdSlot2">-</b></div>
+          <div class="item">볼륨<b id="hdVolume2">-</b></div>
+          <div class="item">영상 포맷<b id="hdFormat2">-</b></div>
+        </div>
       </div>
     </div>
     <div class="hyper-bottom">
@@ -1327,13 +1439,19 @@
       </div>
     </div>
     </div>
+    </div>
   </section>
 </main>
 
 <div id="ctxMenu" role="menu"></div>
 <script>
 const $ = id => document.getElementById(id);
-const video = $("video");
+/* 재생 화면은 <video> 두 개(A/B)를 겹쳐 둔다. 다음 클립을 반대쪽에 미리 받아 두었다가
+   넘어갈 때 바로 바꿔 끼우면, 소스를 바꾸느라 생기는 검은 화면이 끼지 않는다. */
+const videoA = $("video");
+const videoB = $("videoB");
+let video = videoA;              // 지금 화면에 보이는(활성) 영상 요소
+function idleVideo(){ return video === videoA ? videoB : videoA; }
 let items = [];        // {path,name,duration,codec,width,height,excluded}
 let current = -1;
 let selected = -1;     // 목록에서 한 번 눌러 선택한 항목 (스킵하면 재생 제외)
@@ -1349,6 +1467,12 @@ try {
 } catch(e) {}
 let seeking = false;   // 이동/재로딩 중: 이 동안 온 ended는 옛 스트림 것이므로 무시
 let seekTimer = null;
+/* 다음 클립 미리 열기 상태 */
+let preloadIdx = -1;       // 반대쪽 <video>에 미리 받아 둔 항목 번호
+let preloadReady = false;  // 그 스트림이 첫 화면을 그릴 만큼 받아졌는지
+let preloadSeq = 0;
+let scrubbing = false;     // 진행 막대를 끌어 이동 중
+let scrubTarget = null;
 function beginSeekGuard(){
   seeking = true;
   clearTimeout(seekTimer);
@@ -1396,16 +1520,28 @@ function playableFrom(start, dir){
 function nextPlayable(from){ return playableFrom((from == null ? current : from) + 1, 1); }
 function prevPlayable(from){ return playableFrom((from == null ? current : from) - 1, -1); }
 function pos(){ return offset + Math.max(0, (video.currentTime || 0) - streamBase); }
+/* 항목 길이: ffprobe가 길이를 못 읽은 파일(0)도 총 길이·남은 시간·-1초/+1초가
+   살아 있도록, 브라우저가 읽은 길이와 지금 스트림의 끝으로 대신한다. */
+function itemDuration(it, el){
+  if (!it) return 0;
+  let d = Number(it.duration) || 0;
+  if (!d) {
+    const v = el || (it === cur() ? video : null);
+    if (v && isFinite(v.duration) && v.duration > 0) d = v.duration;
+  }
+  if (!d && it === cur() && streamEnd) d = streamEnd;
+  return d > 0 ? d : 0;
+}
 /* 항목별 구간: it.trimStart(초, 기본 0) ~ it.trimEnd(초, null이면 끝까지) */
 function trimStart(it){ return Math.max(0, Number(it && it.trimStart) || 0); }
 function trimEnd(it){
-  const d = (it && it.duration) || 0;
+  const d = itemDuration(it);
   const e = it && it.trimEnd != null ? Number(it.trimEnd) : null;
   return (e != null && e > trimStart(it)) ? Math.min(e, d || e) : (d || null);
 }
 function segDur(it){
   const e = trimEnd(it);
-  return Math.max(0, (e != null ? e : (it.duration || 0)) - trimStart(it));
+  return Math.max(0, (e != null ? e : itemDuration(it)) - trimStart(it));
 }
 function hasTrim(it){ return trimStart(it) > 0.01 || (it && it.trimEnd != null); }
 function fmtMS(s){
@@ -1425,21 +1561,29 @@ function parseMS(t){
 function updateTimeDisplays(){
   const it = cur();
   const total = it ? segDur(it) : 0;
-  const end = it ? (trimEnd(it) != null ? trimEnd(it) : (it.duration || 0)) : 0;
+  const end = it ? (trimEnd(it) != null ? trimEnd(it) : itemDuration(it)) : 0;
   const remain = it ? Math.max(0, end - pos()) : 0;
   $("counter").textContent = fmt(it ? pos() : 0);
   $("dur").textContent = fmt(total);
-  $("durBig").textContent = fmt(total);
   $("remain").textContent = fmt(remain);
   $("remainBig").textContent = fmt(remain);
+  const lv = $("lenVal"); if (lv) lv.textContent = fmtMS(total);
+  const sb = $("btnStandby");
+  if (sb) sb.classList.toggle("on", standbyIdx >= 0 && standbyIdx === current);
 }
 async function ensureDuration(it){
   if (!it || it.duration) return;
   try {
     const r = await fetch("/api/probe?path=" + encodeURIComponent(it.path));
     const d = await r.json();
-    if (d && d.duration) { it.duration = d.duration; render(); updateTimeDisplays(); }
+    if (d && d.duration) { it.duration = d.duration; render(); updateTimeDisplays(); return; }
   } catch(e) {}
+  /* 서버가 길이를 못 읽어도, 브라우저가 읽은 길이가 있으면 그 값을 쓴다 */
+  const v = (it === cur()) ? video : null;
+  if (v && isFinite(v.duration) && v.duration > 0) {
+    it.duration = v.duration;
+    render(); updateTimeDisplays();
+  }
 }
 function remainingSec(){
   if (!items.length) return 0;
@@ -1575,7 +1719,7 @@ function render(){
                     i === selected ? "selected" : "",
                     isExcluded(it) ? "excluded" : ""].filter(Boolean).join(" ");
     const st = isExcluded(it) ? '<span class="st excluded">제외</span>'
-      : i === standbyIdx && i === current ? '<span class="st standby">⏸ 스탠바이</span>'
+      : i === standbyIdx && i === current ? '<span class="st standby">⏸ 준비중</span>'
       : i === current ? '<span class="st play">▶ 재생중</span>'
       : i === nextIdx ? '<span class="st next">다음</span>'
       : '<span class="st wait">대기</span>';
@@ -1749,10 +1893,18 @@ function render(){
   const nextItem = items[nextIdx];
   renderStandbyTag();
   $("nextBox").textContent = (standbyIdx >= 0 && standbyIdx === current && cur())
-    ? "⏸ 스탠바이: " + cur().name + " 첫 화면 대기 중 · 재생을 누르면 시작"
+    ? "⏸ 재생 준비중: " + cur().name + " 첫 화면 대기 중 · 재생을 누르면 시작"
     : (cur() && cur().stopAfter)
     ? "이 파일 끝나면 멈춤" + (nextItem ? " · 다음 파일: " + nextItem.name : "")
     : "다음 파일: " + (nextItem ? nextItem.name : "없음");
+}
+
+/* 스트림 주소: 같은 주소를 브라우저가 캐시에서 재사용하면 처음부터 재생되는
+   것처럼 보이므로 열 때마다 일련번호를 붙여 주소를 다르게 한다. */
+function streamUrl(it, start, tag){
+  return "/stream?path=" + encodeURIComponent(it.path) + "&t=" + start
+    + (it.trimEnd != null ? "&end=" + trimEnd(it) : "")
+    + "&r=" + tag;
 }
 
 function play(i, startAt, keepPaused){
@@ -1762,22 +1914,23 @@ function play(i, startAt, keepPaused){
         " : 재생에서 제외된 항목입니다. 선택하고 다음 스킵을 누르면 해제됩니다.");
     return;
   }
+  releasePreload();          /* 미리 열어 둔 다음 클립 스트림은 버린다 */
   current = i;
   if (!keepPaused) standbyIdx = -1;
   const it = items[i];
+  const endPoint = trimEnd(it) || itemDuration(it) || 0;
   offset = (startAt == null) ? trimStart(it)
-    : Math.min(Math.max(startAt, trimStart(it)), Math.max(trimStart(it), (trimEnd(it) || it.duration || 0) - 0.1));
+    : Math.min(Math.max(startAt, trimStart(it)), Math.max(trimStart(it), endPoint - 0.1));
   $("nowTitle").textContent = it.name;
   ensureDuration(it);
   updateTimeDisplays();
   beginSeekGuard();
   streamBase = 0;
+  video._base = 0;
   streamEnd = it.trimEnd != null ? trimEnd(it) : null;
-  /* 같은 주소(t가 같은 경우)를 브라우저가 캐시에서 재사용하면 처음부터
-     재생되는 것처럼 보이므로, 열 때마다 주소를 다르게 한다 */
-  video.src = "/stream?path=" + encodeURIComponent(it.path) + "&t=" + offset
-    + (it.trimEnd != null ? "&end=" + trimEnd(it) : "")
-    + "&r=" + (++streamSeq) + "-" + Date.now();
+  video.muted = false;
+  video.classList.add("live");
+  video.src = streamUrl(it, offset, (++streamSeq) + "-" + Date.now());
   video.playbackRate = Number($("speed").value);
   if (keepPaused) {
     /* 일시정지 중 이동: 새 지점 화면에서 멈춘 상태로 둔다 */
@@ -1785,6 +1938,90 @@ function play(i, startAt, keepPaused){
   }
   video.play().catch(()=>{});
   render();
+}
+
+/* ---- 다음 클립 미리 열기 (A/B 두 영상) ----
+   지금 클립이 끝나기 전에 다음 클립 스트림을 반대쪽 <video>에 미리 받아 두고,
+   넘어갈 때 바로 바꿔 끼우면 소스를 바꾸느라 생기는 검은 화면이 없다.
+   미리 받는 쪽은 화면에 보이지 않고 소리도 끈다. */
+function releasePreload(){
+  const el = idleVideo();
+  preloadIdx = -1;
+  preloadReady = false;
+  try { el.pause(); el.removeAttribute("src"); el.load(); } catch(e) {}
+}
+
+function preloadNext(){
+  const it = cur();
+  if (!it || !video.src || video.paused || video.ended) return;
+  const nxt = nextPlayable(current);
+  if (nxt < 0) return;
+  const target = items[nxt];
+  if (!target || isExcluded(target)) return;
+  if (preloadIdx === nxt) return;
+  /* 길이가 0인 파일은 미리[:0] 부터 열면 안 되므로 길이를 먼저 읽는다 */
+  ensureDuration(target);
+  const el = idleVideo();
+  if (el === video) return;
+  releasePreload();
+  preloadIdx = nxt;
+  preloadReady = false;
+  el._base = 0;
+  el.muted = true;
+  el.playbackRate = Number($("speed").value) || 1;
+  el.src = streamUrl(target, trimStart(target), (++preloadSeq) + "p" + Date.now());
+  el.addEventListener("loadeddata", () => {
+    if (preloadIdx !== nxt) return;
+    if (el.currentTime > 1.5) el._base = el.currentTime;
+    preloadReady = true;
+  }, { once:true });
+  el.load();
+  /* 첫 화면을 디코딩해 두려고 잠깐 재생했다가 멈춘다 (화면에 보이지 않음) */
+  el.play().then(() => setTimeout(() => { if (el !== video) el.pause(); }, 120))
+    .catch(()=>{});
+}
+
+/* 미리 받아 둔 영상으로 바로 넘어감 (화면 전환) */
+function swapPlayback(i){
+  const it = items[i];
+  if (!it) return false;
+  const next = idleVideo();
+  if (next === video || !next.src) return false;
+  const old = video;
+  current = i;
+  standbyIdx = -1;
+  offset = trimStart(it);
+  streamEnd = it.trimEnd != null ? trimEnd(it) : null;
+  streamBase = next._base || 0;
+  $("nowTitle").textContent = it.name;
+  next.muted = false;
+  next.playbackRate = Number($("speed").value) || 1;
+  next.classList.add("live");     /* 새 화면을 위로 올린다 */
+  video = next;                   /* 이후 상태·조작은 새 요소 기준 */
+  preloadIdx = -1;
+  preloadReady = false;
+  endSeekGuard();
+  next.play().catch(()=>{});
+  updateTimeDisplays();
+  render();
+  /* 이전 화면은 새 화면이 첫 프레임을 그린 뒤에 정리한다 */
+  const cleanup = () => {
+    if (video === old) return;
+    old.classList.remove("live");
+    try { old.pause(); old.removeAttribute("src"); old.load(); } catch(e) {}
+  };
+  if (next.readyState >= 3) setTimeout(cleanup, 300);
+  else next.addEventListener("playing", () => setTimeout(cleanup, 300), { once:true });
+  return true;
+}
+
+/* 다음 항목으로 넘어가기: 미리 받아 둔 것이 있으면 검은 화면 없이 바꿔 끼우고,
+   아니면 평소처럼 새로 연다. */
+function advanceTo(i){
+  if (i < 0 || i >= items.length) return false;
+  if (preloadIdx === i && preloadReady && swapPlayback(i)) return true;
+  play(i);
+  return true;
 }
 /* 스탠바이: 항목 첫 화면(구간 시작)을 미리 띄워 놓고 멈춘 상태로 대기.
    멈춤 항목이 끝나면 블랙/끝 화면 대신 다음 항목이 이렇게 대기한다.
@@ -1794,8 +2031,8 @@ function cueStandby(i, why){
   play(i, trimStart(items[i]), true);
   standbyIdx = i;
   render();
-  msg((why ? why + " " : "") + "스탠바이: " + (i + 1) + "번 " + items[i].name
-      + " 첫 화면에서 대기 중입니다. 재생을 누르면 시작합니다.");
+  msg((why ? why + " " : "") + "재생 준비중: " + (i + 1) + "번 " + items[i].name
+      + " 첫 화면에서 대기 중입니다. 재생을 누르면 바로 시작합니다.");
   return true;
 }
 function renderStandbyTag(){
@@ -1803,7 +2040,9 @@ function renderStandbyTag(){
   if (!tag) return;
   const on = standbyIdx >= 0 && standbyIdx === current && items[standbyIdx];
   tag.classList.toggle("on", !!on);
-  tag.textContent = on ? "⏸ 스탠바이 · " + items[standbyIdx].name : "";
+  tag.textContent = on ? "⏸ 재생 준비중 · " + items[standbyIdx].name : "";
+  const sb = $("btnStandby");
+  if (sb) sb.classList.toggle("on", !!on);
 }
 /* 우클릭 메뉴 스킵: 지금 항목이면 다음으로 넘기고(멈춤이면 다음 항목 스탠바이),
    다른 항목이면 재생에서 제외/해제한다. */
@@ -1812,7 +2051,7 @@ function skipItem(i){
   if (i === current) {
     if (it.stopAfter && video.src && !atEndScreen()) { pauseAtEndScreen(); return; }
     const nxt = nextPlayable(i);
-    if (nxt >= 0) { play(nxt); msg((i + 1) + "번을 스킵하고 다음 파일로 넘어갔습니다."); }
+    if (nxt >= 0) { advanceTo(nxt); msg((i + 1) + "번을 스킵하고 다음 파일로 넘어갔습니다."); }
     else msg("다음 파일이 없습니다.");
     return;
   }
@@ -1824,10 +2063,11 @@ function skipItem(i){
 function seekTo(t){
   const it = cur(); if (!it) return;
   const lo = trimStart(it);
-  const hi = Math.max(lo, (trimEnd(it) || it.duration || 0) - 1);
-  if (t > hi) msg("파일 끝 근처입니다. 다음 파일로 넘기려면 다음 스킵을 누르세요.");
+  const end = trimEnd(it) || itemDuration(it);
+  const hi = end ? Math.max(lo, end - 1) : null;   /* 길이를 모르면 상한 없이 */
+  if (hi != null && t > hi) msg("파일 끝 근처입니다. 다음 파일로 넘기려면 다음 스킵을 누르세요.");
   if (t < lo) msg("파일 처음입니다.");
-  t = Math.min(Math.max(lo, t), hi);
+  t = Math.max(lo, hi == null ? t : Math.min(t, hi));
   /* 이 스트림은 조각난 MP4를 흘려보내는 방식이라 브라우저가 탐색 가능
      구간(seekable)을 [0,0]으로 본다. 여기서 video.currentTime을 바꾸면
      윈도우 크롬·엣지가 0으로 되돌려 처음부터 재생돼 버린다(실측 확인).
@@ -1858,16 +2098,35 @@ $("btnPlay").onclick = () => {
 function stopPlayback(){
   standbyIdx = -1;
   endSeekGuard();
-  video.pause(); video.removeAttribute("src"); video.load();
+  releasePreload();
+  [videoA, videoB].forEach(el => {
+    try { el.pause(); el.removeAttribute("src"); el.load(); } catch(e) {}
+    el.classList.remove("live");
+  });
+  video = videoA;
+  video.classList.add("live");
   $("btnPlay").textContent = "▶ 재생";
   offset = cur() && !isExcluded(cur()) ? trimStart(cur()) : 0;
   $("counter").textContent = fmt(offset); $("bar").style.width = "0";
+  renderStandbyTag();
 }
 $("btnStop").onclick = stopPlayback;
 $("btnPrev").onclick = () => {
   const prev = prevPlayable(current);
   if (prev >= 0) play(prev);
   else msg("이전 파일이 없습니다.");
+};
+/* 스탠바이 버튼: 선택한 클립(없으면 지금 클립)의 첫 화면을 띄우고 멈춰 둔다.
+   재생을 누르면 그 자리에서 바로 시작한다. */
+$("btnStandby").onclick = () => {
+  let i = selected >= 0 ? selected : current;
+  if (i < 0) i = nextPlayable(-1);
+  if (i < 0 || !items[i]) { msg("스탠바이할 클립이 없습니다. 목록에 파일을 넣어 주세요."); return; }
+  if (isExcluded(items[i])) {
+    msg((i + 1) + "번 " + items[i].name + " : 재생에서 제외된 항목입니다. 스탠바이할 수 없습니다.");
+    return;
+  }
+  cueStandby(i);
 };
 /* 멈춤 항목은 스킵해도 다음 파일을 바로 재생하지 않고 끝 화면에서 멈춘다.
    끝 화면에서 한 번 더 스킵하면 그때 다음 파일로 넘어간다 (수동 진행). */
@@ -1916,7 +2175,7 @@ $("btnSkip").onclick = () => {
     } else if (i === current) {
       const nxt = nextPlayable(i);
       if (nxt >= 0) {
-        play(nxt);
+        advanceTo(nxt);
         msg((i + 1) + "번 " + it.name + " : 재생에서 제외하고 다음 파일로 넘어갔습니다.");
       } else {
         current = -1; stopPlayback(); render();
@@ -1933,19 +2192,35 @@ $("btnSkip").onclick = () => {
     return;
   }
   const nxt = nextPlayable(current);
-  if (nxt >= 0) play(nxt);
+  if (nxt >= 0) advanceTo(nxt);
   else msg("다음 파일이 없습니다.");
 };
 $("btnRew").onclick = () => seekBy(-10);
 $("btnFf").onclick = () => seekBy(10);
-document.querySelectorAll("[data-seek]").forEach(b =>
-  b.onclick = () => seekBy(Number(b.dataset.seek)));
-$("speed").onchange = () => video.playbackRate = Number($("speed").value);
+$("speed").onchange = () => {
+  video.playbackRate = Number($("speed").value);
+  const idle = idleVideo();
+  if (idle) idle.playbackRate = Number($("speed").value) || 1;
+};
+/* 재생 길이 -1초/+1초: 지금 클립(없으면 선택한 클립)의 길이를 바꾼다.
+   미리보기 시간줄과 VCR 조작부 두 곳에 같은 버튼이 있다. */
+function trimCurrent(dir){
+  let i = current >= 0 ? current : selected;
+  if (i < 0) i = nextPlayable(-1);
+  if (i < 0 || !items[i]) {
+    msg("길이를 조절할 클립이 없습니다. 목록에서 클립을 고르거나 재생해 주세요.");
+    return;
+  }
+  stepLength(i, dir);
+}
+document.querySelectorAll("[data-lentrim]").forEach(b => {
+  b.onclick = e => { e.preventDefault(); trimCurrent(Number(b.dataset.lentrim)); };
+});
 /* 루프 재생: 끄기 → 전체 반복 → 한 파일 반복 순으로 바뀐다 */
 function renderLoopBtn(){
   const btn = $("btnLoop");
   btn.textContent = loopMode === "all" ? "🔁 전체 반복"
-    : loopMode === "one" ? "🔂 한 파일 반복" : "🔁 루프 끄기";
+    : loopMode === "one" ? "🔂 한 파일" : "🔁 루프";
   btn.classList.toggle("on", loopMode !== "off");
   btn.setAttribute("aria-pressed", loopMode !== "off" ? "true" : "false");
 }
@@ -1981,70 +2256,148 @@ $("btnBulkContinuous").onclick = () => bulkApply("continuous");
 $("btnBulkStop").onclick = () => bulkApply("stop");
 $("btnBulkLoop").onclick = () => bulkApply("loop");
 $("btnFull").onclick = () => {
-  if (video.requestFullscreen) video.requestFullscreen();
+  const box = $("playVideoBox") || video;
+  if (box.requestFullscreen) box.requestFullscreen();
 };
-$("progress").onclick = e => {
-  const it = cur(); if (!it || !it.duration) return;
-  const r = $("progress").getBoundingClientRect();
-  seekTo(trimStart(it) + segDur(it) * (e.clientX - r.left) / r.width);
+/* 진행 막대: 누르거나 끌어서 그 지점으로 이동한다 (조그 버튼 대신).
+   끄는 동안에는 재생 시간만 보여 주고, 손을 떼면 그 지점부터 스트림을 다시 연다. */
+function progressTimeAt(clientX){
+  const it = cur(); if (!it) return null;
+  const bar = $("progress");
+  const r = bar.getBoundingClientRect();
+  if (r.width <= 0) return null;
+  const ratio = Math.min(1, Math.max(0, (clientX - r.left) / r.width));
+  return trimStart(it) + segDur(it) * ratio;
+}
+function showScrub(t){
+  const it = cur(); if (!it) return;
+  $("counter").textContent = fmt(t);
+  const d = segDur(it);
+  if (d) $("bar").style.width =
+    (Math.min(1, Math.max(0, (t - trimStart(it)) / d)) * 100) + "%";
+}
+const progressBar = $("progress");
+progressBar.addEventListener("pointerdown", e => {
+  const t = progressTimeAt(e.clientX);
+  if (t == null) return;
+  e.preventDefault();
+  scrubbing = true;
+  scrubTarget = t;
+  try { progressBar.setPointerCapture(e.pointerId); } catch(err) {}
+  progressBar.classList.add("scrubbing");
+  showScrub(t);
+});
+progressBar.addEventListener("pointermove", e => {
+  if (!scrubbing) return;
+  const t = progressTimeAt(e.clientX);
+  if (t == null) return;
+  scrubTarget = t;
+  showScrub(t);
+});
+const endScrub = () => {
+  if (!scrubbing) return;
+  scrubbing = false;
+  progressBar.classList.remove("scrubbing");
+  const t = scrubTarget;
+  scrubTarget = null;
+  if (t != null) seekTo(t);
 };
+progressBar.addEventListener("pointerup", endScrub);
+progressBar.addEventListener("pointercancel", endScrub);
+
+/* 재생 화면 두 개(A/B)에 같은 처리를 건다. 화면에 보이는(활성) 요소의 사건만 반영한다. */
 let segEndFired = false;
-video.addEventListener("timeupdate", () => {
-  updateTimeDisplays();
-  const it = cur();
-  if (it) {
-    const e = trimEnd(it);
-    const leftNow = items.slice(Math.max(0,current))
-        .filter(x=>!isExcluded(x)).reduce((a,x)=>a+segDur(x),0)
-      - Math.max(0, pos() - trimStart(it));
-    $("sumLeft").textContent = "남은 목록 " + fmt(Math.max(0, leftNow));
-    updateEndClock();
-    if (segDur(it)) $("bar").style.width =
-      (Math.min(1, Math.max(0, (pos() - trimStart(it)) / segDur(it))) * 100) + "%";
-    /* 서버가 구간 끝에서 끊지만, 혹시 넘어가면 여기서 종료 처리 */
-    if (!seeking && !video.paused && it.trimEnd != null && pos() >= e - 0.05) {
-      if (!segEndFired) { segEndFired = true; video.dispatchEvent(new Event("ended")); }
-    } else if (pos() < (e != null ? e : Infinity) - 0.5) segEndFired = false;
-  }
-});
-video.addEventListener("loadeddata", () => {
-  /* 스트림 타임스탬프가 시작 지점부터 이어져 오면 그만큼 빼서 위치를 맞춘다.
-     안 빼면 위치가 두 배로 계산돼 10초 감기가 처음으로/끝으로 튄다. */
-  if (video.currentTime > 1.5) streamBase = video.currentTime;
-  updateTimeDisplays();
-});
-video.addEventListener("playing", () => { endSeekGuard(); });
-video.addEventListener("seeked", () => { endSeekGuard(); });
-video.addEventListener("play", () => { $("btnPlay").textContent="⏸ 일시정지"; $("pillPlay").textContent="ON AIR"; $("pillPlay").classList.add("onair"); $("onairTag").classList.add("on"); startMeter(); });
-video.addEventListener("pause", () => { $("btnPlay").textContent="▶ 재생"; $("pillPlay").textContent="일시정지"; $("pillPlay").classList.remove("onair"); $("onairTag").classList.remove("on"); });
-video.addEventListener("ended", () => {
-  if (seeking) return;
-  if (cur() && cur().stopAfter) {
-    /* 블랙/끝 화면 대신 다음 항목 첫 화면을 스탠바이로 미리 보여준다 */
-    const nxtStandby = nextPlayable(current);
-    if (nxtStandby >= 0) { cueStandby(nxtStandby, "재생이 끝나"); return; }
-    video.pause();
-    $("pillPlay").textContent = "일시정지";
-    $("pillPlay").classList.remove("onair");
-    $("onairTag").classList.remove("on");
-    msg("재생이 끝나 멈췄습니다. 다음 파일이 없습니다.");
-    render();
-    return;
-  }
-  if (loopMode === "one" && cur() && !isExcluded(cur())) {
-    play(current);   // 한 파일 반복: 구간 처음부터 다시
-    return;
-  }
-  const nxt = nextPlayable(current);
-  if (nxt >= 0) play(nxt);
-  else if (loopMode === "all") {
-    const first = playableFrom(0, 1);
-    if (first >= 0) { play(first); msg("루프 재생: 처음부터 다시 재생합니다."); }
+function bindPlayVideo(el){
+  el.addEventListener("timeupdate", () => {
+    if (el !== video) return;
+    if (!scrubbing) updateTimeDisplays();
+    const it = cur();
+    if (it) {
+      const e = trimEnd(it);
+      const leftNow = items.slice(Math.max(0,current))
+          .filter(x=>!isExcluded(x)).reduce((a,x)=>a+segDur(x),0)
+        - Math.max(0, pos() - trimStart(it));
+      $("sumLeft").textContent = "남은 목록 " + fmt(Math.max(0, leftNow));
+      updateEndClock();
+      if (segDur(it)) $("bar").style.width =
+        (Math.min(1, Math.max(0, (pos() - trimStart(it)) / segDur(it))) * 100) + "%";
+      /* 서버가 구간 끝에서 끊지만, 혹시 넘어가면 여기서 종료 처리 */
+      if (!seeking && !el.paused && it.trimEnd != null && pos() >= e - 0.05) {
+        if (!segEndFired) { segEndFired = true; el.dispatchEvent(new Event("ended")); }
+      } else if (pos() < (e != null ? e : Infinity) - 0.5) segEndFired = false;
+      /* 끝나기 전에 다음 클립을 미리 받아 둔다 (남은 시간 8초 이하) */
+      const left = e != null ? e - pos() : Infinity;
+      if (left <= 8 && left > 0.3) preloadNext();
+    }
+  });
+  el.addEventListener("loadeddata", () => {
+    /* 스트림 타임스탬프가 시작 지점부터 이어져 오면 그만큼 빼서 위치를 맞춘다.
+       안 빼면 위치가 두 배로 계산돼 10초 감기가 처음으로/끝으로 튄다. */
+    if (el.currentTime > 1.5) el._base = el.currentTime;
+    if (el !== video) return;
+    streamBase = el._base || 0;
+    /* 브라우저가 읽은 길이로라도 총 길이·남은 시간을 채운다 */
+    const it = cur();
+    if (it && !it.duration && isFinite(el.duration) && el.duration > 0) {
+      it.duration = el.duration;
+      render();
+    }
+    updateTimeDisplays();
+  });
+  el.addEventListener("playing", () => {
+    if (el !== video) return;
+    endSeekGuard();
+    if (el.muted) el.muted = false;
+  });
+  el.addEventListener("seeked", () => { if (el === video) endSeekGuard(); });
+  el.addEventListener("play", () => {
+    if (el !== video) return;
+    $("btnPlay").textContent="일시정지"; $("pillPlay").textContent="ON AIR";
+    $("pillPlay").classList.add("onair"); $("onairTag").classList.add("on");
+    startMeter();
+  });
+  el.addEventListener("pause", () => {
+    if (el !== video) return;
+    $("btnPlay").textContent="▶ 재생"; $("pillPlay").textContent="일시정지";
+    $("pillPlay").classList.remove("onair"); $("onairTag").classList.remove("on");
+  });
+  el.addEventListener("ended", () => {
+    if (el !== video) return;
+    if (seeking) return;
+    if (cur() && cur().stopAfter) {
+      /* 블랙/끝 화면 대신 다음 항목 첫 화면을 재생 준비 상태로 미리 보여준다 */
+      const nxtStandby = nextPlayable(current);
+      if (nxtStandby >= 0) { releasePreload(); cueStandby(nxtStandby, "재생이 끝나"); return; }
+      el.pause();
+      $("pillPlay").textContent = "일시정지";
+      $("pillPlay").classList.remove("onair");
+      $("onairTag").classList.remove("on");
+      msg("재생이 끝나 멈췄습니다. 다음 파일이 없습니다.");
+      render();
+      return;
+    }
+    if (loopMode === "one" && cur() && !isExcluded(cur())) {
+      play(current);   // 한 파일 반복: 구간 처음부터 다시
+      return;
+    }
+    const nxt = nextPlayable(current);
+    /* 미리 받아 둔 다음 클립이 있으면 검은 화면 없이 바로 바꿔 끼운다 */
+    if (nxt >= 0) advanceTo(nxt);
+    else if (loopMode === "all") {
+      const first = playableFrom(0, 1);
+      if (first >= 0) { play(first); msg("루프 재생: 처음부터 다시 재생합니다."); }
+      else msg("목록 재생이 끝났습니다.");
+    }
     else msg("목록 재생이 끝났습니다.");
-  }
-  else msg("목록 재생이 끝났습니다.");
-});
-video.addEventListener("error", () => { endSeekGuard(); if (cur()) msg("재생 오류: 파일을 읽을 수 없습니다."); });
+  });
+  el.addEventListener("error", () => {
+    if (el !== video) return;
+    endSeekGuard(); if (cur()) msg("재생 오류: 파일을 읽을 수 없습니다.");
+  });
+}
+bindPlayVideo(videoA);
+bindPlayVideo(videoB);
+videoA.classList.add("live");
 
 
 /* 길이 조절: 시작/끝 구분 없이 재생 길이만 -1초/+1초 */
@@ -2052,7 +2405,7 @@ video.addEventListener("error", () => { endSeekGuard(); if (cur()) msg("재생 �
    render()가 합계·남은 시간·종료 예정을 다시 계산하므로 누르는 즉시 하단에 반영된다. */
 function commitTrim(i, st, en){
   const it = items[i]; if (!it) return;
-  const d = it.duration || 0;
+  const d = itemDuration(it);
   const wasCurrent = i === current && video.src;
   const wasPaused = video.paused;
   const at = wasCurrent ? pos() : null;
@@ -2085,16 +2438,20 @@ function commitTrim(i, st, en){
    줄일 때는 끝을 앞당기고, 늘릴 때는 끝을 늦추다가 파일 끝에 닿으면 시작을 앞당긴다. */
 async function stepLength(i, delta){
   const it = items[i]; if (!it) return;
-  if (!it.duration) {
+  if (!itemDuration(it)) {
     /* 길이를 못 읽은 파일은 버튼을 막지 말고 다시 읽어 온다 */
     try {
       const r = await fetch("/api/probe?path=" + encodeURIComponent(it.path));
       const d = await r.json();
       if (d && d.duration) { it.duration = d.duration; render(); }
     } catch(e) {}
-    if (!it.duration) { msg((i+1) + "번 파일 길이를 읽지 못해 조절할 수 없습니다."); return; }
   }
-  const d = it.duration;
+  const d = itemDuration(it);
+  if (!d) {
+    msg((i + 1) + "번 파일 길이를 읽지 못해 조절할 수 없습니다. 한 번 재생한 뒤 다시 해 보세요.");
+    return;
+  }
+  it.duration = d;
   let st = trimStart(it);
   let en = trimEnd(it); if (en == null) en = d;
   if (delta < 0) {
@@ -2109,6 +2466,7 @@ async function stepLength(i, delta){
   const b = document.querySelector(
     '#list li[data-i="' + i + '"] [data-lenstep="' + delta + '"]');
   if (b && !b.disabled) b.focus({ preventScroll:true });
+  updateTimeDisplays();
 }
 
 /* 파일 탐색기: 폴더를 보여주고 플레이리스트로 끌어다 넣는다 */
@@ -2829,15 +3187,18 @@ function showTab(name){
   $("pagePlay").classList.toggle("on", name === "play");
   $("pageRec").classList.toggle("on", name === "rec");
   $("pageHyper").classList.toggle("on", name === "hyper");
+  $("pageSettings").classList.toggle("on", name === "settings");
   $("tabPlay").classList.toggle("on", name === "play");
   $("tabRec").classList.toggle("on", name === "rec");
   $("tabHyper").classList.toggle("on", name === "hyper");
+  $("tabSettings").classList.toggle("on", name === "settings");
   if (name === "hyper") { pollHyperDeck(); enterHyperTab(); }
   else leaveHyperTab();
 }
 $("tabPlay").onclick = () => showTab("play");
 $("tabRec").onclick = () => showTab("rec");
 $("tabHyper").onclick = () => showTab("hyper");
+$("tabSettings").onclick = () => showTab("settings");
 
 /* 플레이리스트 저장/불러오기 */
 async function refreshPlaylists(){
@@ -2988,22 +3349,37 @@ function refreshClocks(){
 refreshClocks();
 setInterval(refreshClocks, 500);
 let meterStarted=false;
-function startMeter(){
-  if (meterStarted) return; meterStarted=true;
+/* 재생 화면 두 개(A/B) 중 지금 보이는 요소의 소리로 미터를 움직인다.
+   createMediaElementSource는 요소당 한 번만 만들 수 있으므로 기억해 둔다. */
+const playMeters = new WeakMap();
+function ensurePlayMeter(el){
+  if (!el || playMeters.has(el)) return;
   try{
-    const ctx=new (window.AudioContext||window.webkitAudioContext)();
-    const src=ctx.createMediaElementSource(video);
-    const an=ctx.createAnalyser(); an.fftSize=256;
-    src.connect(an); an.connect(ctx.destination);
-    const data=new Uint8Array(an.frequencyBinCount);
-    (function loop(){
-      an.getByteTimeDomainData(data);
-      let peak=0; for(const v of data) peak=Math.max(peak,Math.abs(v-128)/128);
-      const h=Math.min(100,peak*140)+"%";
-      $("meterL").style.height=h; $("meterR").style.height=h;
-      requestAnimationFrame(loop);
-    })();
+    meterCtx = meterCtx || new (window.AudioContext||window.webkitAudioContext)();
+    if (meterCtx.state === "suspended") meterCtx.resume().catch(()=>{});
+    const src = meterCtx.createMediaElementSource(el);
+    const an = meterCtx.createAnalyser(); an.fftSize=256;
+    src.connect(an); an.connect(meterCtx.destination);   // 소리는 그대로 스피커로
+    playMeters.set(el, an);
   }catch(e){ /* 미터 실패해도 재생 유지 */ }
+}
+function startMeter(){
+  ensurePlayMeter(video);
+  if (meterStarted) return; meterStarted=true;
+  const data = new Uint8Array(128);
+  (function loop(){
+    const an = playMeters.get(video);
+    let ht = "0%";
+    if (an) {
+      if (data.length !== an.frequencyBinCount)
+        return requestAnimationFrame(loop);
+      an.getByteTimeDomainData(data);
+      let peak=0; for(const x of data) peak=Math.max(peak,Math.abs(x-128)/128);
+      ht = Math.min(100,peak*140) + "%";
+    }
+    $("meterL").style.height=ht; $("meterR").style.height=ht;
+    requestAnimationFrame(loop);
+  })();
 }
 
 /* 미리보기 옆 오디오 미터: 소리 없이 레벨만 잰다 (요소마다 한 번만 연결) */
@@ -3088,8 +3464,9 @@ async function refreshCapacity(){
 function queueCapacity(){ clearTimeout(capacityTimer); capacityTimer = setTimeout(refreshCapacity, 250); }
 $("codec").addEventListener("change", updateCodecBadge);
 $("codecBadge").addEventListener("click", () => {
-  $("tabRec").click();
-  document.querySelector(".codecbar").scrollIntoView({block:"nearest"});
+  showTab("settings");
+  const bar = document.querySelector("#pageSettings .codecbar");
+  if (bar) bar.scrollIntoView({block:"nearest"});
   $("codec").focus({preventScroll:true});
 });
 updateCodecBadge();

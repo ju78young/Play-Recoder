@@ -38,7 +38,7 @@ UPLOAD_DIR = BASE / "uploads"
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "1.8.1")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "1.8.2")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -92,15 +92,67 @@ def codec_label(codec, path="", width=0, height=0):
     }.get(codec, codec.upper())
 
 
-def probe(path):
-    """ffprobe로 길이·코덱·인터레이스 여부를 읽는다."""
+def _ffprobe_json(args, timeout=30):
+    """ffprobe 결과를 JSON으로 읽는다.
+
+    출력은 UTF-8인데 윈도우 기본 코드페이지(cp949 등)로 풀면 한글 경로가
+    들어 있는 결과에서 UnicodeDecodeError가 나고, 그 파일은 길이·코덱을
+    못 읽은 것으로 처리된다(목록에 0:00:00으로 들어가던 원인).
+    그래서 인코딩을 항상 UTF-8로 고정한다.
+    """
     try:
         out = subprocess.run(
-            [FFPROBE, "-v", "quiet", "-print_format", "json",
-             "-show_format", "-show_streams", str(path)],
-            capture_output=True, text=True, timeout=30)
-        data = json.loads(out.stdout or "{}")
+            [FFPROBE, *args], capture_output=True,
+            encoding="utf-8", errors="replace", timeout=timeout)
+        return json.loads((out.stdout or "").strip() or "{}")
     except Exception:
+        return {}
+
+
+def _duration_from_streams(data):
+    """스트림 길이·프레임 수로 길이를 계산한다 (format 길이가 없을 때)."""
+    best = 0.0
+    for s in data.get("streams", []):
+        try:
+            best = max(best, float(s.get("duration") or 0))
+        except (TypeError, ValueError):
+            pass
+        nb = s.get("nb_frames")
+        rate = s.get("avg_frame_rate") or s.get("r_frame_rate") or ""
+        try:
+            num, _, den = str(rate).partition("/")
+            fps = float(num) / float(den or 1)
+            if nb and fps > 0:
+                best = max(best, float(nb) / fps)
+        except (TypeError, ValueError, ZeroDivisionError):
+            pass
+    return best
+
+
+def _duration_from_packets(path):
+    """길이 정보가 없는 파일(MXF 일부)은 끝부분 패킷 시각으로 길이를 잰다.
+
+    파일 끝 1%만 읽으므로 오래 걸리지 않는다.
+    """
+    data = _ffprobe_json(["-v", "quiet", "-select_streams", "v:0",
+                          "-read_intervals", "99%",
+                          "-show_entries", "packet=pts_time,duration_time",
+                          "-of", "json", str(path)], timeout=25)
+    last = 0.0
+    for p in data.get("packets", []):
+        try:
+            t = float(p.get("pts_time") or 0) + float(p.get("duration_time") or 0)
+        except (TypeError, ValueError):
+            continue
+        last = max(last, t)
+    return last
+
+
+def probe(path):
+    """ffprobe로 길이·코덱·인터레이스 여부를 읽는다."""
+    data = _ffprobe_json(["-v", "quiet", "-print_format", "json",
+                          "-show_format", "-show_streams", str(path)])
+    if not data:
         return None
     fmt = data.get("format", {})
     v = next((s for s in data.get("streams", []) if s.get("codec_type") == "video"), {})
@@ -109,10 +161,15 @@ def probe(path):
         duration = float(fmt.get("duration") or v.get("duration") or 0)
     except (TypeError, ValueError):
         duration = 0.0
+    if duration <= 0:
+        # 헤더에 길이가 없는 파일: 스트림 정보 → 파일 끝 패킷 순으로 시도한다
+        duration = _duration_from_streams(data)
+    if duration <= 0:
+        duration = _duration_from_packets(path)
     return {
         "path": str(path),
         "name": Path(path).name,
-        "duration": duration,
+        "duration": round(duration, 3),
         "codec": v.get("codec_name", ""),
         "codec_label": codec_label(v.get("codec_name", ""), path,
                                    v.get("width", 0), v.get("height", 0)),
