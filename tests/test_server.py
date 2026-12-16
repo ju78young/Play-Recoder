@@ -605,14 +605,17 @@ def test_updater_windows_script_replaces_locked_exe():
         src = work / "extracted"
         src.mkdir()
         script = up._write_updater_script(work, src, os_name="nt")
-        bat = script.read_text(encoding="utf-8")
-        assert "chcp 65001" in bat              # 한글 경로 깨짐 방지
-        assert "EnableDelayedExpansion" in bat
-        assert 'ren "' in bat and "Play-Recoder.exe.old" in bat  # 잠긴 exe 교체
-        assert "robocopy" in bat and "/R:30" in bat
-        assert "!errorlevel!" in bat            # 재시도 결과 판정
-        assert ".update-result.txt" in bat      # 성공/실패 기록
-        assert "LSS 120" in bat                 # 무한 대기 방지
+        # 배치 파일은 UTF-8 한글 경로가 깨져서 PowerShell(BOM)로 교체한다
+        assert script.name == "apply-update.ps1"
+        raw = script.read_bytes()
+        assert raw[:3] == b"\xef\xbb\xbf"       # UTF-8 BOM: 한글 경로 유지
+        ps = raw.decode("utf-8-sig")
+        assert "한글 폴더" in ps
+        assert "Rename-Item" in ps and "Play-Recoder.exe.old" in ps  # 잠긴 exe 교체
+        assert "robocopy" in ps and "$LASTEXITCODE" in ps
+        assert ".update-result.txt" in ps       # 성공/실패 기록
+        assert "-lt 120" in ps                  # 무한 대기 방지
+        assert "Start-Process" in ps            # 교체 후 자동 재실행
 
 
 def test_playlist_over_eight_and_column_heights():
@@ -683,18 +686,24 @@ def test_os_explorer_drag_drop_and_big_start_time():
     assert "make_zero" in cmd and "1000000" in cmd
 
 
-def test_rec_hyper_two_column_fixed_screen():
+def test_rec_hyper_two_column_scroll_screen():
     html = (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
     # 녹화·하이퍼덱 2단 너비 조절 손잡이
     assert 'id="recSplitter"' in html and 'id="hyperSplitter"' in html
     assert "makeTwoColSplitter" in html
     assert "--recCol" in html and "--hyperCol" in html
     assert "playRecoderRecCol" in html and "playRecoderHyperCol" in html
-    # 화면 고정: 페이지 높이 고정 + 스크롤 없음 + 맞춤 축소
-    assert "#pageRec,#pageHyper{height:calc(100dvh - 138px);overflow:hidden}" in html
-    assert ".rec-left,.rec-right{overflow:hidden" in html
-    assert "function fitFixedPages()" in html
+    # 글자 압축(zoom) 금지: 스크롤로 본다
+    assert "fitFixedPages" not in html
+    assert "#pageRec,#pageHyper{height:auto;overflow:visible}" in html
+    assert ".rec-left,.rec-right{overflow:visible" in html
     assert 'class="hyper-bottom"' in html
+    # 미리보기는 재생 탭처럼 16:9 + 양옆 오디오 미터
+    assert "aspect-ratio:16/9" in html
+    for meter in ("meterRec1L", "meterRec2L", "meterMainL",
+                  "meterHd1L", "meterHd2L"):
+        assert f'id="{meter}"' in html
+    assert "function attachMeter(" in html
 
 
 def test_bulk_continuous_stop_loop():
@@ -719,5 +728,30 @@ def test_standby_and_context_menu():
     assert "function showCtxMenu(i, x, y)" in html
     assert "⏸ 스탠바이 (첫 화면 대기)" in html
     assert "function skipItem(i)" in html
-    # 화면 고정 zoom: 너비 보정으로 오른쪽 단이 밀려나면 안 된다
-    assert "(100 / zoom)" not in html
+    # 글자 압축 zoom은 쓰지 않는다
+    assert "(100 / zoom)" not in html and "style.zoom" not in html
+
+
+def test_preview_time_total_remain_and_one_click_update():
+    html = (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
+    # 미리보기: 재생 시간 / 총 길이 / 클립 남은 시간 라벨과 함께 표시
+    assert "총 길이" in html and "클립 남은 시간" in html
+    assert 'id="durBig"' in html and 'id="remainBig"' in html
+    assert "function updateTimeDisplays()" in html
+    assert "function ensureDuration(" in html
+    # 10초 감기: 스트림 타임스탬프가 0이 아니어도 위치 계산이 어긋나지 않게
+    assert "streamBase" in html
+    cmd = server.stream_cmd("x.mp4", 10, end=60)
+    assert any("setpts=PTS-STARTPTS" in c for c in cmd)
+    assert any("asetpts=PTS-STARTPTS" in c for c in cmd)
+    # 길이 +/- 적용 안내 (전후 길이 표시)
+    assert "적용됨" in html
+    # 업데이트: 한 번 누르면 다운로드 후 자동 재시작·교체, 릴리즈 링크 없음
+    assert "updateAutoInstall" in html
+    assert "function startUpdateInstall()" in html
+    assert 'd.state === "ready"' in html and "doUpdateRestart()" in html
+    assert "linkRelease" not in html
+    assert "릴리즈 페이지" not in html
+    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    assert "릴리즈 페이지" not in src
+    assert '"-ExecutionPolicy", "Bypass"' in src

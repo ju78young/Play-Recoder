@@ -38,7 +38,7 @@ UPLOAD_DIR = BASE / "uploads"
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "1.8.0")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "1.8.1")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -1380,6 +1380,7 @@ def stream_cmd(path, start, resolution="hd", gpu="auto", end=None):
         vf.append("yadif=0:-1:0")
     maxw = RESOLUTIONS.get(resolution, RESOLUTIONS["hd"])[0]
     vf.append(f"scale='min({maxw},iw)':-2")
+    vf.append("setpts=PTS-STARTPTS")
     venc, _used = h264_encoder_args(gpu, "25M", realtime=True)
     cmd = [FFMPEG, "-hide_banner", "-loglevel", "error"]
     if start > 0:
@@ -1390,6 +1391,7 @@ def stream_cmd(path, start, resolution="hd", gpu="auto", end=None):
         cmd += ["-t", f"{end - start:.3f}"]
     cmd += ["-vf", ",".join(vf), *venc,
             "-g", "50", "-sc_threshold", "0",
+            "-af", "asetpts=PTS-STARTPTS",
             "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
             # 시간 이동(-ss) 뒤에도 출력 타임스탬프가 0부터 시작하게 고정하고,
             # 조각을 1초 단위로 내보내 이동 후 첫 화면이 빨리 뜨게 한다
@@ -3042,8 +3044,7 @@ class Updater:
             if not (self.latest and version_newer(self.latest, self.current)):
                 return False, "새 버전이 없습니다. 먼저 업데이트 확인을 눌러 주세요."
             if not self.asset:
-                return False, ("릴리즈에 업데이트 zip이 없습니다. "
-                               "릴리즈 페이지에서 직접 받아 주세요.")
+                return False, "업데이트 파일을 찾지 못했습니다. 잠시 뒤 다시 눌러 주세요."
             self.state = "downloading"
             self.progress = 0
             self.error = ""
@@ -3082,7 +3083,7 @@ class Updater:
             self._sanitize(src)
             if not any((src / name).exists() for name in
                        ("Play-Recoder.exe", "PlayRecoder.exe", "server.py")):
-                raise ValueError("zip 안에 실행 파일이 없습니다. 릴리즈 페이지에서 직접 받아 주세요.")
+                raise ValueError("받은 업데이트 파일이 올바르지 않습니다. 다시 시도해 주세요.")
             script = self._write_updater_script(work, src)
             self._set(state="ready", progress=100, src_dir=src, script=script,
                       message=(f"v{self.latest} 다운로드 완료. "
@@ -3129,70 +3130,57 @@ class Updater:
         result = self.base / ".update-result.txt"
         cmd = self._relaunch_cmd()
         if (os_name or os.name) == "nt":
-            script = work / "apply-update.bat"
-            # 배치 파일 안에서 %는 변수로 해석되므로 경로의 %를 이스케이프
-            def esc(x):
-                return str(x).replace("%", "%%")
-            start = " ".join(f'"{esc(c)}"' for c in cmd)
-            lines = [
-                "@echo off",
-                # 한글 경로가 깨지지 않게 UTF-8 코드페이지로 읽는다
-                "chcp 65001 >nul",
-                f'echo [%date% %time%] update start >> "{esc(log)}"',
-                "set /a tries=0",
-                ":wait",
-                f'tasklist /FI "PID eq {pid}" /NH 2>NUL | find "{pid}" >NUL',
-                "if not errorlevel 1 (",
-                "  set /a tries+=1",
-                "  if !tries! LSS 120 (",
-                "    timeout /t 1 /nobreak >nul",
-                "    goto wait",
-                "  )",
-                ")",
-                # 실행 중이던 exe/ffmpeg가 잠겨 있어도 교체되게
-                # 옛 파일을 먼저 다른 이름으로 바꾼다 (윈도우는 실행 중에도
-                # 이름 바꾸기는 된다). 복사가 실패하면 되돌린다.
-            ]
-            for name in ("Play-Recoder.exe", "ffmpeg.exe", "ffprobe.exe"):
-                lines.append(
-                    f'if exist "{esc(self.base / name)}" '
-                    f'ren "{esc(self.base / name)}" "{name}.old" '
-                    f'>> "{esc(log)}" 2>&1')
-            lines += [
-                f'robocopy "{esc(src)}" "{esc(self.base)}" /E /R:30 /W:1 '
-                f'/XD .update __pycache__ >> "{esc(log)}" 2>&1',
-                "set rc=!errorlevel!",
-                "if !rc! GEQ 8 (",
-                "  timeout /t 5 /nobreak >nul",
-                f'  robocopy "{esc(src)}" "{esc(self.base)}" /E /R:30 /W:1 '
-                f'/XD .update __pycache__ >> "{esc(log)}" 2>&1',
-                "  set rc=!errorlevel!",
-                ")",
-                "if !rc! GEQ 8 (",
-            ]
-            for name in ("Play-Recoder.exe", "ffmpeg.exe", "ffprobe.exe"):
-                lines.append(
-                    f'  if not exist "{esc(self.base / name)}" '
-                    f'if exist "{esc(self.base / (name + ".old"))}" '
-                    f'ren "{esc(self.base / (name + ".old"))}" "{name}"')
-            lines += [
-                f'  echo fail !rc! > "{esc(result)}"',
-                ") else (",
-            ]
-            for name in ("Play-Recoder.exe", "ffmpeg.exe", "ffprobe.exe"):
-                lines.append(
-                    f'  if exist "{esc(self.base / (name + ".old"))}" '
-                    f'del /q "{esc(self.base / (name + ".old"))}"')
-            lines += [
-                f'  echo ok v{self.latest} > "{esc(result)}"',
-                ")",
-                f'echo [%date% %time%] robocopy rc=!rc! >> "{esc(log)}"',
-                f'start "" /D "{esc(self.base)}" {start}',
-                "",
-            ]
-            # setlocal EnableDelayedExpansion이 있어야 !tries!가 동작한다
-            lines.insert(1, "setlocal EnableDelayedExpansion")
-            script.write_text("\r\n".join(lines), encoding="utf-8")
+            script = work / "apply-update.ps1"
+            def q(x):
+                return "'" + str(x).replace("'", "''") + "'"
+            names = "Play-Recoder.exe", "ffmpeg.exe", "ffprobe.exe"
+            rename_old = "\n".join(
+                f"if (Test-Path -LiteralPath {q(self.base / n)}) "
+                f"{{ Rename-Item -LiteralPath {q(self.base / n)} "
+                f"-NewName {q(n + '.old')} -Force -ErrorAction SilentlyContinue }}"
+                for n in names)
+            restore_old = "\n".join(
+                f"  if ((-not (Test-Path -LiteralPath {q(self.base / n)})) -and "
+                f"(Test-Path -LiteralPath {q(self.base / (n + '.old'))})) "
+                f"{{ Rename-Item -LiteralPath {q(self.base / (n + '.old'))} "
+                f"-NewName {q(n)} -Force -ErrorAction SilentlyContinue }}"
+                for n in names)
+            delete_old = "\n".join(
+                f"  Remove-Item -LiteralPath {q(self.base / (n + '.old'))} "
+                f"-Force -ErrorAction SilentlyContinue"
+                for n in names)
+            ps = f"""$ErrorActionPreference = 'Continue'
+$log = {q(log)}
+$result = {q(result)}
+$src = {q(src)}
+$base = {q(self.base)}
+"[$(Get-Date -Format o)] update start" | Out-File -Append -Encoding utf8 $log
+# 옛 프로그램이 완전히 꺼질 때까지 최대 120초 대기
+$tries = 0
+while ((Get-Process -Id {pid} -ErrorAction SilentlyContinue) -and $tries -lt 120) {{
+  Start-Sleep -Seconds 1
+  $tries++
+}}
+# 실행 중이던 exe/ffmpeg가 잠겨 있어도 교체되게 옛 파일을 먼저 이름 변경
+{rename_old}
+$rc = 8
+for ($attempt = 0; $attempt -lt 3 -and $rc -ge 8; $attempt++) {{
+  if ($attempt -gt 0) {{ Start-Sleep -Seconds 3 }}
+  & robocopy $src $base /E /R:10 /W:1 /XD .update __pycache__ >> $log 2>&1
+  $rc = $LASTEXITCODE
+}}
+"[$(Get-Date -Format o)] robocopy rc=$rc" | Out-File -Append -Encoding utf8 $log
+if ($rc -ge 8) {{
+{restore_old}
+  "fail $rc" | Out-File -Encoding utf8 $result
+}} else {{
+{delete_old}
+  "ok v{self.latest}" | Out-File -Encoding utf8 $result
+}}
+Start-Process -FilePath {q(cmd[0])}{(" -ArgumentList @(" + ", ".join(q(c) for c in cmd[1:]) + ")") if len(cmd) > 1 else ""} -WorkingDirectory $base
+"""
+            # PowerShell이 한글 경로를 제대로 읽게 UTF-8 BOM으로 저장
+            script.write_bytes(b"\xef\xbb\xbf" + ps.encode("utf-8"))
         else:
             script = work / "apply-update.sh"
             start = " ".join(f'"{c}"' for c in cmd)
@@ -3218,7 +3206,8 @@ class Updater:
         try:
             if os.name == "nt":
                 subprocess.Popen(
-                    ["cmd", "/d", "/c", "call", str(script)], cwd=str(self.base),
+                    ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                     "-File", str(script)], cwd=str(self.base),
                     creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
             else:
                 subprocess.Popen(["/bin/sh", str(script)], cwd=str(self.base),

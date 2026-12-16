@@ -330,7 +330,6 @@
   #btnUpdateApply{background:#d97706;color:#fff}
   #btnUpdateRestart{background:#059669;color:#fff;display:none}
   #btnUpdateLater{background:#e2e8f0;color:#33415e}
-  #linkRelease{background:#fff;color:#1d4ed8;border:1px solid #b9c4d8}
   .updatebar button:disabled{background:#cbd5e1;color:#64748b;cursor:not-allowed}
   .ubar{height:22px;background:#fde68a;border-radius:11px;overflow:hidden;margin-top:10px;display:none}
   .ubar.on{display:block}
@@ -637,10 +636,10 @@
   #list li.playing .startcell{background:#bbf7d0;color:#14532d}
   /* 미리보기 영상 위 남은 시간 표시 */
   .remainoverlay{position:absolute;top:12px;right:12px;background:rgba(0,0,0,.72);
-                 color:#fff;font-weight:800;font-size:17px;padding:7px 14px;
+                 color:#fff;font-weight:800;font-size:15px;padding:7px 12px;white-space:nowrap;
                  border-radius:8px;letter-spacing:.5px;pointer-events:none;
                  font-variant-numeric:tabular-nums}
-  .remainoverlay b{color:#fca5a5;font-size:24px;font-family:Consolas,monospace}
+  .remainoverlay b{color:#fca5a5;font-size:21px;font-family:Consolas,monospace}
   #btnLoop.on{background:#1565c0;color:#fff;border-color:#1565c0;font-weight:800}
   .standbytag{position:absolute;top:10px;left:10px;display:none;background:rgba(180,83,9,.92);
               color:#fff;font-size:17px;font-weight:900;padding:6px 12px;border-radius:8px;
@@ -739,6 +738,70 @@
     .rec-layout{grid-template-columns:minmax(320px,var(--recCol,46%)) 14px minmax(320px,1fr);height:100%}
     .rec-left,.rec-right{overflow:hidden}
   }
+
+  /* 재생 시간·총 길이·클립 남은 시간: 라벨과 함께 크게 */
+  .timebar{display:flex;gap:22px;align-items:flex-end;flex-wrap:wrap;margin-top:10px}
+  .timeitem{display:flex;flex-direction:column;gap:3px}
+  .timelbl{font-size:14px;font-weight:800;color:#33475f}
+  .counter.total{color:#0d47a1}
+  /* 길이 +/- 버튼: 누르기 쉽게 크게 */
+  .trimstep{min-width:52px;min-height:40px;font-size:15px}
+  .trimline .tval{font-size:16px;min-width:48px}
+  /* 녹화·하이퍼덱: 글자 압축(zoom) 없이 스크롤로 본다.
+     미리보기만 재생 탭처럼 16:9 + 양옆 오디오 미터. */
+  #pageRec,#pageHyper{height:auto;overflow:visible}
+  .rec-layout{height:auto;align-items:start}
+  .rec-left,.rec-right{overflow:visible;min-height:0}
+  .hyperwrap{height:auto}
+  #pageRec .note,#pageHyper .note{font-size:14px;line-height:1.5;margin-top:8px}
+  #pageRec .rec-channels>.note,#pageRec .rec-mainpreview>.note,
+  #pageRec .streamcard>.note,#pageHyper .hyperwrap>.card:first-child .note,
+  #pageRec .streamcard .note,#pageRec .rec-right>.card .note,
+  .rec-left .together .note{display:block}
+  #pageRec .card,#pageHyper .card{padding:14px}
+  #pageRec h2,#pageHyper h2{font-size:18px;margin-bottom:10px}
+  #pageRec label.f,#pageHyper label.f{margin:12px 0 5px;font-size:15px}
+  #pageRec select,#pageRec input[type=text].full,#pageHyper select,
+  #pageHyper input[type=text].full{font-size:17px;padding:11px}
+  #pageRec .row button,#pageHyper .row button{min-height:48px;padding:11px 16px}
+  .rec-left .chanpanel{padding:12px}
+  .rec-left .chanpanel>h3{font-size:20px;margin-bottom:8px}
+  .rec-left .previewpane .row button{min-height:44px;padding:10px 12px;font-size:16px}
+  .rec-left .chanpanel .bigrec button{width:72px;height:72px}
+  .rec-left .srckinds button{min-height:48px;font-size:15px}
+  .rec-left .together{margin-top:10px;padding:10px 12px}
+  .rec-left .together label{font-size:17px}
+  .rec-mainpreview .monswitch{margin-top:10px;padding:10px 12px}
+  .rec-mainpreview .monswitch button{min-height:48px;padding:10px 26px}
+  .rec-right .streamfixed{padding:10px 12px}
+  .rec-right .streamfixed #btnStream{min-height:50px}
+  .rec-right .codecbar{padding:9px 11px}
+  .rec-right .codecbar .codecnote{display:block}
+  .capacity{padding:12px 14px;margin-top:12px}
+  .capacity h3{font-size:18px;margin-bottom:8px}
+  .deckstate{font-size:30px;margin:12px 0 4px}
+  .deckmeta{margin-top:10px;gap:8px 16px}
+  .deckmeta .item b{font-size:19px}
+  .deckbtns{margin-top:16px}
+  .deckbtns button{min-height:60px;padding:17px 10px;font-size:21px}
+  .hdprevbtns{margin-top:10px}
+  .hdprevbtns button{min-height:48px;padding:11px 18px;font-size:16px}
+  /* 미리보기 영상은 전부 16:9 비율 유지 (높이 고정으로 찌그러뜨리지 않음) */
+  #pageRec video,#pageHyper video{width:100%;height:auto;aspect-ratio:16/9;
+    max-height:none;object-fit:contain;background:#000;display:block}
+  #recPreviewMain{height:auto}
+  .rec-left .previewpane video{height:auto}
+  .hdpreview video{height:auto}
+  @media (max-width:1180px){
+    #pageRec,#pageHyper{height:auto;overflow:visible}
+    .rec-layout{grid-template-columns:1fr}
+    #recSplitter{display:none}
+    .rec-left,.rec-right{overflow:visible}
+  }
+  @media (max-width:900px){
+    .deckgrid,.hyper-bottom{grid-template-columns:1fr}
+    #hyperSplitter{display:none}
+  }
 </style>
 </head>
 <body>
@@ -756,7 +819,6 @@
   <div class="ubtns">
     <button id="btnUpdateApply">⬇ 지금 업데이트</button>
     <button id="btnUpdateRestart">↻ 지금 재시작해서 교체</button>
-    <a id="linkRelease" href="https://github.com/ju78young/Play-Recoder/releases/latest" target="_blank" rel="noopener">릴리즈 페이지 보기</a>
     <button id="btnUpdateLater">나중에</button>
   </div>
 </div>
@@ -770,11 +832,11 @@
     <div class="card">
       <div class="previewwrap videorow">
         <div class="sidemeter" title="오디오 레벨 L"><div class="meter"><div id="meterL"></div></div><span>L</span></div>
-        <div class="videobox"><video id="video" playsinline></video><div class="onairtag" id="onairTag">ON AIR</div><div class="remainoverlay" id="remainOverlay">남은 시간 <b id="remainBig">0:00:00</b></div><div class="standbytag" id="standbyTag"></div></div>
+        <div class="videobox"><video id="video" playsinline></video><div class="onairtag" id="onairTag">ON AIR</div><div class="remainoverlay" id="remainOverlay">총 길이 <b id="durBig">0:00:00</b> · 클립 남은 시간 <b id="remainBig">0:00:00</b></div><div class="standbytag" id="standbyTag"></div></div>
         <div class="sidemeter" title="오디오 레벨 R"><div class="meter"><div id="meterR"></div></div><span>R</span></div>
       </div>
       <div class="now" id="nowTitle">재생할 파일을 목록에서 고르세요</div>
-      <div style="margin-top:8px;display:flex;gap:18px;align-items:center;flex-wrap:wrap"><span class="counter"><span id="counter">0:00:00</span> <small>/ <span id="dur">0:00:00</span></small></span><span>남은 시간 <span class="remain" id="remain">0:00:00</span></span><span>현재 시각 <span class="playclock" id="playClock">--:--:--</span></span></div>
+      <div class="timebar"><span class="timeitem"><span class="timelbl">재생 시간</span><span class="counter" id="counter">0:00:00</span></span><span class="timeitem"><span class="timelbl">총 길이</span><span class="counter total" id="dur">0:00:00</span></span><span class="timeitem"><span class="timelbl">클립 남은 시간</span><span class="remain" id="remain">0:00:00</span></span><span class="timeitem"><span class="timelbl">현재 시각</span><span class="playclock" id="playClock">--:--:--</span></span></div>
       <div class="nextbox" id="nextBox">다음 파일: 없음</div>
       <div class="progress" id="progress"><div id="bar"></div></div>
 
@@ -885,7 +947,7 @@
           <h3><span class="chbadge">CH1</span>채널 1</h3>
         <div class="previewpane" id="previewPane1">
           <h3><span class="chbadge">CH1</span>채널 1 미리보기<span class="srclabel" id="srcLabel1">덱링크</span></h3>
-          <div class="previewwrap"><video id="recPreview1" playsinline muted></video><div class="onairtag" id="recTag1">● REC CH1</div></div>
+          <div class="previewwrap videorow"><div class="sidemeter" title="오디오 레벨 L"><div class="meter"><div id="meterRec1L"></div></div><span>L</span></div><div class="videobox"><video id="recPreview1" playsinline muted></video><div class="onairtag" id="recTag1">● REC CH1</div></div><div class="sidemeter" title="오디오 레벨 R"><div class="meter"><div id="meterRec1R"></div></div><span>R</span></div></div>
           <div class="row">
             <button id="btnPreview1">미리보기 켜기</button>
             <button id="btnPreviewOff1" style="background:#475569">끄기</button>
@@ -936,7 +998,7 @@
           <h3><span class="chbadge">CH2</span>채널 2</h3>
         <div class="previewpane" id="previewPane2">
           <h3><span class="chbadge">CH2</span>채널 2 미리보기<span class="srclabel" id="srcLabel2">덱링크</span></h3>
-          <div class="previewwrap"><video id="recPreview2" playsinline muted></video><div class="onairtag" id="recTag2">● REC CH2</div></div>
+          <div class="previewwrap videorow"><div class="sidemeter" title="오디오 레벨 L"><div class="meter"><div id="meterRec2L"></div></div><span>L</span></div><div class="videobox"><video id="recPreview2" playsinline muted></video><div class="onairtag" id="recTag2">● REC CH2</div></div><div class="sidemeter" title="오디오 레벨 R"><div class="meter"><div id="meterRec2R"></div></div><span>R</span></div></div>
           <div class="row">
             <button id="btnPreview2">미리보기 켜기</button>
             <button id="btnPreviewOff2" style="background:#475569">끄기</button>
@@ -1013,11 +1075,7 @@
         <div class="card rec-mainpreview">
           <h2>큰 미리보기 <span class="chbadge" id="mainPreviewLabel">CH1</span>
             <span class="mainpreview-note">모니터 출력 채널 화면</span></h2>
-          <div class="previewwrap">
-            <video id="recPreviewMain" playsinline muted></video>
-            <div class="onairtag" id="recTagMain">● REC CH1</div>
-            <div class="mainpreview-empty" id="mainPreviewEmpty">왼쪽 채널에서 미리보기를 켜면 여기에 크게 보입니다.</div>
-          </div>
+          <div class="previewwrap videorow"><div class="sidemeter" title="오디오 레벨 L"><div class="meter"><div id="meterMainL"></div></div><span>L</span></div><div class="videobox"><video id="recPreviewMain" playsinline muted></video><div class="onairtag" id="recTagMain">● REC CH1</div><div class="mainpreview-empty" id="mainPreviewEmpty">왼쪽 채널에서 미리보기를 켜면 여기에 크게 보입니다.</div></div><div class="sidemeter" title="오디오 레벨 R"><div class="meter"><div id="meterMainR"></div></div><span>R</span></div></div>
       <div class="monswitch">
         <span class="lbl">🖥 덱링크 모니터 출력</span>
         <button id="btnMonCh1" class="on">CH1</button>
@@ -1168,8 +1226,7 @@
           <button id="btnHdDisconnect1" style="background:#475569">해제</button>
         </div>
         <div class="hdpreview">
-          <div class="previewwrap"><video id="hdPreview1" playsinline muted></video>
-            <div class="onairtag" id="hdRecTag1">● REC 하이퍼덱 1</div></div>
+          <div class="previewwrap videorow"><div class="sidemeter" title="오디오 레벨 L"><div class="meter"><div id="meterHd1L"></div></div><span>L</span></div><div class="videobox"><video id="hdPreview1" playsinline muted></video><div class="onairtag" id="hdRecTag1">● REC 하이퍼덱 1</div></div><div class="sidemeter" title="오디오 레벨 R"><div class="meter"><div id="meterHd1R"></div></div><span>R</span></div></div>
           <div class="hdprevbtns">
             <span class="lbl">미리보기 입력</span>
             <button class="chbtn" id="btnHdPrevCh1_1">덱링크 CH1</button>
@@ -1207,8 +1264,7 @@
           <button id="btnHdDisconnect2" style="background:#475569">해제</button>
         </div>
         <div class="hdpreview">
-          <div class="previewwrap"><video id="hdPreview2" playsinline muted></video>
-            <div class="onairtag" id="hdRecTag2">● REC 하이퍼덱 2</div></div>
+          <div class="previewwrap videorow"><div class="sidemeter" title="오디오 레벨 L"><div class="meter"><div id="meterHd2L"></div></div><span>L</span></div><div class="videobox"><video id="hdPreview2" playsinline muted></video><div class="onairtag" id="hdRecTag2">● REC 하이퍼덱 2</div></div><div class="sidemeter" title="오디오 레벨 R"><div class="meter"><div id="meterHd2R"></div></div><span>R</span></div></div>
           <div class="hdprevbtns">
             <span class="lbl">미리보기 입력</span>
             <button class="chbtn" id="btnHdPrevCh2_1">덱링크 CH1</button>
@@ -1282,6 +1338,7 @@ let items = [];        // {path,name,duration,codec,width,height,excluded}
 let current = -1;
 let selected = -1;     // 목록에서 한 번 눌러 선택한 항목 (스킵하면 재생 제외)
 let offset = 0;        // 스트림 시작 지점(초)
+let streamBase = 0;    // 새 스트림 첫 currentTime (0이 아닐 수 있어 빼고 계산)
 let streamSeq = 0;     // 스트림 주소 캐시 방지용 일련번호
 let streamEnd = null;  // 지금 스트림을 열 때 서버에 준 구간 끝(초, null이면 끝까지)
 let standbyIdx = -1;  // 스탠바이: 첫 화면을 띄워 놓고 대기 중인 항목
@@ -1338,7 +1395,7 @@ function playableFrom(start, dir){
 }
 function nextPlayable(from){ return playableFrom((from == null ? current : from) + 1, 1); }
 function prevPlayable(from){ return playableFrom((from == null ? current : from) - 1, -1); }
-function pos(){ return offset + (video.currentTime || 0); }
+function pos(){ return offset + Math.max(0, (video.currentTime || 0) - streamBase); }
 /* 항목별 구간: it.trimStart(초, 기본 0) ~ it.trimEnd(초, null이면 끝까지) */
 function trimStart(it){ return Math.max(0, Number(it && it.trimStart) || 0); }
 function trimEnd(it){
@@ -1365,6 +1422,25 @@ function parseMS(t){
   return null;
 }
 
+function updateTimeDisplays(){
+  const it = cur();
+  const total = it ? segDur(it) : 0;
+  const end = it ? (trimEnd(it) != null ? trimEnd(it) : (it.duration || 0)) : 0;
+  const remain = it ? Math.max(0, end - pos()) : 0;
+  $("counter").textContent = fmt(it ? pos() : 0);
+  $("dur").textContent = fmt(total);
+  $("durBig").textContent = fmt(total);
+  $("remain").textContent = fmt(remain);
+  $("remainBig").textContent = fmt(remain);
+}
+async function ensureDuration(it){
+  if (!it || it.duration) return;
+  try {
+    const r = await fetch("/api/probe?path=" + encodeURIComponent(it.path));
+    const d = await r.json();
+    if (d && d.duration) { it.duration = d.duration; render(); updateTimeDisplays(); }
+  } catch(e) {}
+}
 function remainingSec(){
   if (!items.length) return 0;
   if (current < 0)
@@ -1692,11 +1768,10 @@ function play(i, startAt, keepPaused){
   offset = (startAt == null) ? trimStart(it)
     : Math.min(Math.max(startAt, trimStart(it)), Math.max(trimStart(it), (trimEnd(it) || it.duration || 0) - 0.1));
   $("nowTitle").textContent = it.name;
-  $("dur").textContent = fmt(trimEnd(it) != null ? trimEnd(it) : it.duration);
-  $("remain").textContent = fmt(Math.max(0,
-    (trimEnd(it) != null ? trimEnd(it) : (it.duration || 0)) - offset));
-  $("remainBig").textContent = $("remain").textContent;
+  ensureDuration(it);
+  updateTimeDisplays();
   beginSeekGuard();
+  streamBase = 0;
   streamEnd = it.trimEnd != null ? trimEnd(it) : null;
   /* 같은 주소(t가 같은 경우)를 브라우저가 캐시에서 재사용하면 처음부터
      재생되는 것처럼 보이므로, 열 때마다 주소를 다르게 한다 */
@@ -1762,7 +1837,9 @@ function seekTo(t){
 }
 function seekBy(d){
   if (!cur()) { msg("재생 중인 파일이 없습니다."); return; }
-  seekTo(pos() + d);
+  const target = pos() + d;
+  msg((d > 0 ? "+" : "") + d + "초 이동: " + fmt(pos()) + " → " + fmt(target));
+  seekTo(target);
 }
 
 /* 재생 버튼 하나가 재생/일시정지를 번갈아 한다 */
@@ -1913,13 +1990,10 @@ $("progress").onclick = e => {
 };
 let segEndFired = false;
 video.addEventListener("timeupdate", () => {
-  $("counter").textContent = fmt(pos());
+  updateTimeDisplays();
   const it = cur();
   if (it) {
     const e = trimEnd(it);
-    const remainText = fmt(Math.max(0, (e != null ? e : (it.duration||0)) - pos()));
-    $("remain").textContent = remainText;
-    $("remainBig").textContent = remainText;
     const leftNow = items.slice(Math.max(0,current))
         .filter(x=>!isExcluded(x)).reduce((a,x)=>a+segDur(x),0)
       - Math.max(0, pos() - trimStart(it));
@@ -1932,6 +2006,12 @@ video.addEventListener("timeupdate", () => {
       if (!segEndFired) { segEndFired = true; video.dispatchEvent(new Event("ended")); }
     } else if (pos() < (e != null ? e : Infinity) - 0.5) segEndFired = false;
   }
+});
+video.addEventListener("loadeddata", () => {
+  /* 스트림 타임스탬프가 시작 지점부터 이어져 오면 그만큼 빼서 위치를 맞춘다.
+     안 빼면 위치가 두 배로 계산돼 10초 감기가 처음으로/끝으로 튄다. */
+  if (video.currentTime > 1.5) streamBase = video.currentTime;
+  updateTimeDisplays();
 });
 video.addEventListener("playing", () => { endSeekGuard(); });
 video.addEventListener("seeked", () => { endSeekGuard(); });
@@ -1977,12 +2057,14 @@ function commitTrim(i, st, en){
   const wasPaused = video.paused;
   const at = wasCurrent ? pos() : null;
   const oldStart = trimStart(it);
+  const beforeLen = segDur(it);
   it.trimStart = st <= 0.01 ? 0 : st;
   it.trimEnd = (en != null && en < d - 0.01) ? en : null;
-  msg((i + 1) + "번 길이 " + fmtMS(segDur(it)) + "만 재생");
+  msg((i + 1) + "번 길이 " + fmtMS(beforeLen) + " → " + fmtMS(segDur(it))
+      + " (" + (segDur(it) > beforeLen ? "+1초" : "-1초") + " 적용됨)");
   render();
   if (wasCurrent) {
-    $("dur").textContent = fmt(trimEnd(it) != null ? trimEnd(it) : it.duration);
+    updateTimeDisplays();
     const newEnd = trimEnd(it) != null ? trimEnd(it) : d;
     /* 끝만 줄이는 경우(보통의 -1초)는 스트림을 다시 열 필요가 없다.
        다시 열면 화면이 끊기고 처음부터 재생되는 것처럼 보여 적용이
@@ -2752,7 +2834,6 @@ function showTab(name){
   $("tabHyper").classList.toggle("on", name === "hyper");
   if (name === "hyper") { pollHyperDeck(); enterHyperTab(); }
   else leaveHyperTab();
-  setTimeout(fitFixedPages, 0);   // 녹화·하이퍼덱 화면 고정 맞춤
 }
 $("tabPlay").onclick = () => showTab("play");
 $("tabRec").onclick = () => showTab("rec");
@@ -2924,6 +3005,42 @@ function startMeter(){
     })();
   }catch(e){ /* 미터 실패해도 재생 유지 */ }
 }
+
+/* 미리보기 옆 오디오 미터: 소리 없이 레벨만 잰다 (요소마다 한 번만 연결) */
+const meterAttached = new Set();
+let meterCtx = null;
+function attachMeter(videoId, meterId){
+  const v = $(videoId);
+  if (!v || meterAttached.has(videoId)) return;
+  const start = () => {
+    if (meterAttached.has(videoId)) return;
+    try {
+      meterCtx = meterCtx || new (window.AudioContext || window.webkitAudioContext)();
+      if (meterCtx.state === "suspended") meterCtx.resume().catch(()=>{});
+      const src = meterCtx.createMediaElementSource(v);
+      const an = meterCtx.createAnalyser(); an.fftSize = 256;
+      src.connect(an);   // 스피커로는 보내지 않는다 (미리보기는 무음)
+      meterAttached.add(videoId);
+      const data = new Uint8Array(an.frequencyBinCount);
+      (function loop(){
+        an.getByteTimeDomainData(data);
+        let peak = 0;
+        for (const x of data) peak = Math.max(peak, Math.abs(x - 128) / 128);
+        const ht = Math.min(100, peak * 140) + "%";
+        const l = $(meterId + "L"), r = $(meterId + "R");
+        if (l) l.style.height = ht;
+        if (r) r.style.height = ht;
+        requestAnimationFrame(loop);
+      })();
+    } catch(e) { /* 미터 실패해도 미리보기 유지 */ }
+  };
+  v.addEventListener("playing", start);
+}
+attachMeter("recPreview1", "meterRec1");
+attachMeter("recPreview2", "meterRec2");
+attachMeter("recPreviewMain", "meterMain");
+attachMeter("hdPreview1", "meterHd1");
+attachMeter("hdPreview2", "meterHd2");
 
 /* 녹화 가능 시간: 코덱·해상도·저장 폴더가 바뀌면 바로 다시 계산 */
 function fmtBytes(n){
@@ -3187,17 +3304,17 @@ function makeTwoColSplitter(splitterId, varName, key, def, lim, label){
       sp.removeEventListener("pointerup", up);
       sp.removeEventListener("pointercancel", up);
       apply(true);
-      fitFixedPages();
+      
     };
     sp.addEventListener("pointermove", move);
     sp.addEventListener("pointerup", up);
     sp.addEventListener("pointercancel", up);
   });
-  sp.addEventListener("dblclick", () => { w = def; apply(true); fitFixedPages(); });
+  sp.addEventListener("dblclick", () => { w = def; apply(true);  });
   sp.addEventListener("keydown", e => {
     const d = e.key === "ArrowLeft" ? -2 : e.key === "ArrowRight" ? 2 : 0;
     if (!d) return;
-    w += d; apply(true); fitFixedPages(); e.preventDefault();
+    w += d; apply(true);  e.preventDefault();
   });
 }
 makeTwoColSplitter("recSplitter", "--recCol", "playRecoderRecCol", 46, [32, 64],
@@ -3205,38 +3322,6 @@ makeTwoColSplitter("recSplitter", "--recCol", "playRecoderRecCol", 46, [32, 64],
 makeTwoColSplitter("hyperSplitter", "--hyperCol", "playRecoderHyperCol", 50, [32, 68],
                    "하이퍼덱 탭 2단 너비 조절");
 
-/* 녹화·하이퍼덱 화면 고정: 내용이 화면보다 길면 전체를 조금 줄여
-   스크롤 없이 한 화면에 들어가게 한다 (윈도우 크롬·엣지 zoom 사용). */
-function fitFixedPage(pageId, layoutSel, colSels){
-  const page = $(pageId);
-  if (!page || !page.classList.contains("on")) return;
-  const layout = page.querySelector(layoutSel);
-  if (!layout || !page.clientHeight) return;
-  layout.style.zoom = "";
-  layout.style.width = "";
-  let naturalH = layout.scrollHeight;
-  (colSels || []).forEach(sel => {
-    const col = page.querySelector(sel);
-    if (col) naturalH = Math.max(naturalH, col.scrollHeight);
-  });
-  if (!naturalH) return;
-  let zoom = Math.min(1, page.clientHeight / naturalH);
-  zoom = Math.max(0.55, zoom);
-  if (zoom < 0.995) {
-    /* zoom 상태에서는 width:100%가 그대로 화면 너비로 보이므로
-       너비를 따로 키우면 오른쪽 단이 화면 밖으로 밀려난다(실측). */
-    layout.style.zoom = zoom;
-  }
-}
-function fitFixedPages(){
-  fitFixedPage("pageRec", ".rec-layout", [".rec-left", ".rec-right"]);
-  fitFixedPage("pageHyper", ".hyperwrap", []);
-}
-window.addEventListener("resize", fitFixedPages);
-setInterval(() => {
-  if ($("pageRec").classList.contains("on")
-      || $("pageHyper").classList.contains("on")) fitFixedPages();
-}, 1500);
 
 /* 하이퍼덱 탭: 2대 연결·상태·조작·파일 전송 */
 function escHtml(s){
@@ -3503,23 +3588,21 @@ function renderUpdate(d){
     (d.state !== "available" || updateDismissed !== d.latest));
   $("updateBar").classList.toggle("on", !!show);
   if (!show) return;
-  $("updateTitle").textContent = showError
+  $("updateTitle").textContent = d.state === "restarting" ? "설치하고 있어요…"
+    : showError
     ? (lastFail ? "업데이트 교체에 실패했어요 (지금 v" + d.current + ")"
                 : "업데이트를 확인하지 못했어요 (지금 v" + d.current + ")")
     : "새 버전 v" + d.latest + "가 나왔어요 (지금 v" + d.current + ")";
   let text = d.message || "";
   if (lastFail) text = "파일 교체가 안 됐습니다. 프로그램을 완전히 끄고 " +
     "다시 실행한 뒤 업데이트를 다시 눌러 주세요. " +
-    "계속 안 되면 릴리즈 페이지에서 zip을 직접 받아 풀어 주세요.";
+    "계속 안 되면 프로그램을 완전히 끄고 다시 실행한 뒤 업데이트를 다시 눌러 주세요.";
   if (d.state === "available" && d.asset_size)
     text += " 받을 파일 " + (d.asset_name || "업데이트 zip") +
             " (" + fmtBytes(d.asset_size) + "). 설정과 녹화 파일은 그대로 둡니다.";
   if (d.state === "ready")
-    text += " 아래 [지금 재시작해서 교체]를 누르면 프로그램이 꺼졌다가" +
-            " 새 버전으로 다시 켜집니다. 녹화·송출 중에는 할 수 없습니다.";
+    text += " 곧 자동으로 재시작해서 새 버전으로 교체됩니다.";
   $("updateMsg").textContent = text;
-  $("linkRelease").href = d.release_url ||
-    "https://github.com/ju78young/Play-Recoder/releases/latest";
   const downloading = d.state === "downloading";
   $("updateProgressWrap").classList.toggle("on", downloading || d.state === "ready");
   $("updateProgress").style.width = (d.progress || 0) + "%";
@@ -3528,7 +3611,7 @@ function renderUpdate(d){
   $("btnUpdateApply").disabled = downloading || d.state === "restarting";
   $("btnUpdateApply").textContent = downloading
     ? "받는 중… " + (d.progress || 0) + "%"
-    : d.state === "restarting" ? "재시작 중…" : "⬇ 지금 업데이트";
+    : d.state === "restarting" ? "설치 중…" : "⬇ 지금 업데이트 (설치까지 자동)";
   $("btnUpdateRestart").style.display = d.state === "ready" ? "inline-flex" : "none";
 }
 async function pollUpdate(){
@@ -3536,6 +3619,12 @@ async function pollUpdate(){
     const r = await fetch("/api/update/status");
     const d = await r.json();
     renderUpdate(d);
+    if (updateAutoInstall && d.state === "ready") {
+      updateAutoInstall = false;
+      doUpdateRestart();
+      return d;
+    }
+    if (updateAutoInstall && d.state === "error") updateAutoInstall = false;
     const busy = d.state === "checking" || d.state === "downloading";
     clearTimeout(updateTimer);
     updateTimer = setTimeout(pollUpdate, busy ? 700 : 3600000);
@@ -3567,26 +3656,26 @@ $("btnUpdateCheck").onclick = async () => {
   if (d && !d.update_available && d.state !== "checking")
     $("pillVersion").textContent = "v" + d.current + " · 최신";
 };
-$("btnUpdateApply").onclick = () => updatePost("/api/update/apply");
-$("btnUpdateLater").onclick = async () => {
-  const d = await pollUpdate();
-  updateDismissed = (d && d.latest) || "";
-  try { sessionStorage.setItem("updateDismissed", updateDismissed); } catch(e) {}
-  if (d) renderUpdate(d);
-};
-$("btnUpdateRestart").onclick = async () => {
-  if (!confirm("프로그램을 재시작하면서 새 버전으로 교체합니다.\n" +
+let updateAutoInstall = false;
+async function startUpdateInstall(){
+  if (!confirm("새 버전을 받아서 설치하고 프로그램을 다시 켭니다.\n" +
                "녹화·송출이 멈춰 있는지 확인하세요. 계속할까요?")) return;
+  updateAutoInstall = true;
+  const d = await updatePost("/api/update/apply");
+  if (!d || d.ok === false) { updateAutoInstall = false; return; }
+  if (d.state === "ready") doUpdateRestart();
+}
+async function doUpdateRestart(){
   const d = await updatePost("/api/update/restart");
-  if (!d || !d.ok) return;
-  $("updateTitle").textContent = "재시작하고 있어요…";
+  if (!d || !d.ok) { updateAutoInstall = false; return; }
+  $("updateTitle").textContent = "설치하고 있어요…";
   $("updateMsg").textContent =
     "새 버전으로 교체한 뒤 자동으로 다시 켜집니다. " +
     "잠시 뒤 이 화면이 새로고침됩니다. 1분 넘게 안 열리면 " +
     "프로그램을 직접 다시 실행해 주세요.";
+  $("btnUpdateApply").disabled = true;
   $("btnUpdateRestart").disabled = true;
   $("btnUpdateLater").disabled = true;
-  // 서버가 꺼졌다가 다시 뜨면 새로고침
   let wentDown = false, tries = 0;
   const waitBack = async () => {
     tries++;
@@ -3594,15 +3683,22 @@ $("btnUpdateRestart").onclick = async () => {
       const r = await fetch("/api/update/status?t=" + Date.now(),
         { cache:"no-store", signal:AbortSignal.timeout(2000) });
       if (r.ok) {
-        const d = await r.json();
-        // 꺼진 것을 못 봤어도(교체가 빨랐어도) 새 서버는 상태가 다르다
-        if (wentDown || d.state !== "restarting") { location.reload(); return; }
+        const s = await r.json();
+        if (wentDown || s.state !== "restarting") { location.reload(); return; }
       }
     } catch(e) { wentDown = true; }
-    if (tries < 120) setTimeout(waitBack, 1000);
+    if (tries < 180) setTimeout(waitBack, 1000);
   };
   setTimeout(waitBack, 1000);
+}
+$("btnUpdateApply").onclick = startUpdateInstall;
+$("btnUpdateLater").onclick = async () => {
+  const d = await pollUpdate();
+  updateDismissed = (d && d.latest) || "";
+  try { sessionStorage.setItem("updateDismissed", updateDismissed); } catch(e) {}
+  if (d) renderUpdate(d);
 };
+$("btnUpdateRestart").onclick = () => { updateAutoInstall = false; doUpdateRestart(); };
 pollUpdate();
 </script>
 </body>
