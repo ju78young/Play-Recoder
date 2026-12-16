@@ -38,7 +38,7 @@ UPLOAD_DIR = BASE / "uploads"
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "1.7.2")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "1.7.3")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -1465,12 +1465,12 @@ class Handler(BaseHTTPRequestHandler):
             if not p.is_dir():
                 self._json({"error": "폴더를 찾을 수 없습니다.", "files": []})
                 return
-            files = []
-            for f in sorted(p.iterdir()):
-                if f.is_file() and f.suffix.lower() in VIDEO_EXTS:
-                    info = probe(f)
-                    if info:
-                        files.append(info)
+            targets = [f for f in sorted(p.iterdir())
+                       if f.is_file() and f.suffix.lower() in VIDEO_EXTS]
+            # 파일 정보는 한꺼번에 읽는다 (많으면 하나씩 읽는 동안 멈춘 것처럼 보인다)
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=8) as ex:
+                files = [info for info in ex.map(probe, targets) if info]
             self._json({"files": files})
         elif u.path == "/api/decklink/devices":
             devices, note = list_decklink_devices()
@@ -2865,6 +2865,7 @@ UPDATE_PRESERVE = {
     "settings.json", "stream_key.txt", "oauth_client.json",
     "oauth_token.json", "playlists", "recordings", "uploads",
     "hyperdeck_tmp", ".update", "__pycache__", ".desktop_shortcut_done",
+    ".update-result.txt",
 }
 UPDATE_CHECK_INTERVAL = 600  # 확인 결과 캐시(초). 수동 확인은 강제
 
@@ -2937,7 +2938,15 @@ class Updater:
                 "asset_name": (self.asset or {}).get("name", ""),
                 "asset_size": (self.asset or {}).get("size", 0),
                 "checked_at": self.checked_at,
+                "last_result": self._last_result(),
             }
+
+    def _last_result(self):
+        try:
+            return (self.base / ".update-result.txt").read_text(
+                encoding="utf-8", errors="replace").strip()
+        except Exception:
+            return ""
 
     def _set(self, **kw):
         with self.lock:
@@ -3086,25 +3095,76 @@ class Updater:
             return [str(Path(sys.executable).resolve())]
         return [sys.executable, str(self.base / "server.py"), "--no-browser"]
 
-    def _write_updater_script(self, work, src):
+    def _write_updater_script(self, work, src, os_name=None):
         pid = os.getpid()
         log = work / "update.log"
+        result = self.base / ".update-result.txt"
         cmd = self._relaunch_cmd()
-        if os.name == "nt":
+        if (os_name or os.name) == "nt":
             script = work / "apply-update.bat"
-            start = " ".join(f'"{c}"' for c in cmd)
-            script.write_text(
-                "@echo off\r\n"
-                ":wait\r\n"
-                f'tasklist /FI "PID eq {pid}" 2>NUL | find "{pid}" >NUL\r\n'
-                "if not errorlevel 1 (\r\n"
-                "  timeout /t 1 /nobreak >nul\r\n"
-                "  goto wait\r\n"
-                ")\r\n"
-                f'robocopy "{src}" "{self.base}" /E /R:10 /W:1 '
-                f'/XD .update __pycache__ > "{log}" 2>&1\r\n'
-                f'start "" /D "{self.base}" {start}\r\n',
-                encoding="utf-8")
+            # 배치 파일 안에서 %는 변수로 해석되므로 경로의 %를 이스케이프
+            def esc(x):
+                return str(x).replace("%", "%%")
+            start = " ".join(f'"{esc(c)}"' for c in cmd)
+            lines = [
+                "@echo off",
+                # 한글 경로가 깨지지 않게 UTF-8 코드페이지로 읽는다
+                "chcp 65001 >nul",
+                f'echo [%date% %time%] update start >> "{esc(log)}"',
+                "set /a tries=0",
+                ":wait",
+                f'tasklist /FI "PID eq {pid}" /NH 2>NUL | find "{pid}" >NUL',
+                "if not errorlevel 1 (",
+                "  set /a tries+=1",
+                "  if !tries! LSS 120 (",
+                "    timeout /t 1 /nobreak >nul",
+                "    goto wait",
+                "  )",
+                ")",
+                # 실행 중이던 exe/ffmpeg가 잠겨 있어도 교체되게
+                # 옛 파일을 먼저 다른 이름으로 바꾼다 (윈도우는 실행 중에도
+                # 이름 바꾸기는 된다). 복사가 실패하면 되돌린다.
+            ]
+            for name in ("Play-Recoder.exe", "ffmpeg.exe", "ffprobe.exe"):
+                lines.append(
+                    f'if exist "{esc(self.base / name)}" '
+                    f'ren "{esc(self.base / name)}" "{name}.old" '
+                    f'>> "{esc(log)}" 2>&1')
+            lines += [
+                f'robocopy "{esc(src)}" "{esc(self.base)}" /E /R:30 /W:1 '
+                f'/XD .update __pycache__ >> "{esc(log)}" 2>&1',
+                "set rc=!errorlevel!",
+                "if !rc! GEQ 8 (",
+                "  timeout /t 5 /nobreak >nul",
+                f'  robocopy "{esc(src)}" "{esc(self.base)}" /E /R:30 /W:1 '
+                f'/XD .update __pycache__ >> "{esc(log)}" 2>&1',
+                "  set rc=!errorlevel!",
+                ")",
+                "if !rc! GEQ 8 (",
+            ]
+            for name in ("Play-Recoder.exe", "ffmpeg.exe", "ffprobe.exe"):
+                lines.append(
+                    f'  if not exist "{esc(self.base / name)}" '
+                    f'if exist "{esc(self.base / (name + ".old"))}" '
+                    f'ren "{esc(self.base / (name + ".old"))}" "{name}"')
+            lines += [
+                f'  echo fail !rc! > "{esc(result)}"',
+                ") else (",
+            ]
+            for name in ("Play-Recoder.exe", "ffmpeg.exe", "ffprobe.exe"):
+                lines.append(
+                    f'  if exist "{esc(self.base / (name + ".old"))}" '
+                    f'del /q "{esc(self.base / (name + ".old"))}"')
+            lines += [
+                f'  echo ok v{self.latest} > "{esc(result)}"',
+                ")",
+                f'echo [%date% %time%] robocopy rc=!rc! >> "{esc(log)}"',
+                f'start "" /D "{esc(self.base)}" {start}',
+                "",
+            ]
+            # setlocal EnableDelayedExpansion이 있어야 !tries!가 동작한다
+            lines.insert(1, "setlocal EnableDelayedExpansion")
+            script.write_text("\r\n".join(lines), encoding="utf-8")
         else:
             script = work / "apply-update.sh"
             start = " ".join(f'"{c}"' for c in cmd)
@@ -3114,6 +3174,7 @@ class Updater:
                 f"[ \"$(ps -o stat= -p {pid} 2>/dev/null | cut -c1)\" != \"Z\" ]; "
                 "do sleep 1; done\n"
                 f'cp -R "{src}/." "{self.base}/" >> "{log}" 2>&1\n'
+                f'echo "ok v{self.latest}" > "{result}"\n'
                 f'cd "{self.base}" && nohup {start} >> "{log}" 2>&1 &\n',
                 encoding="utf-8")
             script.chmod(0o755)
@@ -3129,7 +3190,7 @@ class Updater:
         try:
             if os.name == "nt":
                 subprocess.Popen(
-                    ["cmd", "/c", str(script)], cwd=str(self.base),
+                    ["cmd", "/d", "/c", "call", str(script)], cwd=str(self.base),
                     creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
             else:
                 subprocess.Popen(["/bin/sh", str(script)], cwd=str(self.base),

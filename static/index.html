@@ -350,16 +350,38 @@
 
   /* 재생 탭 3단: 플레이리스트 | 파일 탐색기 | 미리보기 */
   #pagePlay.on{display:grid;grid-template-columns:minmax(300px,var(--col1,36%)) 14px minmax(240px,var(--col2,24%)) 14px minmax(340px,1fr);
-               gap:0 8px;align-items:start}
+               grid-template-rows:minmax(0,1fr);
+               gap:0 8px;align-items:stretch;height:calc(100dvh - 150px);min-height:560px}
+  /* 손잡이가 화면 높이만큼 길면 행 전체가 밀려나 세 단 높이가 어긋난다 */
+  #pagePlay .splitter{height:auto;position:static;align-self:stretch}
+  /* 3단 높이 맞추기: 세 단 카드가 같은 높이, 목록이 남은 높이를 채움 */
+  #pagePlay .right,#pagePlay .explorer,#pagePlay .left{min-height:0}
+  #pagePlay .right>.card,#pagePlay .explorer>.card,#pagePlay .left>.card{height:100%}
+  #pagePlay .right>.card,#pagePlay .explorer>.card{display:flex;flex-direction:column;overflow:hidden}
+  #pagePlay .left>.card{overflow-y:auto}
+  #pagePlay #list{flex:1 1 auto;height:auto;max-height:none;min-height:140px}
+  /* 목록이 8개보다 많아도 스크롤바가 보여 더 있음을 알 수 있게 */
+  #list,#explorerList{scrollbar-width:auto;scrollbar-color:#8aa3c2 #e8eef6}
+  #list::-webkit-scrollbar,#explorerList::-webkit-scrollbar{width:14px}
+  #list::-webkit-scrollbar-track,#explorerList::-webkit-scrollbar-track{background:#e8eef6}
+  #list::-webkit-scrollbar-thumb,#explorerList::-webkit-scrollbar-thumb{background:#8aa3c2;border-radius:7px;border:2px solid #e8eef6}
+  #pagePlay #explorerList{flex:1 1 auto;height:auto;min-height:140px}
+  #pagePlay .explorer .addrow{flex:0 0 auto}
+  #pagePlay .explorer .addrow button{font-size:16px;padding:13px 8px}
+  #pagePlay .note{max-height:42px;overflow-y:auto;font-size:12px;flex:0 0 auto}
+  #pagePlay .drop{padding:9px;flex:0 0 auto}
   #pagePlay .right{flex:none;width:auto;order:1}
   #pagePlay .splitter1{order:2}
   #pagePlay .explorer{order:3;min-width:0}
   #pagePlay .splitter2{order:4}
   #pagePlay .left{order:5;min-width:0}
-  @media (max-width:1200px){
+  @media (max-width:1024px){
     #pagePlay.on{grid-template-columns:minmax(320px,var(--col1,42%)) 14px minmax(290px,1fr)}
     #pagePlay .splitter2{display:none}
+    #pagePlay.on{height:auto}
     #pagePlay .left{grid-column:1/-1;margin-top:14px}
+    #pagePlay #list{height:420px;flex:none}
+    #pagePlay #explorerList{height:320px;flex:none}
   }
   @media (max-width:900px){
     #pagePlay.on{display:flex;flex-direction:column}
@@ -407,6 +429,7 @@
   #explorerList li:hover{background:#eff6ff}
   #explorerList li.selected{background:#dbeafe;box-shadow:inset 4px 0 0 #2563eb}
   #explorerList li.dragging{opacity:.45}
+  #explorerList li *{pointer-events:none}
   #explorerList .icon{font-size:20px;flex:0 0 auto}
   #explorerList .meta{flex:1;min-width:0}
   #explorerList .name{font-size:15px;font-weight:700;word-break:break-all}
@@ -436,7 +459,7 @@
   #list{height:528px;max-height:528px;overflow-y:auto;overflow-x:hidden;
         overscroll-behavior:contain;scrollbar-gutter:stable}
   #list li{grid-template-columns:28px 56px minmax(56px,1fr) 60px 72px 52px 44px 26px;gap:4px;
-           height:auto;min-height:94px}
+           height:auto;min-height:80px;padding-top:6px;padding-bottom:6px}
   /* 구간 시작·끝 +/- : 목록 행 안에 바로 보이게 (편집기를 열지 않아도 조절) */
   .trimline{grid-column:3/-1;grid-row:2;display:flex;align-items:center;gap:5px;
             flex-wrap:nowrap;white-space:nowrap}
@@ -530,6 +553,75 @@
     .rec-right .codecbar #btnQualitySave{grid-column:2}
     .rec-right .streamfixed #btnStream{min-width:0;width:100%;margin-left:0}
   }
+
+  /* 쇼츠메이커처럼 깔끔하게: 밝은 배경 + 흰 카드 + 연한 카드 머리 + 남색 제목 */
+  body{background:#eef2f7;color:#1e232b;font-family:"맑은 고딕","Malgun Gothic","Apple SD Gothic Neo",sans-serif}
+  header{background:#0d3c6b;border-bottom:0;padding:10px 18px}
+  header h1{color:#fff;font-size:20px}
+  header .creator{color:#dbe7f5}
+  .pill{background:rgba(255,255,255,.16);color:#eaf2fb}
+  .pill.onair{background:#dc2626;color:#fff}
+  .verpill{background:rgba(255,255,255,.16);color:#fff}
+  #btnUpdateCheck{background:#fff;color:#0d3c6b;border:0}
+  .clock{background:rgba(0,0,0,.28)}
+  .tabs{padding:12px 14px 0;gap:6px}
+  .tabs button{background:#dbe5f1;color:#33475f;border:1px solid #c7d2e0;border-bottom:0;
+               border-radius:9px 9px 0 0;font-size:18px;padding:11px 30px}
+  .tabs button.on{background:#fff;color:#0d3c6b;box-shadow:inset 0 3px 0 #1565c0}
+  .card{background:#fff;border:1px solid #c7d2e0;border-radius:10px;padding:14px;
+        box-shadow:0 1px 3px rgba(13,60,107,.06)}
+  h2{color:#0d3c6b;font-size:18px}
+  #pagePlay .card>h2,#pagePlay .playlist-title-row{
+    background:#e3ecf7;color:#0d3c6b;border-radius:7px;padding:8px 12px;margin:-2px -2px 10px}
+  #pagePlay .playlist-title-row h2,#pagePlay .explorer .card>h2{color:#0d3c6b}
+  .plhead{background:#e3ecf7;color:#0d3c6b;border-radius:7px 7px 0 0}
+  #list{background:#fff}
+  #list li{background:#fff;border-color:#dbe3ee}
+  #list li:nth-child(even){background:#f6f9fd}
+  #list li.playing{background:#e8f5e9;border-color:#16a34a}
+  #list li.next{background:#fff8e1}
+  #list li.selected{background:#e3ecf7;outline-color:#1565c0}
+  .summary{background:#eef2f7}
+  .nextbox{background:#f1f8f2;border-color:#c8e6c9}
+  .counter{background:#fff;color:#0d3c6b;border:1px solid #c7d2e0;border-radius:7px}
+  .counter small{color:#65717f}
+  .progress{background:#dbe3ee}
+  .progress>div{background:#1565c0}
+  /* VCR 조작부: 어두운 패널 대신 밝은 카드 안에서 버튼만 또렷하게 */
+  .vcr{background:#f6f9fd;border:1px solid #c7d2e0;border-radius:10px;padding:14px}
+  .vcr .lbl{color:#65717f;font-weight:700}
+  .vcr button{background:#fff;color:#0d3c6b;border:1.5px solid #b9c9dc;border-radius:9px}
+  .vcr button:hover{background:#e3ecf7}
+  .vcr .play{background:#1565c0;color:#fff;border-color:#1565c0}
+  .vcr .play:hover{background:#0d47a1}
+  .vcr-main .stop{background:#fff;color:#b91c1c;border-color:#e5a3a3}
+  .vcr-main .stop:hover{background:#fef2f2}
+  .vcr-main #btnSkip{background:#fff7ed;color:#9a3412;border-color:#e8c39a}
+  .vcr-main #btnSkip:hover{background:#ffedd5}
+  .vcr select{border:1.5px solid #b9c9dc;color:#0d3c6b;background:#fff}
+  .row button,.wide{background:#1565c0;border-radius:8px}
+  .explorer .pathrow button,.explorer .toolrow button.primary{background:#1565c0}
+  .explorer .toolrow button{background:#5b7186}
+  #explorerList{border-color:#c7d2e0;background:#fff}
+  #explorerList li{border-bottom-color:#e6edf5}
+  #explorerList li:hover{background:#f0f5fb}
+  #explorerList li.selected{background:#e3ecf7;box-shadow:inset 4px 0 0 #1565c0}
+  .chanpanel,.previewpane,.deckcard{border-color:#c7d2e0;background:#fff;border-radius:10px}
+  .chbadge{background:#0d3c6b}
+  .monswitch{background:#e3ecf7;color:#0d3c6b;border:1px solid #c7d2e0}
+  .monswitch button{background:#fff;color:#0d3c6b;border-color:#b9c9dc}
+  .monswitch button.on{background:#dc2626;border-color:#dc2626;color:#fff}
+  .monswitch .state{color:#65717f}
+  .codecbar{background:#f6f9fd;border:1px solid #c7d2e0}
+  .codecbar .lbl{color:#0d3c6b}
+  .codecbar #btnQualitySave{background:#1565c0}
+  .capacity{border:1px solid #c7d2e0;background:#f6f9fd}
+  .capacity .big b{color:#1565c0}
+  .note{color:#65717f}
+  label.f{color:#33475f}
+  select,input[type=text].full,.row input[type=text]{border-color:#b9c9dc}
+  .splitter::before{background:#b9c9dc}
+  .splitter:hover::before,.splitter.dragging::before{background:#1565c0}
 </style>
 </head>
 <body>
@@ -578,7 +670,7 @@
         </div>
         <div class="vcrrow vcr-main">
           <button class="stop" id="btnStop">⏹ 정지</button>
-          <button id="btnSkip" title="선택한 항목이 있으면 그 항목을 재생에서 제외, 없으면 다음 파일로 스킵">다음 스킵 ⏭</button>
+          <button id="btnSkip" title="선택한 항목이 있으면 그 항목을 재생에서 제외, 없으면 다음 파일로 스킵 (멈춤 항목은 끝 화면에서 멈춤)">다음 스킵 ⏭</button>
         </div>
         <div class="lbl">조그 (시간 미세 조정)</div>
         <div class="jog">
@@ -620,12 +712,10 @@
         항목마다 <b>연속</b>(다음 파일 자동 재생) / <b>멈춤</b>(끝나면 끝 화면에서 일시정지) 선택 ·
         목록 행의 <b>길이 -1초/+1초</b>로 재생 길이 조절 · 목록은 스크롤됩니다 · <b>예정 시작</b>은 현재 시각 기준으로 각 클립이 시작되는 시각입니다 (멈춤 항목 뒤는 수동 재생이라 시각 대신 표시)</div>
       <label class="f">플레이리스트 저장 / 불러오기</label>
-      <div class="row">
-        <input type="text" id="plName" placeholder="목록 이름">
+      <div class="row" style="flex-wrap:wrap">
+        <input type="text" id="plName" placeholder="목록 이름" style="flex:1 1 120px">
         <button id="btnPlSave">저장</button>
-      </div>
-      <div class="row" style="margin-top:8px">
-        <select id="plList" style="flex:1"></select>
+        <select id="plList" style="flex:1 1 120px"></select>
         <button id="btnPlLoad">불러오기</button>
       </div>
     </div>
@@ -641,12 +731,12 @@
       </div>
       <div class="toolrow" id="explorerShortcuts" aria-label="기본 폴더 바로가기"></div>
       <input type="text" id="explorerSearch" placeholder="파일 이름 찾기" aria-label="파일 이름 찾기">
-      <ul id="explorerList" aria-label="폴더 안 파일 목록"></ul>
-      <div class="toolrow">
-        <button class="primary" id="btnExplorerAdd">선택 파일 추가</button>
+      <div class="toolrow addrow">
+        <button class="primary" id="btnExplorerAdd">➕ 선택 파일 추가</button>
         <button id="btnExplorerAddAll">폴더 파일 모두 추가</button>
         <button id="btnExplorerRefresh">새로고침</button>
       </div>
+      <ul id="explorerList" aria-label="폴더 안 파일 목록"></ul>
       <div class="note">파일을 왼쪽 플레이리스트로 끌어다 놓으면 그 위치에 들어갑니다.
         여러 파일은 Ctrl을 누른 채 골라 한 번에 끌 수 있습니다.
         폴더는 눌러서 들어가고, 파일은 두 번 눌러 바로 추가합니다. 위 바로가기 버튼으로 기본 폴더에 바로 갈 수 있습니다.
@@ -1059,7 +1149,14 @@ let items = [];        // {path,name,duration,codec,width,height,excluded}
 let current = -1;
 let selected = -1;     // 목록에서 한 번 눌러 선택한 항목 (스킵하면 재생 제외)
 let offset = 0;        // 스트림 시작 지점(초)
-let seeking = false;
+let seeking = false;   // 이동/재로딩 중: 이 동안 온 ended는 옛 스트림 것이므로 무시
+let seekTimer = null;
+function beginSeekGuard(){
+  seeking = true;
+  clearTimeout(seekTimer);
+  seekTimer = setTimeout(()=>{ seeking = false; }, 15000);  // 안전장치
+}
+function endSeekGuard(){ seeking = false; clearTimeout(seekTimer); }
 /* 재생 방식은 항목마다 선택: it.stopAfter=false 연속(기본), true 멈춤 */
 
 function channelOf(it){
@@ -1231,10 +1328,10 @@ function render(){
       <button class="del" title="목록에서 빼기">✕</button>
       <div class="trimline" title="재생 길이를 1초 단위로 조절 (누르면 바로 적용)">
         <span class="tlbl">길이</span>
-        <button class="trimstep" data-lenstep="-1" ${!it.duration || segDur(it) <= 1 ? "disabled" : ""}
+        <button class="trimstep" data-lenstep="-1"
           aria-label="${i+1}번 길이 1초 줄이기" title="길이 1초 줄이기">-1초</button>
         <span class="tval">${fmtMS(segDur(it))}</span>
-        <button class="trimstep" data-lenstep="1" ${!it.duration || segDur(it) >= it.duration ? "disabled" : ""}
+        <button class="trimstep" data-lenstep="1"
           aria-label="${i+1}번 길이 1초 늘리기" title="길이 1초 늘리기">+1초</button>
         ${hasTrim(it) ? '<span class="lenfull">/ 전체 ' + fmtMS(it.duration) + '</span>' : ""}
       </div>`;
@@ -1294,7 +1391,7 @@ function render(){
     li.addEventListener("dragover", e => {
       e.preventDefault();
       e.dataTransfer.dropEffect =
-        [...e.dataTransfer.types].includes("application/x-play-recoder-files")
+        isExplorerDrag(e)
           ? "copy" : "move";
       li.classList.add("drop-target");
     });
@@ -1303,9 +1400,9 @@ function render(){
       e.preventDefault(); e.stopPropagation();
       li.classList.remove("drop-target");
       $("list").classList.remove("drop-over");
-      const explorerPaths = e.dataTransfer.getData("application/x-play-recoder-files");
-      if (explorerPaths) {
-        try { addExplorerFiles(JSON.parse(explorerPaths), i); } catch(err) {}
+      const explorerPaths = droppedExplorerPaths(e);
+      if (explorerPaths.length) {
+        addExplorerFiles(explorerPaths, i);
         return;
       }
       const from = Number(e.dataTransfer.getData("text/plain"));
@@ -1334,7 +1431,7 @@ function render(){
     li.addEventListener("dragover", e => {
       e.preventDefault();
       e.dataTransfer.dropEffect =
-        [...e.dataTransfer.types].includes("application/x-play-recoder-files")
+        isExplorerDrag(e)
           ? "copy" : "move";
       li.classList.add("drop-target");
     });
@@ -1343,10 +1440,8 @@ function render(){
       e.preventDefault(); e.stopPropagation();
       li.classList.remove("drop-target");
       $("list").classList.remove("drop-over");
-      const explorerPaths = e.dataTransfer.getData("application/x-play-recoder-files");
-      if (explorerPaths) {
-        try { addExplorerFiles(JSON.parse(explorerPaths), items.length); } catch(err) {}
-      }
+      const explorerPaths = droppedExplorerPaths(e);
+      if (explorerPaths.length) addExplorerFiles(explorerPaths, items.length);
     });
     ul.appendChild(li);
   }
@@ -1388,6 +1483,7 @@ function play(i, startAt){
     : Math.min(Math.max(startAt, trimStart(it)), Math.max(trimStart(it), (trimEnd(it) || it.duration || 0) - 0.1));
   $("nowTitle").textContent = it.name;
   $("dur").textContent = fmt(trimEnd(it) != null ? trimEnd(it) : it.duration);
+  beginSeekGuard();
   video.src = "/stream?path=" + encodeURIComponent(it.path) + "&t=" + offset
     + (it.trimEnd != null ? "&end=" + trimEnd(it) : "");
   video.playbackRate = Number($("speed").value);
@@ -1396,13 +1492,35 @@ function play(i, startAt){
 }
 function seekTo(t){
   const it = cur(); if (!it) return;
-  t = Math.min(Math.max(trimStart(it), t),
-               Math.max(trimStart(it), (trimEnd(it) || it.duration || 0) - 0.3));
-  seeking = true;
-  play(current, t);
-  setTimeout(()=> seeking=false, 600);
+  const lo = trimStart(it);
+  const hi = Math.max(lo, (trimEnd(it) || it.duration || 0) - 1);
+  if (t > hi) msg("파일 끝 근처입니다. 다음 파일로 넘기려면 다음 스킵을 누르세요.");
+  if (t < lo) msg("파일 처음입니다.");
+  t = Math.min(Math.max(lo, t), hi);
+  /* 이미 받아 둔 구간 안이면 스트림을 다시 부르지 않고 그 자리에서 이동한다.
+     다시 부르면 옛 스트림의 종료 신호가 와서 다음 파일로 넘어가 버린다. */
+  const local = t - offset;
+  const dur = video.duration;
+  let buffered = false;
+  try {
+    for (let i = 0; i < video.buffered.length; i++)
+      if (local >= video.buffered.start(i) && local <= video.buffered.end(i))
+        buffered = true;
+  } catch(e) {}
+  if (video.src && isFinite(dur) && local >= 0 && local <= dur && buffered) {
+    const wasPaused = video.paused;
+    beginSeekGuard();
+    video.currentTime = local;
+    if (!wasPaused) video.play().catch(()=>{});
+    render();
+    return;
+  }
+  play(current, t);   // 가드는 play()가 켜고, 재생이 시작되면 풀린다
 }
-function seekBy(d){ if (cur()) seekTo(pos() + d); }
+function seekBy(d){
+  if (!cur()) { msg("재생 중인 파일이 없습니다."); return; }
+  seekTo(pos() + d);
+}
 
 /* 재생 버튼 하나가 재생/일시정지를 번갈아 한다 */
 $("btnPlay").onclick = () => {
@@ -1418,6 +1536,7 @@ $("btnPlay").onclick = () => {
   else video.play();
 };
 function stopPlayback(){
+  endSeekGuard();
   video.pause(); video.removeAttribute("src"); video.load();
   $("btnPlay").textContent = "▶ 재생";
   offset = cur() && !isExcluded(cur()) ? trimStart(cur()) : 0;
@@ -1429,8 +1548,32 @@ $("btnPrev").onclick = () => {
   if (prev >= 0) play(prev);
   else msg("이전 파일이 없습니다.");
 };
+/* 멈춤 항목은 스킵해도 다음 파일을 바로 재생하지 않고 끝 화면에서 멈춘다.
+   끝 화면에서 한 번 더 스킵하면 그때 다음 파일로 넘어간다 (수동 진행). */
+function pauseAtEndScreen(){
+  const it = cur(); if (!it) return;
+  const end = trimEnd(it) != null ? trimEnd(it) : it.duration;
+  if (!video.src || !end) {
+    video.pause();
+    msg("멈춤 항목이라 끝 화면에서 멈췄습니다.");
+    render();
+    return;
+  }
+  play(current, Math.max(trimStart(it), end - 0.1));
+  video.addEventListener("canplay", () => {
+    video.pause();
+    msg("멈춤 항목이라 끝 화면에서 멈췄습니다. 다음 파일로 가려면 스킵을 한 번 더 누르세요.");
+    render();
+  }, { once:true });
+}
+function atEndScreen(){
+  const it = cur(); if (!it || !video.src || !video.paused) return false;
+  const end = trimEnd(it) != null ? trimEnd(it) : it.duration;
+  return !!end && pos() >= end - 0.5;
+}
 /* 다음 스킵: 목록에서 선택한 항목이 있으면 그 항목을 재생에서 제외한다
-   (제외된 항목을 선택해 다시 누르면 해제). 선택이 없으면 다음 파일로 넘어간다. */
+   (제외된 항목을 선택해 다시 누르면 해제). 선택이 없으면 다음 파일로 넘어간다.
+   단, 지금 항목이 멈춤이면 끝 화면에서 멈추고 바로 재생하지 않는다. */
 $("btnSkip").onclick = () => {
   if (selected >= 0 && items[selected]) {
     const i = selected, it = items[i];
@@ -1442,7 +1585,11 @@ $("btnSkip").onclick = () => {
       return;
     }
     it.excluded = true;
-    if (i === current) {
+    if (i === current && it.stopAfter && video.src && !atEndScreen()) {
+      render();
+      pauseAtEndScreen();
+      msg((i + 1) + "번 " + it.name + " : 재생에서 제외했습니다. 멈춤 항목이라 끝 화면에서 멈춥니다.");
+    } else if (i === current) {
       const nxt = nextPlayable(i);
       if (nxt >= 0) {
         play(nxt);
@@ -1455,6 +1602,10 @@ $("btnSkip").onclick = () => {
       render();
       msg((i + 1) + "번 " + it.name + " : 재생에서 제외했습니다.");
     }
+    return;
+  }
+  if (cur() && cur().stopAfter && video.src && !atEndScreen()) {
+    pauseAtEndScreen();
     return;
   }
   const nxt = nextPlayable(current);
@@ -1494,6 +1645,8 @@ video.addEventListener("timeupdate", () => {
     } else if (pos() < (e != null ? e : Infinity) - 0.5) segEndFired = false;
   }
 });
+video.addEventListener("playing", () => { endSeekGuard(); });
+video.addEventListener("seeked", () => { endSeekGuard(); });
 video.addEventListener("play", () => { $("btnPlay").textContent="⏸ 일시정지"; $("pillPlay").textContent="ON AIR"; $("pillPlay").classList.add("onair"); $("onairTag").classList.add("on"); startMeter(); });
 video.addEventListener("pause", () => { $("btnPlay").textContent="▶ 재생"; $("pillPlay").textContent="일시정지"; $("pillPlay").classList.remove("onair"); $("onairTag").classList.remove("on"); });
 video.addEventListener("ended", () => {
@@ -1512,7 +1665,7 @@ video.addEventListener("ended", () => {
   if (nxt >= 0) play(nxt);
   else msg("목록 재생이 끝났습니다.");
 });
-video.addEventListener("error", () => { if (cur()) msg("재생 오류: 파일을 읽을 수 없습니다."); });
+video.addEventListener("error", () => { endSeekGuard(); if (cur()) msg("재생 오류: 파일을 읽을 수 없습니다."); });
 
 
 /* 길이 조절: 시작/끝 구분 없이 재생 길이만 -1초/+1초 */
@@ -1539,18 +1692,27 @@ function commitTrim(i, st, en){
 }
 /* 목록 행에서 길이를 1초 단위 +/- 로 바로 변경 (재생 중에도, 누르면 즉시 적용).
    줄일 때는 끝을 앞당기고, 늘릴 때는 끝을 늦추다가 파일 끝에 닿으면 시작을 앞당긴다. */
-function stepLength(i, delta){
-  const it = items[i]; if (!it || !it.duration) return;
+async function stepLength(i, delta){
+  const it = items[i]; if (!it) return;
+  if (!it.duration) {
+    /* 길이를 못 읽은 파일은 버튼을 막지 말고 다시 읽어 온다 */
+    try {
+      const r = await fetch("/api/probe?path=" + encodeURIComponent(it.path));
+      const d = await r.json();
+      if (d && d.duration) { it.duration = d.duration; render(); }
+    } catch(e) {}
+    if (!it.duration) { msg((i+1) + "번 파일 길이를 읽지 못해 조절할 수 없습니다."); return; }
+  }
   const d = it.duration;
   let st = trimStart(it);
   let en = trimEnd(it); if (en == null) en = d;
   if (delta < 0) {
-    if (en - st <= 1) return;
+    if (en - st <= 1) { msg((i+1) + "번은 이미 최소 길이입니다."); return; }
     en -= 1;
   } else {
     if (en < d) en = Math.min(d, en + 1);
     else if (st > 0) st = Math.max(0, st - 1);
-    else return;
+    else { msg((i+1) + "번은 이미 전체 길이입니다. -1초로 줄인 뒤 +1초로 늘릴 수 있습니다."); return; }
   }
   commitTrim(i, st, en >= d - 0.01 ? null : en);
   const b = document.querySelector(
@@ -1562,20 +1724,49 @@ function stepLength(i, delta){
 let explorerData = { folder:"", parent:"", dirs:[], files:[] };
 let explorerSelected = new Set();
 let explorerAnchor = -1;
+/* 같은 화면 안 드래그는 브라우저의 사용자 지정 드래그 형식이
+   윈도우 브라우저에서 막혀도 되도록 경로를 직접 기억한다 */
+let explorerDragPaths = [];
+function isExplorerDrag(e){
+  if (explorerDragPaths.length) return true;
+  try {
+    return [...e.dataTransfer.types].includes("application/x-play-recoder-files");
+  } catch(err) { return false; }
+}
+function droppedExplorerPaths(e){
+  try {
+    const raw = e.dataTransfer.getData("application/x-play-recoder-files");
+    if (raw) { const a = JSON.parse(raw); if (a && a.length) return a; }
+  } catch(err) {}
+  if (explorerDragPaths.length) return explorerDragPaths.slice();
+  try {
+    const known = new Set(explorerData.files.map(f => f.path));
+    return e.dataTransfer.getData("text/plain").split(/\r?\n/)
+      .map(x => x.trim()).filter(x => known.has(x));
+  } catch(err) { return []; }
+}
 
+function scrollListTo(i){
+  const ul = $("list");
+  const row = ul.querySelector('li[data-i="' + i + '"]');
+  if (row) ul.scrollTop = Math.max(0, row.offsetTop - ul.clientHeight + row.offsetHeight + 8);
+}
 async function addExplorerFiles(paths, index){
   if (!paths || !paths.length) return;
-  const have = new Set(items.map(x => x.path));
-  const infos = [];
-  for (const path of paths) {
-    if (have.has(path)) continue;
+  msg(paths.length + "개 파일 넣는 중…");
+  /* 파일 정보는 한꺼번에 읽는다 (하나씩 읽으면 많이 넣을 때 멈춘 것처럼 보인다) */
+  const infos = await Promise.all(paths.map(async path => {
+    let info = null;
     try {
       const r = await fetch("/api/probe?path=" + encodeURIComponent(path));
       const d = await r.json();
-      if (d && d.path) { infos.push(d); have.add(d.path); }
+      if (d && d.path) info = d;
     } catch(e) {}
-  }
-  if (!infos.length) { msg("이미 목록에 있거나 읽을 수 없는 파일입니다."); return; }
+    /* 길이 읽기에 실패해도 목록에는 넣는다 (같은 파일 다시 넣기도 허용) */
+    return info || { path, name: path.split(/[\\/]/).pop(),
+                     duration: 0, codec: "", width: 0, height: 0, size: 0 };
+  }));
+  if (!infos.length) { msg("읽을 수 없는 파일입니다."); return; }
   const at = Math.max(0, Math.min(index, items.length));
   const playingItem = cur() || null;
   const selectedItem = items[selected] || null;
@@ -1583,7 +1774,9 @@ async function addExplorerFiles(paths, index){
   if (playingItem) current = items.indexOf(playingItem);
   if (selectedItem) selected = items.indexOf(selectedItem);
   render();
-  msg(infos.length + "개 파일을 플레이리스트 " + (at + 1) + "번 위치에 넣었습니다.");
+  scrollListTo(at + infos.length - 1);   /* 넣은 파일이 보이게 (8개 넘어도 확인 가능) */
+  msg(infos.length + "개 파일을 플레이리스트 " + (at + 1) + "번 위치에 넣었습니다. (총 "
+      + items.length + "개)");
 }
 
 function renderExplorer(){
@@ -1645,12 +1838,16 @@ function renderExplorer(){
         li.classList.add("selected");
       }
       const paths = files.filter(x => explorerSelected.has(x.path)).map(x => x.path);
-      e.dataTransfer.effectAllowed = "copy";
+      explorerDragPaths = paths.slice();
+      e.dataTransfer.effectAllowed = "copyMove";
       e.dataTransfer.setData("application/x-play-recoder-files", JSON.stringify(paths));
       e.dataTransfer.setData("text/plain", paths.join("\n"));
       li.classList.add("dragging");
     });
-    li.addEventListener("dragend", () => li.classList.remove("dragging"));
+    li.addEventListener("dragend", () => {
+      li.classList.remove("dragging");
+      setTimeout(() => { explorerDragPaths = []; }, 0);
+    });
     ul.appendChild(li);
   });
 }
@@ -1709,21 +1906,49 @@ $("btnExplorerAdd").onclick = () => {
 $("btnExplorerAddAll").onclick = async () => {
   const folder = explorerData.folder || $("folder").value.trim();
   if (!folder) return;
+  const btn = $("btnExplorerAddAll");
+  btn.disabled = true; btn.textContent = "넣는 중…";
   msg("폴더 읽는 중…");
-  const r = await fetch("/api/scan?folder=" + encodeURIComponent(folder));
-  const d = await r.json();
+  let d;
+  try {
+    const r = await fetch("/api/scan?folder=" + encodeURIComponent(folder));
+    d = await r.json();
+  } finally {
+    btn.disabled = false; btn.textContent = "폴더 파일 모두 추가";
+  }
   if (d.error) { msg(d.error); return; }
-  const have = new Set(items.map(x => x.path));
-  let added = 0;
-  d.files.forEach(f => { if (!have.has(f.path)) { items.push(f); added++; } });
+  if (!d.files.length) { msg("이 폴더에 영상 파일이 없습니다."); return; }
+  /* 같은 파일 다시 넣기도 허용한다 (건너뛰면 5개 넣은 뒤 더 안 들어가는 것처럼 보인다) */
+  d.files.forEach(f => items.push(f));
   render();
-  msg(added + "개 파일을 목록에 넣었습니다.");
+  scrollListTo(items.length - 1);
+  msg(d.files.length + "개 파일을 목록에 넣었습니다. (총 " + items.length + "개)");
 };
 /* 플레이리스트 전체 영역에 놓으면 맨 뒤에 추가 */
 (function(){
   const ul = $("list");
+  const card = ul.closest(".card");
+  if (card) {
+    card.addEventListener("dragover", e => {
+      if (isExplorerDrag(e)) {
+        e.preventDefault(); e.dataTransfer.dropEffect = "copy";
+        ul.classList.add("drop-over");
+      }
+    });
+    card.addEventListener("dragleave", e => {
+      if (!card.contains(e.relatedTarget)) ul.classList.remove("drop-over");
+    });
+    card.addEventListener("drop", e => {
+      ul.classList.remove("drop-over");
+      const paths = droppedExplorerPaths(e);
+      if (paths.length) {
+        e.preventDefault();
+        addExplorerFiles(paths, items.length);
+      }
+    });
+  }
   ul.addEventListener("dragover", e => {
-    if ([...e.dataTransfer.types].includes("application/x-play-recoder-files")) {
+    if (isExplorerDrag(e)) {
       e.preventDefault(); e.dataTransfer.dropEffect = "copy";
       ul.classList.add("drop-over");
       /* 재생 중에도 끌어다 넣을 수 있게, 가장자리에 대면 목록이 스크롤된다 */
@@ -1735,10 +1960,10 @@ $("btnExplorerAddAll").onclick = async () => {
   ul.addEventListener("dragleave", () => ul.classList.remove("drop-over"));
   ul.addEventListener("drop", e => {
     ul.classList.remove("drop-over");
-    const explorerPaths = e.dataTransfer.getData("application/x-play-recoder-files");
-    if (explorerPaths) {
-      e.preventDefault();
-      try { addExplorerFiles(JSON.parse(explorerPaths), items.length); } catch(err) {}
+    const explorerPaths = droppedExplorerPaths(e);
+    if (explorerPaths.length) {
+      e.preventDefault(); e.stopPropagation();
+      addExplorerFiles(explorerPaths, items.length);
     }
   });
 })();
@@ -2787,15 +3012,21 @@ function renderUpdate(d){
   $("btnUpdateCheck").disabled = busy;
   $("btnUpdateCheck").textContent =
     d.state === "checking" ? "확인 중…" : "업데이트 확인";
-  const showError = d.state === "error" && updateManualCheck && !d.update_available;
+  const lastFail = (d.last_result || "").startsWith("fail");
+  const showError = lastFail ||
+    (d.state === "error" && updateManualCheck && !d.update_available);
   const show = showError || (d.update_available &&
     (d.state !== "available" || updateDismissed !== d.latest));
   $("updateBar").classList.toggle("on", !!show);
   if (!show) return;
   $("updateTitle").textContent = showError
-    ? "업데이트를 확인하지 못했어요 (지금 v" + d.current + ")"
+    ? (lastFail ? "업데이트 교체에 실패했어요 (지금 v" + d.current + ")"
+                : "업데이트를 확인하지 못했어요 (지금 v" + d.current + ")")
     : "새 버전 v" + d.latest + "가 나왔어요 (지금 v" + d.current + ")";
   let text = d.message || "";
+  if (lastFail) text = "파일 교체가 안 됐습니다. 프로그램을 완전히 끄고 " +
+    "다시 실행한 뒤 업데이트를 다시 눌러 주세요. " +
+    "계속 안 되면 릴리즈 페이지에서 zip을 직접 받아 풀어 주세요.";
   if (d.state === "available" && d.asset_size)
     text += " 받을 파일 " + (d.asset_name || "업데이트 zip") +
             " (" + fmtBytes(d.asset_size) + "). 설정과 녹화 파일은 그대로 둡니다.";
@@ -2809,7 +3040,7 @@ function renderUpdate(d){
   $("updateProgressWrap").classList.toggle("on", downloading || d.state === "ready");
   $("updateProgress").style.width = (d.progress || 0) + "%";
   $("btnUpdateApply").style.display =
-    (d.state === "ready" || showError) ? "none" : "";
+    (d.state === "ready" || (showError && !lastFail)) ? "none" : "";
   $("btnUpdateApply").disabled = downloading || d.state === "restarting";
   $("btnUpdateApply").textContent = downloading
     ? "받는 중… " + (d.progress || 0) + "%"

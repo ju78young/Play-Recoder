@@ -558,3 +558,70 @@ def test_open_browser_falls_back_to_os():
     assert server.open_browser("http://x/", opener=boom,
                                starter=lambda url: True)
     assert not server.open_browser("http://x/", opener=boom, starter=boom)
+
+
+def test_seek_does_not_skip_to_next_file():
+    html = (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
+    # +/-10초: 받아 둔 구간 안이면 재로딩 없이 같은 파일 안에서 이동
+    assert "video.buffered" in html and "video.currentTime = local" in html
+    # 재로딩 중 온 옛 스트림의 ended는 무시하고, 재생이 시작되면 가드를 푼다
+    assert "function beginSeekGuard()" in html
+    assert 'video.addEventListener("playing"' in html
+    assert "if (seeking) return;" in html
+    assert "setTimeout(()=> seeking=false, 600)" not in html
+    # 파일 끝을 넘어가려 해도 다음 파일로 넘기지 않는다
+    assert "다음 파일로 넘기려면 다음 스킵을 누르세요" in html
+    # 쇼츠메이커식 밝은 레이아웃
+    assert "background:#eef2f7" in html and "#0d3c6b" in html and "#1565c0" in html
+
+
+def test_explorer_drag_add_robust():
+    html = (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
+    # 같은 화면 안 드래그는 경로를 직접 기억해 브라우저 형식에 기대지 않는다
+    assert "explorerDragPaths" in html and "droppedExplorerPaths" in html
+    # 플레이리스트 카드 어디에 놓아도 추가된다
+    assert 'ul.closest(".card")' in html
+    # 같은 파일 다시 넣기 허용, 길이 읽기 실패해도 목록에 넣는다
+    assert "이미 목록에 있거나" not in html
+
+
+def test_updater_windows_script_replaces_locked_exe():
+    with tempfile.TemporaryDirectory() as d:
+        base = Path(d) / "한글 폴더"
+        base.mkdir()
+        up = server.Updater(base=base, current="1.7.2")
+        up.latest = "1.7.3"
+        work = base / ".update"
+        work.mkdir()
+        src = work / "extracted"
+        src.mkdir()
+        script = up._write_updater_script(work, src, os_name="nt")
+        bat = script.read_text(encoding="utf-8")
+        assert "chcp 65001" in bat              # 한글 경로 깨짐 방지
+        assert "EnableDelayedExpansion" in bat
+        assert 'ren "' in bat and "Play-Recoder.exe.old" in bat  # 잠긴 exe 교체
+        assert "robocopy" in bat and "/R:30" in bat
+        assert "!errorlevel!" in bat            # 재시도 결과 판정
+        assert ".update-result.txt" in bat      # 성공/실패 기록
+        assert "LSS 120" in bat                 # 무한 대기 방지
+
+
+def test_playlist_over_eight_and_column_heights():
+    html = (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
+    # 8칸은 빈 칸 채우기일 뿐 상한이 아니다
+    assert "MIN_PLAYLIST_ROWS = 8" in html
+    # 폴더 파일 모두 추가도 같은 파일 다시 넣기 허용 (5개에서 멈추지 않게)
+    assert "const have = new Set(items.map" not in html
+    assert "d.files.forEach(f => items.push(f))" in html
+    # 넣은 파일이 보이게 목록 스크롤
+    assert "function scrollListTo(i)" in html
+    # 3단 높이: 손잡이가 행을 밀어내지 않고 행 높이를 고정한다
+    assert "grid-template-rows:minmax(0,1fr)" in html
+    assert "#pagePlay .splitter{height:auto" in html
+
+
+def test_skip_on_stop_item_pauses_at_end_screen():
+    html = (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
+    assert "function pauseAtEndScreen()" in html
+    assert "cur().stopAfter && video.src && !atEndScreen()" in html
+    assert "멈춤 항목이라 끝 화면에서 멈췄습니다" in html
