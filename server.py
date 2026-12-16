@@ -39,7 +39,7 @@ UPLOAD_DIR = BASE / "uploads"
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "1.9.0")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "1.9.1")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")

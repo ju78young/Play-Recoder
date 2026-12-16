@@ -779,9 +779,9 @@ def _index_html():
     return (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
 
 
-def test_app_version_is_1_9_0():
-    assert server.APP_VERSION == "1.9.0"
-    assert 'PLAYRECODER_VERSION", "1.9.0"' in (
+def test_app_version_is_1_9_1():
+    assert server.APP_VERSION == "1.9.1"
+    assert 'PLAYRECODER_VERSION", "1.9.1"' in (
         Path(server.BASE) / "server.py").read_text(encoding="utf-8")
 
 
@@ -1186,9 +1186,9 @@ def test_v184_same_layout_on_large_monitors():
     assert 'document.body.classList.toggle("uiscale", use);' in html
     assert 'document.body.style.zoom = use ? String(uiZoom) : "";' in html
     # 탭 줄과 헤더가 카드와 같은 폭·같은 왼쪽 선에 선다 (큰 화면에서 왼쪽으로 치우치지 않음)
-    assert (".tabs { display:flex; gap:8px; padding:12px 14px 0; max-width:1920px; "
+    assert (".tabs { display:flex; gap:8px; padding:8px 14px 0; max-width:1920px; "
             "margin:0 auto;") in html
-    assert "padding:10px max(14px, calc((100% - 1920px) / 2 + 14px))" in html
+    assert "padding:6px max(14px, calc((100% - 1920px) / 2 + 14px))" in html
     # 각 탭 높이는 화면(기준) 높이에서 실제 헤더+탭 높이를 뺀 값 → 어긋나지 않는다
     assert "height:calc(var(--refh) - var(--chrome) - 28px);min-height:560px}" in html
     assert 'document.documentElement.style.setProperty("--chrome", h + "px");' in html
@@ -2104,6 +2104,43 @@ def test_v190_tests_file_runs_everything_directly():
                        capture_output=True, text=True, timeout=600, env=env)
     assert r.returncode == 0, r.stdout[-800:] + r.stderr[-800:]
     assert "all tests passed" in r.stdout
+
+
+# ==========================================================================
+# v1.9.1: 녹화 미리보기 16:9 (찌그러짐 제거) + 상단 메뉴 압축
+# ==========================================================================
+
+def test_v191_rec_preview_is_16_9_not_squished():
+    """CH1·CH2 미리보기는 높이를 고정하지 않고 16:9 그대로 — 오른쪽 설정 칸 높이에 맞춘다."""
+    html = _index_html()
+    # 높이를 묶어 납작하게 만들던 규칙이 남아 있으면 안 된다
+    assert ".rec-left .previewpane video{height:11dvh}" not in html
+    assert ".rec-left .previewpane video{height:9dvh}" not in html
+    assert ".rec-left .previewpane video{height:122px" not in html
+    assert "#pageRec .chanpanel .previewpane video{max-height:118px}" not in html
+    assert "#pageRec .chanpanel .previewpane .videobox{max-height:118px}" not in html
+    # v1.9.1 블록: 채널 미리보기는 width 100% + height auto + 16:9 + contain
+    assert (".rec-left .previewpane video{width:100%;height:auto;max-height:none;"
+            "aspect-ratio:16/9;") in html
+    assert "object-fit:contain;background:#000;display:block}" in html
+    # 미리보기 칸은 카드 높이에 맞춰 늘어나고 내용은 가운데 정렬, 미터는 영상 높이에 맞춰 늘어난다
+    assert ".rec-left .chanpanel>.previewpane{display:flex;flex-direction:column;" \
+           "justify-content:center;height:100%}" in html
+    assert ".rec-left .previewpane .sidemeter{align-self:stretch;height:auto;" in html
+    # 왼쪽 미리보기 칸을 조금 넓혀 16:9 화면이 커진다 (오른쪽 설정 칸은 그대로 한 줄 유지)
+    assert "grid-template-columns:minmax(240px,44%) minmax(0,1fr)" in html
+
+
+def test_v191_top_chrome_is_compacted():
+    """상단 메뉴(머리글·탭)를 더 당겨 실제 작업 화면이 더 보이게 — 모든 탭 공통."""
+    html = _index_html()
+    assert "header{background:#0d3c6b;border-bottom:0;padding:6px max(14px," in html
+    assert ".tabs{padding:8px 14px 0;" in html
+    assert ".tabs button{font-size:18px;padding:8px 30px}" in html
+    assert "header .appicon{width:34px;height:34px;border-radius:8px}" in html
+    assert "main { display:flex; gap:0; padding:10px 14px 14px;" in html
+    # 각 탭 높이는 여전히 실제 머리글+탭 높이를 빼서 계산한다 (자동으로 늘어난 만큼 더 보인다)
+    assert 'document.documentElement.style.setProperty("--chrome", h + "px");' in html
 
 
 if __name__ == "__main__":
