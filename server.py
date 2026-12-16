@@ -39,7 +39,7 @@ UPLOAD_DIR = BASE / "uploads"
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "1.9.3")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "1.9.4")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -1212,8 +1212,10 @@ class Recorder:
         # 브라우저 미리보기는 CPU(x264)로 인코딩한다. 소비자용 지포스는 동시
         # NVENC 세션이 8개로 제한되는데, 녹화 1채널이 파일·미리보기·모니터로
         # 3개를 쓰면 2채널에 유튜브·하이퍼덱까지 더해 한도에 닿는다.
+        # yuv422p 입력을 그대로 받으면 libx264가 High 4:2:2로 인코딩해
+        # 브라우저·일부 기기에서 재생이 안 될 수 있다. 미리보기는 yuv420p로 맞춘다.
         prev_enc = ["-c:v", "libx264", "-preset", "ultrafast",
-                    "-tune", "zerolatency"]
+                    "-tune", "zerolatency", "-pix_fmt", "yuv420p"]
         rec_target = str(outfile) if codec == "xdcam" else workfile
         cmd = [FFMPEG, "-hide_banner", "-y", *src,
                "-filter_complex", filt,
@@ -2000,6 +2002,53 @@ PROGRAM_STANDARDS = {
 DEFAULT_STANDARD = "1080i59.94"
 PROGRAM_PREVIEW_W, PROGRAM_PREVIEW_H = 960, 540
 BLACK_YUV = 16
+INTERLACED_FIELD_ORDERS = ("tt", "bb", "tb", "bt")
+# 필드 표시 순서가 아래쪽 먼저(BFF)인 경우. tb/bb 둘 다 BFF로 본다.
+BFF_FIELD_ORDERS = ("bb", "tb")
+
+
+def parse_frame_rate(value):
+    """ffprobe의 '30000/1001' 형식이나 숫자 문자열을 초당 프레임으로."""
+    try:
+        text = str(value or "").strip()
+        if not text:
+            return 0.0
+        if "/" in text:
+            num, den = text.split("/", 1)
+            den_f = float(den)
+            return float(num) / den_f if den_f else 0.0
+        return float(text)
+    except (TypeError, ValueError, ZeroDivisionError):
+        return 0.0
+
+
+def is_interlaced_info(info):
+    return (info or {}).get("field_order") in INTERLACED_FIELD_ORDERS
+
+
+def is_interlaced_passthrough(std, info):
+    """출력이 1080i59.94이고 소스가 같은 프레임레이트의 인터레이스인가.
+
+    이 경우 디인터레이스하지 않고 필드를 그대로 통과시킨다. 프로그레시브
+    출력 규격이거나 프레임레이트가 다르면 변환이 필요하므로 False(디인터레이스).
+    """
+    if not std or std.get("setfield") != "tff":
+        return False
+    if not is_interlaced_info(info):
+        return False
+    try:
+        out_fps = std["num"] / std["den"]
+    except (KeyError, TypeError, ZeroDivisionError):
+        return False
+    src_fps = parse_frame_rate((info or {}).get("fps", ""))
+    if src_fps <= 0:
+        return False
+    return abs(src_fps - out_fps) <= 0.05
+
+
+def should_deinterlace_source(std, info):
+    """ProgramPlayer가 RawDecoder에 디인터레이스를 맡길지 판단한다."""
+    return is_interlaced_info(info) and not is_interlaced_passthrough(std, info)
 
 
 def program_standard(name=None):
@@ -2130,9 +2179,26 @@ class RawDecoder:
 
     def video_filter(self):
         std = self.std
+        info = self.info or {}
         parts = []
         if self.deinterlace:
             parts.append("yadif=0:-1:0")
+        elif is_interlaced_passthrough(std, info):
+            # 1080i 소스 → 1080i 출력: 필드를 그대로 통과시킨다.
+            # BFF 소스는 setfield로 표시한 뒤 fieldorder로 실제 필드 줄을
+            # 맞바꿔 TFF로 만든다(setfield만으로는 줄이 바뀌지 않는다).
+            if info.get("field_order") in BFF_FIELD_ORDERS:
+                parts.extend(["setfield=bff", "fieldorder=tff"])
+            sw = int(info.get("width") or 0)
+            sh = int(info.get("height") or 0)
+            if sw > 0 and sh > 0 and (sw != std["w"] or sh != std["h"]):
+                # 크기를 바꿀 때 interl=1이어야 두 필드를 섞지 않는다.
+                parts.append(f"scale={std['w']}:{std['h']}:flags=bicubic:interl=1:"
+                             "force_original_aspect_ratio=decrease")
+                parts.append(f"pad={std['w']}:{std['h']}:(ow-iw)/2:(oh-ih)/2")
+            parts.append("setsar=1")
+            parts.append("format=uyvy422")
+            return ",".join(parts)
         parts.append(f"fps={std['num']}/{std['den']}")
         parts.append(f"scale={std['w']}:{std['h']}:"
                      "force_original_aspect_ratio=decrease")
@@ -2341,11 +2407,15 @@ class ProgramPlayer:
         self.decoders = {"A": None, "B": None}
         self.active = "A"
         self.preload_idx = -1
+        self._preload_token = 0
+        self._preload_thread = None
         self.hold = None
         self.frames_out = 0
         self.dropped = 0
         self._clock_run = False
         self._clock_thread = None
+        self._clock_gen = 0
+        self._state_seq = 0
         self._tick_n = 0
         self._start_time = 0.0
         self._preview_clients = 0
@@ -2452,25 +2522,29 @@ class ProgramPlayer:
             if self._clock_run:
                 return
             self._clock_run = True
+            self._clock_gen += 1
+            gen = self._clock_gen
             self._tick_n = 0
             self._start_time = time.monotonic()
         self._clock_thread = threading.Thread(target=self._clock_loop,
-                                              daemon=True)
+                                              args=(gen,), daemon=True)
         self._clock_thread.start()
 
     def stop_clock(self):
         with self.lock:
             self._clock_run = False
+            self._clock_gen += 1
 
     @property
     def clock_running(self):
         with self.lock:
             return self._clock_run
 
-    def _clock_loop(self):
+    def _clock_loop(self, gen=None):
         while True:
             with self.lock:
-                if not self._clock_run:
+                if not self._clock_run or (gen is not None
+                                           and gen != self._clock_gen):
                     return
                 self._tick_n += 1
                 n = self._tick_n
@@ -2494,6 +2568,9 @@ class ProgramPlayer:
             mode = self.mode
             item = self.current_item()
             active = self.active
+            start_idx = self.current
+            start_pos = self.position
+            version = self._state_seq
         samples = program_samples(std, n)
         frame = None
         audio = None
@@ -2501,10 +2578,15 @@ class ProgramPlayer:
         if mode == "play" and item:
             dec = self.decoders.get(active)
             if dec is None:
-                dec = self._open_decoder(self.current, self.position,
-                                         self.active)
+                dec = self._open_decoder(start_idx, start_pos, active)
             if dec is not None:
                 frame = dec.take_frame(0.02)
+                # 그사이 다음/이전/탐색으로 상태가 바뀌었으면 옛 클립 프레임을
+                # 새 클립에 섞지 않는다 (다음 틱부터 새 상태로 그린다).
+                with self.lock:
+                    if (self._state_seq != version or self.current != start_idx
+                            or self.mode != "play" or self.active != active):
+                        return
                 if frame is None:
                     if dec.eof:
                         advance = True
@@ -2545,6 +2627,13 @@ class ProgramPlayer:
                 PROGRAM_BLACK[id(std)] = frame
         if audio is None:
             audio = silence(samples)
+        with self.lock:
+            still_same = (self._state_seq == version and self.current == start_idx
+                          and self.mode == mode and self.active == active)
+        if mode == "play" and not still_same:
+            return
+        if advance and not still_same:
+            advance = False
         self.bus.publish(frame, audio)
         with self.lock:
             self.frames_out += 1
@@ -2560,36 +2649,56 @@ class ProgramPlayer:
         return PROGRAM_BLACK[id(std)]
 
     # --- 디코더 -----------------------------------------------------------
-    def _open_decoder(self, index, position, slot, prewarm=False):
-        """클립 하나를 디코딩하는 ffmpeg를 (슬롯 A/B에) 띄운다."""
-        if not (0 <= index < len(self.items)):
-            return None
-        item = self.items[index]
+    def _build_decoder(self, index, position, slot, item=None, std=None):
+        """ffprobe + RawDecoder 생성. start()는 부르는 쪽(또는 작업 스레드)에서 한다."""
+        if item is None:
+            if not (0 <= index < len(self.items)):
+                return None, None
+            item = dict(self.items[index])
+        std = std or self.std
         start, end = self._trim(item)
-        offset = start + position * self.std["den"] / self.std["num"]
+        offset = start + position * std["den"] / std["num"]
         if end is not None and offset >= end:
             offset = max(start, end - 0.1)
         info = probe(item.get("path", "")) or {}
         dec = RawDecoder(f"{slot}:{index}", clip_decoder_args(item["path"],
                                                              offset, end),
-                         self.std, has_audio=bool(info.get("audio")),
+                         std, has_audio=bool(info.get("audio")),
                          info=info)
-        dec.deinterlace = info.get("field_order") in ("tt", "bb", "tb", "bt")
-        old = self.decoders.get(slot)
+        dec.deinterlace = should_deinterlace_source(std, info)
+        return item, dec
+
+    def _open_decoder(self, index, position, slot, prewarm=False):
+        """클립 하나를 디코딩하는 ffmpeg를 (슬롯 A/B에) 띄운다."""
+        if not (0 <= index < len(self.items)):
+            return None
+        item, dec = self._build_decoder(index, position, slot)
+        if dec is None:
+            return None
+        with self.lock:
+            old = self.decoders.get(slot)
         if old is not None:
             old.stop()
         ok, err = dec.start()
         if not ok:
             self._set_alert(f"{item.get('name', '')} 디코더 실패: {err}")
-            self.decoders[slot] = None
+            with self.lock:
+                self.decoders[slot] = None
+                self._state_seq += 1
             return None
-        self.decoders[slot] = dec
         with self.lock:
-            self.active = slot
+            self.decoders[slot] = dec
+            if not prewarm:
+                self.active = slot
+                self._state_seq += 1
         return dec
 
     def _maybe_preload(self):
-        """지금 클립이 끝나기 2초 전에 다음 클립 디코더를 반대 슬롯에 띄운다."""
+        """지금 클립이 끝나기 2초 전에 다음 클립 디코더를 반대 슬롯에 준비한다.
+
+        ffprobe와 ffmpeg 시작은 80~100ms 걸려 프레임 시계를 멈추게 하므로
+        시계 스레드에서는 작업 스레드만 띄우고 바로 돌아온다.
+        """
         with self.lock:
             item = self.current_item()
             if not item or self.mode != "play":
@@ -2598,25 +2707,60 @@ class ProgramPlayer:
             if remain > 60:
                 return
             nxt = self.next_playable(self.current)
-        if nxt is None:
-            return
-        if self.preload_idx == nxt:
-            return
-        other = "B" if self.active == "A" else "A"
-        if self.decoders.get(other) is not None:
+            if nxt is None or self.preload_idx == nxt:
+                return
+            other = "B" if self.active == "A" else "A"
+            if self.decoders.get(other) is not None:
+                return
+            self._preload_token += 1
+            token = self._preload_token
+            self.preload_idx = nxt
+            std = self.std
+            thread = threading.Thread(target=self._preload_worker,
+                                      args=(nxt, other, token, dict(item), std),
+                                      daemon=True, name="program-preload")
+            self._preload_thread = thread
+        thread.start()
+
+    def _preload_worker(self, index, slot, token, _current_item, std):
+        """다음 클립의 ffprobe·디코더 시작을 프레임 시계 밖에서 처리한다."""
+        with self.lock:
+            if token != self._preload_token or self.preload_idx != index \
+                    or not (0 <= index < len(self.items)):
+                return
+            item = dict(self.items[index])
+        try:
+            _item, dec = self._build_decoder(index, 0, slot, item=item, std=std)
+            if dec is None:
+                return
+            ok, err = dec.start()
+        except Exception as e:
+            ok, dec, err = False, None, str(e)
+        if not ok:
+            with self.lock:
+                if token == self._preload_token and self.preload_idx == index:
+                    self.preload_idx = -1
+            self._set_alert(f"{item.get('name', '')} 미리 준비 실패: {err}")
             return
         with self.lock:
-            self.preload_idx = nxt
-            slot = other
-        self._open_decoder(nxt, 0, slot, prewarm=True)
+            stale = (token != self._preload_token or self.preload_idx != index
+                     or self.decoders.get(slot) is not None)
+            if not stale:
+                self.decoders[slot] = dec
+        if stale:
+            dec.stop()
 
     def _stop_decoders(self):
-        for slot, dec in list(self.decoders.items()):
+        with self.lock:
+            self._preload_token += 1
+            self._state_seq += 1
+            decs = list(self.decoders.items())
+            for slot, _dec in decs:
+                self.decoders[slot] = None
+            self.preload_idx = -1
+        for _slot, dec in decs:
             if dec is not None:
                 dec.stop()
-            self.decoders[slot] = None
-        with self.lock:
-            self.preload_idx = -1
 
     # --- 조작 -------------------------------------------------------------
     def load(self, items, current=None):
@@ -2671,6 +2815,8 @@ class ProgramPlayer:
             elif changed and self.mode in ("play", "pause", "standby", "end-hold"):
                 self.mode = "stop"
                 self.position = 0
+            if changed:
+                self._state_seq += 1
         if changed:
             self._stop_decoders()
         return len(clean)
@@ -2693,6 +2839,7 @@ class ProgramPlayer:
                 self.current = idx
                 self.position = 0
                 self.mode = "play"
+                self._state_seq += 1
                 item = self.items[idx]
                 resume_at, same = 0, False
             else:
@@ -2708,6 +2855,7 @@ class ProgramPlayer:
                 self.current = idx
                 self.position = resume_at
                 self.mode = "play"
+                self._state_seq += 1
                 item = self.items[idx]
             dec = self.decoders.get(self.active)
         if dec is None or not same:
@@ -2722,6 +2870,7 @@ class ProgramPlayer:
             if self.mode != "play":
                 return False, "재생 중이 아닙니다."
             self.mode = "pause"
+            self._state_seq += 1
             item = self.current_item()
         return True, f"일시정지: {(item or {}).get('name', '')} (소리는 무음)"
 
@@ -2729,6 +2878,7 @@ class ProgramPlayer:
         with self.lock:
             self.mode = "stop"
             self.position = 0
+            self._state_seq += 1
             self.hold = None
         self._stop_decoders()
         self.bus.publish(PROGRAM_BLACK.setdefault(id(self.std), _black_frame(self.std)),
@@ -2745,6 +2895,7 @@ class ProgramPlayer:
             self.current = idx
             self.position = 0
             self.mode = "standby"
+            self._state_seq += 1
             self.hold = None
             item = self.items[idx]
         self._stop_decoders()
@@ -2783,6 +2934,7 @@ class ProgramPlayer:
             self.current = index
             self.position = 0
             self.mode = "play" if play else "standby"
+            self._state_seq += 1
             item = self.items[index]
         self._stop_decoders()
         self._open_decoder(index, 0, self.active)
@@ -2801,6 +2953,7 @@ class ProgramPlayer:
             self.current = index
             self.position = frame
             self.mode = "play" if play else "standby"
+            self._state_seq += 1
             name = item["name"]
         self._stop_decoders()
         self._open_decoder(index, frame, self.active)
@@ -2822,6 +2975,7 @@ class ProgramPlayer:
             if keep_mode == "stop":
                 keep_mode = "standby"
             self.mode = keep_mode
+            self._state_seq += 1
             idx = self.current
         self._stop_decoders()
         self._open_decoder(idx, frame, self.active)
@@ -2840,6 +2994,7 @@ class ProgramPlayer:
             if index == self.current:
                 self.position = 0
                 self.mode = "standby" if self.mode in ("stop",) else self.mode
+                self._state_seq += 1
                 name = item["name"]
                 idx = index
                 restart = True
@@ -2877,6 +3032,7 @@ class ProgramPlayer:
             # 마지막 화면을 그대로 잡고 소리만 끊는다 (pause와 같은 동작).
             with self.lock:
                 self.mode = "end-hold"
+                self._state_seq += 1
             self._stop_decoders()
             return
         nxt = self.next_playable(cur)
@@ -2888,6 +3044,7 @@ class ProgramPlayer:
             with self.lock:
                 self.mode = "stop"
                 self.position = 0
+                self._state_seq += 1
             self._stop_decoders()
             return
         self._swap_to(nxt, 0, "play")
@@ -2906,22 +3063,25 @@ class ProgramPlayer:
                 self.position = 0
                 self.mode = mode
                 self.preload_idx = -1
-            dec = self.decoders.get(other)
+                self._preload_token += 1
+                self._state_seq += 1
+                dec = self.decoders.get(other)
+                old = self.decoders.get(old_slot)
+                self.decoders[old_slot] = None
             if mode == "standby":
                 first = dec.take_frame(1.0)
                 if first is not None:
                     with self.lock:
                         self.hold = first
             dec.clear_audio()
-            old = self.decoders.get(old_slot)
             if old is not None:
                 old.stop()
-            self.decoders[old_slot] = None
             return
         with self.lock:
             self.current = index
             self.position = position
             self.mode = mode
+            self._state_seq += 1
         self._stop_decoders()
         dec = self._open_decoder(index, position, self.active)
         if mode == "standby" and dec is not None:
@@ -3211,6 +3371,12 @@ class ProgramFeed:
             return False, self.error
         w = min(PROGRAM_PREVIEW_W, std["w"])
         h = int(round(std["h"] * w / std["w"] / 2)) * 2
+        # SDI로는 필드를 그대로 보내더라도 브라우저 미리보기는 프로그레시브
+        # 화면이므로 디인터레이스해서 보여 준다.
+        vf = []
+        if std.get("setfield") == "tff":
+            vf.append("yadif=0:-1:0")
+        vf.extend([f"scale={w}:{h}", "setsar=1", "format=yuv420p"])
         cmd = [FFMPEG, "-hide_banner", "-loglevel", "error",
                "-f", "rawvideo", "-pix_fmt", "uyvy422",
                "-s", f"{std['w']}x{std['h']}",
@@ -3218,7 +3384,7 @@ class ProgramFeed:
                "-f", "s16le", "-ar", str(AUDIO_RATE), "-ac", "2",
                "-i", f"tcp://127.0.0.1:{self.audio_port}",
                "-map", "0:v:0", "-map", "1:a:0",
-               "-vf", f"scale={w}:{h},setsar=1,format=yuv420p",
+               "-vf", ",".join(vf),
                "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
                "-b:v", "2500k", "-g", "30", "-sc_threshold", "0",
                "-c:a", "aac", "-b:a", "128k", "-ar", str(AUDIO_RATE), "-ac", "2",
@@ -3583,35 +3749,70 @@ class MonitorOut:
             except Exception:
                 return
 
+    def _write_frame(self, proc, frame, audio):
+        """모니터 ffmpeg로 한 프레임을 보낸다. 성공 여부를 돌려준다."""
+        try:
+            try:
+                self._audio_q.put_nowait(audio)
+            except queue.Full:
+                pass
+            proc.stdin.write(frame)
+            with self.lock:
+                self.frames += 1
+            return True
+        except Exception as e:
+            with self.lock:
+                if self._run:
+                    self.error = f"모니터 프레임 전송 실패: {e}"
+            return False
+
     def _loop(self):
         std = program_standard()
-        start = time.monotonic()
-        n = 0
+        prev_source = None
+        ch_start = time.monotonic()
+        ch_n = 0
+        last_prog_seq = 0
         while True:
             with self.lock:
                 if not self._run:
                     return
                 proc = self.proc
                 source = self.source
-            n += 1
-            samples = program_samples(std, n)
-            frame, audio = self._next_pack(source, samples, std)
             if proc is None or proc.poll() is not None:
                 return
-            try:
-                try:
-                    self._audio_q.put_nowait(audio)
-                except queue.Full:
-                    pass
-                proc.stdin.write(frame)
+            if source != prev_source:
+                prev_source = source
+                ch_start = time.monotonic()
+                ch_n = 0
+            if source == "program":
+                # 1번 출력(ProgramOut._feed)과 같은 ProgramBus 순번을 따라간다.
+                # 자체 시계로 peek()하면 같은 프레임을 두 번 보내거나 건너뛰어
+                # 2번 SDI에 중복·누락이 생긴다.
+                seq, frame, audio = PROGRAM.bus.wait_next(last_prog_seq, 0.2)
+                if seq == last_prog_seq:
+                    continue
+                last_prog_seq = seq
                 with self.lock:
-                    self.frames += 1
-            except Exception as e:
-                with self.lock:
-                    if self._run:
-                        self.error = f"모니터 프레임 전송 실패: {e}"
+                    if not self._run:
+                        return
+                    if self.source != "program":
+                        continue
+                body = audio if audio else silence(1601)
+                if frame:
+                    with self.lock:
+                        self._hold = frame
+                else:
+                    frame = self._hold or PROGRAM_BLACK.setdefault(
+                        id(std), _black_frame(std))
+                if not self._write_frame(proc, frame, body):
+                    return
+                continue
+            ch_n += 1
+            samples = program_samples(std, ch_n)
+            frame, audio = self._next_pack(source, samples, std)
+            if not self._write_frame(proc, frame, audio):
                 return
-            target = start + n * std["den"] / std["num"]
+            target = ch_start + ch_n * std["den"] / std["num"]
             delay = target - time.monotonic()
             if delay > 0:
                 time.sleep(min(delay, 0.1))
@@ -3619,9 +3820,10 @@ class MonitorOut:
                 with self.lock:
                     self.dropped += 1
 
-    def _next_pack(self, source, samples, std):
-        seq, frame, audio = PROGRAM.bus.peek()
+    def _next_pack(self, source, samples, std, prog_pack=None):
         if source == "program":
+            seq, frame, audio = prog_pack if prog_pack is not None \
+                else PROGRAM.bus.peek()
             if frame:
                 with self.lock:
                     self._hold = frame

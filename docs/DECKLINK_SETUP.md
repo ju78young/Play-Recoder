@@ -27,17 +27,35 @@
 | Blackmagic Desktop Video | 드라이버 + Desktop Video Setup (블랙매직 공식 다운로드) |
 | Blackmagic DeckLink SDK | `DeckLinkAPI` 헤더·라이브러리 (빌드에 필요) |
 | FFmpeg 소스 | https://ffmpeg.org/download.html (n6 이상 권장) |
-| MSYS2 (Windows) | mingw64 gcc, make, pkg-config, nasm/yasm |
+| MSYS2 (Windows) | mingw64 gcc, make, pkg-config, nasm/yasm, widl |
+| MSYS2 코드덱·NVENC 패키지 | `mingw-w64-x86_64-x264`, `mingw-w64-x86_64-x265`, `mingw-w64-x86_64-lame`, `mingw-w64-x86_64-opus`, `mingw-w64-x86_64-ffnvcodec-headers` |
 
 ## 3. Windows에서 덱링크 ffmpeg 빌드 (MSYS2 mingw64)
 
+> **확인 상태: 미확인.** 이 절차는 이번 작업 환경(Linux, Windows·덱링크 SDK 없음)에서 직접
+> 빌드해 보지 못했습니다. 아래 명령은 FFmpeg 공식 문서·Blackmagic SDK 안내·MSYS2 패키지
+> 정보를 바탕으로 정리한 것이므로 Windows에서 그대로 실행해 확인해야 합니다.
+
 ```bash
 # MSYS2 mingw64 셸에서
+# (미확인) x264·x265·MP3(lame)·Opus와 NVENC용 ffnvcodec 헤더를 함께 설치한다.
 pacman -S --needed base-devel git mingw-w64-x86_64-toolchain \
-    mingw-w64-x86_64-nasm mingw-w64-x86_64-yasm mingw-w64-x86_64-pkg-config
+    mingw-w64-x86_64-nasm mingw-w64-x86_64-yasm mingw-w64-x86_64-pkg-config \
+    mingw-w64-x86_64-x264 mingw-w64-x86_64-x265 \
+    mingw-w64-x86_64-lame mingw-w64-x86_64-opus \
+    mingw-w64-x86_64-ffnvcodec-headers
 
 # 1) DeckLink SDK: Blackmagic에서 받아 압축을 풉니다.
-#    (예: C:/decklink-sdk)  → C:/decklink-sdk/Win/include/DeckLinkAPI.h 가 있어야 합니다.
+#    (예: C:/decklink-sdk) → C:/decklink-sdk/Win/include/DeckLinkAPI.idl 이 있어야 합니다.
+
+# 1-1) (미확인) Windows SDK는 DeckLink API를 COM(IDL)로 제공하므로, FFmpeg가 쓰는
+#      DeckLinkAPI.h와 DeckLinkAPI_i.c를 widl로 먼저 만든다.
+cd /c/decklink-sdk/Win/include
+widl -I/mingw64/x86_64-w64-mingw32/include -h -u DeckLinkAPI.idl
+# → 같은 폴더에 DeckLinkAPI.h, DeckLinkAPI_i.c 가 생성된다.
+#   (DeckLinkAPIVersion.h는 SDK에 원래 들어 있는 헤더다.)
+#   widl이 없으면 MSYS2의 mingw-w64 binutils 설치를 확인한다.
+ls -l DeckLinkAPI.idl DeckLinkAPI.h DeckLinkAPI_i.c DeckLinkAPIVersion.h
 
 # 2) FFmpeg 소스
 cd /c/src
@@ -50,7 +68,7 @@ cd ffmpeg
   --enable-nonfree \
   --extra-cflags="-I/c/decklink-sdk/Win/include" \
   --extra-ldflags="-L/c/decklink-sdk/Win/lib/x64" \
-  --enable-gpl --enable-libx264 --enable-libx265 \
+  --enable-gpl --enable-nvenc --enable-libx264 --enable-libx265 \
   --enable-libmp3lame --enable-libopus --disable-doc
 
 make -j"$(nproc)"
@@ -59,15 +77,21 @@ make install
 
 결과: `C:\ffmpeg-decklink\bin\ffmpeg.exe`, `ffprobe.exe`
 
-빌드가 되었는지 확인:
+빌드가 되었는지 확인 (미확인):
 
-```bat
-C:\ffmpeg-decklink\bin\ffmpeg.exe -devices
+```bash
+C:/ffmpeg-decklink/bin/ffmpeg.exe -devices 2>&1 | grep -i decklink
+C:/ffmpeg-decklink/bin/ffmpeg.exe -encoders 2>&1 | grep -i nvenc
+C:/ffmpeg-decklink/bin/ffmpeg.exe -encoders 2>&1 | grep -E 'libx264|libx265|libmp3lame|libopus'
 ```
-목록에 `decklink` 가 보이면 성공입니다. (`-muxers` 에도 `decklink` 가 보입니다.)
+- `-devices` 목록에 `decklink` 가 보이면 DeckLink 입출력이 들어간 것입니다 (`-muxers` 에도 `decklink`).
+- `-encoders` 에 `h264_nvenc`/`hevc_nvenc` 가 보이면 NVENC가 들어간 것입니다.
+  (보이지 않으면 `ffnvcodec-headers` 설치·`--enable-nvenc`·MSYS2 셸 환경을 확인하세요.)
 
 > `Reference C++ library not found` 오류가 나면 SDK 경로(`Win/include`)와
 > `--enable-decklink` 철자를 확인하세요.
+> `DeckLinkAPI.h: No such file or directory` 이면 1-1의 widl 단계를 먼저 했는지,
+> `DeckLinkAPI_i.c` 가 같은 폴더에 있는지 확인하세요.
 
 ## 4. 설치 순서 (이 순서를 지켜 주세요)
 
@@ -113,6 +137,9 @@ ffmpeg -f decklink -list_devices 1 -i dummy
 - 1번·2번 출력 프로세스는 **세션 내내 살아 있습니다.** 클립을 바꿔도 신호가 끊기지 않습니다.
 - 2번 모니터는 소스만 바꾸므로 전환할 때 화면이 깜박이지 않습니다.
 - 방송 표준은 ⚙ 설정 › **1번 SDI 출력 규격**에서 고릅니다(기본 1080i59.94).
+- v1.9.4부터 1080i59.94 출력에 1080i 29.97 소스를 넣으면 디인터레이스하지 않고 필드를
+  그대로 보냅니다(BFF 소스는 TFF로 변환). 프로그레시브 출력·프레임레이트가 다른 소스·
+  브라우저 미리보기는 디인터레이스를 유지합니다.
 
 ## 7. 자주 겪는 문제
 

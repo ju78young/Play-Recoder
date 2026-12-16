@@ -2131,7 +2131,21 @@ function playableFrom(start, dir){
 }
 function nextPlayable(from){ return playableFrom((from == null ? current : from) + 1, 1); }
 function prevPlayable(from){ return playableFrom((from == null ? current : from) - 1, -1); }
-function pos(){ return offset + Math.max(0, (video.currentTime || 0) - streamBase); }
+function pos(){
+  /* 송출 중에는 서버가 재생 시계를 소유한다. 미리보기 화면(ProgramFeed)에
+     맞춰 위치·클립을 서버 상태에서 읽고, 다음 상태를 받기 전까지는 경과
+     시간만큼 이어서 보여 준다. */
+  if (progState.onair) {
+    const base = Number(progState.position) || 0;
+    if (progState.mode === "play" && !scrubbing) {
+      const elapsed = Math.max(0, (performance.now() - progStatusAt) / 1000);
+      const dur = Number(progState.duration) || 0;
+      return dur > 0 ? Math.min(dur, base + elapsed) : base + elapsed;
+    }
+    return base;
+  }
+  return offset + Math.max(0, (video.currentTime || 0) - streamBase);
+}
 /* 항목 길이: ffprobe가 길이를 못 읽은 파일(0)도 총 길이·남은 시간·-1초/+1초가
    살아 있도록, 브라우저가 읽은 길이와 지금 스트림의 끝으로 대신한다. */
 function itemDuration(it, el){
@@ -2174,11 +2188,14 @@ function updateTimeDisplays(){
   const it = cur();
   const total = it ? segDur(it) : 0;
   const end = it ? (trimEnd(it) != null ? trimEnd(it) : itemDuration(it)) : 0;
-  const remain = it ? Math.max(0, end - pos()) : 0;
-  $("counter").textContent = fmt(it ? pos() : 0);
+  const now = it ? pos() : 0;
+  const remain = it ? Math.max(0, end - now) : 0;
+  $("counter").textContent = fmt(now);
   $("dur").textContent = fmt(total);
   $("remain").textContent = fmt(remain);
   $("remainBig").textContent = fmt(remain);
+  if ($("bar")) $("bar").style.width = (it && total
+    ? (Math.min(1, Math.max(0, (now - trimStart(it)) / total)) * 100) : 0) + "%";
   const lv = $("lenVal"); if (lv) lv.textContent = fmtMS(total);
   const sb = $("btnStandby");
   if (sb) sb.classList.toggle("on", standbyIdx >= 0 && standbyIdx === current);
@@ -2290,7 +2307,10 @@ function showCtxMenu(i, x, y){
     menu.appendChild(b);
   };
   add("▶ 재생", () => play(i), excluded);
-  add("⏸ 스탠바이 (첫 화면 대기)", () => cueStandby(i), excluded);
+  add("⏸ 스탠바이 (첫 화면 대기)", () => {
+    cueStandby(i);
+    progCmd("standby", { index: i });
+  }, excluded);
   add(i === current ? "⏭ 스킵 (다음 파일로)"
       : excluded ? "⏭ 스킵 해제" : "⏭ 스킵 (재생에서 제외)",
       () => skipItem(i));
@@ -2521,19 +2541,34 @@ function streamUrl(it, start, tag){
 }
 
 function play(i, startAt, keepPaused){
+  const opts = arguments[3] || {};
   if (i < 0 || i >= items.length) return;
   if (isExcluded(items[i])) {
     msg((i + 1) + "번 " + items[i].name
         + " : 재생에서 제외된 항목입니다. 선택하고 '제외 / 해제'를 누르면 해제됩니다.");
     return;
   }
+  const it = items[i];
+  const endPoint = trimEnd(it) || itemDuration(it) || 0;
+  const at = (startAt == null) ? trimStart(it)
+    : Math.min(Math.max(startAt, trimStart(it)), Math.max(trimStart(it), endPoint - 0.1));
+  if (progState.onair) {
+    /* 송출 중에는 서버가 재생을 결정한다. 사용자가 직접 고른 경우(재생/탐색)
+       에만 goto를 보내고, 자동 넘김(opts.user === false)은 절대 보내지 않는다. */
+    if (opts.user === false) return;
+    current = i;
+    if (!keepPaused) standbyIdx = -1;
+    offset = at;
+    $("nowTitle").textContent = it.name;
+    $("nowTitle").title = it.name;
+    progCmd("goto", { index: i, t: at, play: !keepPaused });
+    render();
+    return;
+  }
   releasePreload();          /* 미리 열어 둔 다음 클립 스트림은 버린다 */
   current = i;
   if (!keepPaused) standbyIdx = -1;
-  const it = items[i];
-  const endPoint = trimEnd(it) || itemDuration(it) || 0;
-  offset = (startAt == null) ? trimStart(it)
-    : Math.min(Math.max(startAt, trimStart(it)), Math.max(trimStart(it), endPoint - 0.1));
+  offset = at;
   $("nowTitle").textContent = it.name;
   $("nowTitle").title = it.name;
   ensureDuration(it);
@@ -2551,8 +2586,9 @@ function play(i, startAt, keepPaused){
     video.addEventListener("canplay", () => video.pause(), { once:true });
   }
   video.play().catch(()=>{});
-  /* 서버(1번 SDI)도 같은 클립·같은 지점으로 간다 */
-  progCmd("goto", { index: i, t: offset, play: !keepPaused });
+  /* 사용자가 직접 고른 경우에만 서버(1번 SDI)도 같은 클립·지점으로 보낸다 */
+  if (opts.user !== false)
+    progCmd("goto", { index: i, t: offset, play: !keepPaused });
   render();
 }
 
@@ -2638,7 +2674,7 @@ function advanceTo(i){
   if (i < 0 || i >= items.length) return false;
   if (isExcluded(items[i])) return false;
   if (preloadIdx === i && preloadReady && swapPlayback(i)) return true;
-  play(i);
+  play(i, null, false, { user:false });   /* 자동 넘김은 goto를 보내지 않는다 */
   return true;
 }
 /* 스탠바이: 항목 첫 화면(구간 시작)을 미리 띄워 놓고 멈춘 상태로 대기.
@@ -2646,7 +2682,7 @@ function advanceTo(i){
    재생 버튼을 누르면 그 자리에서 바로 시작된다. */
 function cueStandby(i, why){
   if (i < 0 || i >= items.length || isExcluded(items[i])) return false;
-  play(i, trimStart(items[i]), true);
+  play(i, trimStart(items[i]), true, { user:false });   /* 스탠바이는 서버에 따로 알린다 */
   standbyIdx = i;
   render();
   msg((why ? why + " " : "") + "재생 준비중: " + (i + 1) + "번 " + items[i].name
@@ -2722,6 +2758,11 @@ function seekTo(t){
   if (hi != null && t > hi) msg("파일 끝 근처입니다. 다음 파일로 넘기려면 다음 스킵을 누르세요.");
   if (t < lo) msg("파일 처음입니다.");
   t = Math.max(lo, hi == null ? t : Math.min(t, hi));
+  if (progState.onair) {
+    /* 송출 중 탐색은 사용자가 직접 조작한 것이므로 서버로 goto를 보낸다 */
+    progCmd("goto", { index: current, t: t, play: progState.mode === "play" });
+    return;
+  }
   /* 이 스트림은 조각난 MP4를 흘려보내는 방식이라 브라우저가 탐색 가능
      구간(seekable)을 [0,0]으로 본다. 여기서 video.currentTime을 바꾸면
      윈도우 크롬·엣지가 0으로 되돌려 처음부터 재생돼 버린다(실측 확인).
@@ -2738,6 +2779,12 @@ function seekBy(d){
 
 /* 재생 버튼 하나가 재생/일시정지를 번갈아 한다 */
 $("btnPlay").onclick = () => {
+  if (progState.onair) {
+    /* 송출 중 재생/일시정지는 서버 상태를 보고 명령만 보낸다 (로컬 재생 없음) */
+    if (progState.mode === "play") progCmd("pause");
+    else progCmd("play");
+    return;
+  }
   if (!cur() || isExcluded(cur())) {
     let target = nextPlayable(current);
     if (target < 0) target = playableFrom(0, 1);
@@ -2764,6 +2811,12 @@ $("btnPlay").onclick = () => {
 function stopPlayback(){
   standbyIdx = -1;
   endSeekGuard();
+  if (progState.onair) {
+    progCmd("stop");
+    renderStandbyTag();
+    render();
+    return;
+  }
   releasePreload();
   [videoA, videoB].forEach(el => {
     try { el.pause(); el.removeAttribute("src"); el.load(); } catch(e) {}
@@ -2779,6 +2832,7 @@ function stopPlayback(){
 }
 $("btnStop").onclick = stopPlayback;
 $("btnPrev").onclick = () => {
+  if (progState.onair) { progCmd("prev"); return; }
   const prev = prevPlayable(current);
   if (prev >= 0) { play(prev); msg("이전 파일로: " + (prev + 1) + "번 " + items[prev].name); }
   else { progCmd("prev"); msg("이전 파일이 없습니다."); }
@@ -2791,6 +2845,10 @@ $("btnStandby").onclick = () => {
   if (i < 0 || !items[i]) { msg("스탠바이할 클립이 없습니다. 목록에 파일을 넣어 주세요."); return; }
   if (isExcluded(items[i])) {
     msg((i + 1) + "번 " + items[i].name + " : 재생에서 제외된 항목입니다. 스탠바이할 수 없습니다.");
+    return;
+  }
+  if (progState.onair) {
+    progCmd("standby", { index: i });
     return;
   }
   cueStandby(i);
@@ -2831,6 +2889,11 @@ function atEndScreen(){
    (제외/해제는 플레이리스트의 '제외 / 해제' 버튼과 우클릭 메뉴에서만).
    단, 지금 항목이 멈춤이면 끝 화면에서 멈추고 바로 재생하지 않는다. */
 function nextItem(){
+  if (progState.onair) {
+    /* 송출 중 다음은 서버가 정한다. 브라우저는 상태를 따라가기만 한다 */
+    progCmd("next");
+    return;
+  }
   if (cur() && cur().stopAfter && video.src && !atEndScreen()) {
     /* 멈춤 항목은 먼저 마지막 화면에서 멈추고, 한 번 더 누를 때 서버도 다음으로 간다 */
     pauseAtEndScreen();
@@ -2863,6 +2926,7 @@ $("btnSelExclude").onclick = () => {
 $("btnRew").onclick = () => seekBy(-10);
 $("btnFf").onclick = () => seekBy(10);
 $("speed").onchange = () => {
+  if (progState.onair) { $("speed").value = "1"; return; }
   video.playbackRate = Number($("speed").value);
   const idle = idleVideo();
   if (idle) idle.playbackRate = Number($("speed").value) || 1;
@@ -2976,6 +3040,7 @@ let segEndFired = false;
 function bindPlayVideo(el){
   el.addEventListener("timeupdate", () => {
     if (el !== video) return;
+    if (progState.onair) return;   /* 송출 중에는 서버 상태가 화면·시간을 정한다 */
     if (!scrubbing) updateTimeDisplays();
     const it = cur();
     if (it) {
@@ -3017,18 +3082,19 @@ function bindPlayVideo(el){
   });
   el.addEventListener("seeked", () => { if (el === video) endSeekGuard(); });
   el.addEventListener("play", () => {
-    if (el !== video) return;
+    if (el !== video || progState.onair) return;
     $("btnPlay").textContent="일시정지"; $("pillPlay").textContent="ON AIR";
     $("pillPlay").classList.add("onair"); $("onairTag").classList.add("on");
     startMeter();
   });
   el.addEventListener("pause", () => {
-    if (el !== video) return;
+    if (el !== video || progState.onair) return;
     $("btnPlay").textContent="▶ 재생"; $("pillPlay").textContent="일시정지";
     $("pillPlay").classList.remove("onair"); $("onairTag").classList.remove("on");
   });
   el.addEventListener("ended", () => {
     if (el !== video) return;
+    if (progState.onair) return;   /* 자동 넘김·반복은 서버만 결정한다 (goto 금지) */
     if (seeking) return;
     if (cur() && cur().stopAfter) {
       /* v1.9.3: 다음 항목 첫 화면으로 넘기거나 블랙으로 떨어지지 않고,
@@ -3043,7 +3109,8 @@ function bindPlayVideo(el){
       return;
     }
     if ((loopMode === "one" || (cur() && cur().loop)) && cur() && !isExcluded(cur())) {
-      play(current);   // 한 파일 반복 / 이 항목 반복: 구간 처음부터 다시
+      /* 한 파일 반복 / 이 항목 반복: 구간 처음부터 다시 (자동이므로 goto 없음) */
+      play(current, null, false, { user:false });
       return;
     }
     const nxt = nextPlayable(current);
@@ -3051,7 +3118,7 @@ function bindPlayVideo(el){
     if (nxt >= 0) advanceTo(nxt);
     else if (loopMode === "all") {
       const first = playableFrom(0, 1);
-      if (first >= 0) { play(first); msg("루프 재생: 처음부터 다시 재생합니다."); }
+      if (first >= 0) { play(first, null, false, { user:false }); msg("루프 재생: 처음부터 다시 재생합니다."); }
       else msg("목록 재생이 끝났습니다.");
     }
     else msg("목록 재생이 끝났습니다.");
@@ -3084,6 +3151,7 @@ function commitTrim(i, st, en){
   msg((i + 1) + "번 길이 " + fmtMS(beforeLen) + " → " + fmtMS(segDur(it))
       + " (" + (segDur(it) > beforeLen ? "+1초" : "-1초") + " 적용됨)");
   render();
+  if (progState.onair) return;   /* 송출 중에는 서버 trim 결과만 따른다 */
   if (wasCurrent) {
     updateTimeDisplays();
     const newEnd = trimEnd(it) != null ? trimEnd(it) : d;
@@ -3700,15 +3768,23 @@ $("btnAlertClose").onclick = () => $("alertBar").classList.remove("on");
 /* ===== v1.9.0 2단계: 서버가 재생 상태를 갖고 SDI로 내보낸다 =====
    브라우저는 조작기다. 버튼을 누르면 서버(/api/program/*)에도 같은 명령이 가서
    1번 SDI 프로그램 출력이 재생 화면을 그대로 따라간다. 브라우저를 닫아도 송출은 계속된다. */
-let progState = { onair:false, mode:"stop", item:"", current:-1, clients:0 };
+let progState = { onair:false, mode:"stop", item:"", current:-1,
+                  position:0, duration:0, remain:0, clients:0 };
 let progPreviewing = false;
 let progSyncTimer = null;
+let progStatusAt = 0;
 
 function progCmd(action, body){
   return fetch("/api/program/" + action, { method:"POST",
       headers:{"Content-Type":"application/json"},
       body: JSON.stringify(body || {}) })
-    .then(r => r.json()).catch(() => null);
+    .then(r => r.json())
+    .then(d => {
+      /* 조작 직후 화면이 1초를 기다리지 않고 서버 상태로 바로 맞춰진다 */
+      if (d && d.program && (progState.onair || action === "output"
+                             || (body && body.on))) renderProgState(d.program);
+      return d;
+    }).catch(() => null);
 }
 /* 플레이리스트(경로·구간·멈춤·제외)를 서버에 올린다 — 바뀐 뒤 0.4초에 한 번만 */
 function progSyncSoon(){
@@ -3722,9 +3798,40 @@ function progSyncSoon(){
 }
 function fmtProgTime(v){ return fmt(Number(v) || 0); }
 
+/* 송출 중에는 서버가 재생 상태를 소유한다. 브라우저는 서버가 보내는 상태를
+   그대로 따라가고(클립·모드·시간), 자동 넘김/반복으로 goto를 보내지 않는다. */
+function followProgramState(st){
+  if (!st || !st.onair) return;
+  const idx = Number.isInteger(st.current) ? st.current : -1;
+  let dirty = false;
+  if (idx !== current) { current = idx; dirty = true; }
+  const wantStandby = (st.mode === "standby" && idx >= 0) ? idx : -1;
+  if (wantStandby !== standbyIdx) { standbyIdx = wantStandby; dirty = true; }
+  offset = Number(st.position) || 0;
+  const playing = st.mode === "play";
+  if ($("btnPlay")) $("btnPlay").textContent = playing ? "일시정지" : "▶ 재생";
+  if ($("pillPlay")) {
+    $("pillPlay").textContent = playing ? "ON AIR" : "일시정지";
+    $("pillPlay").classList.toggle("onair", playing);
+  }
+  if ($("onairTag")) $("onairTag").classList.toggle("on", playing);
+  if (video) video.playbackRate = 1;
+  if (dirty) render();
+  if (!scrubbing) updateTimeDisplays();
+  const it = cur();
+  if (it) {
+    const leftNow = items.slice(Math.max(0, current))
+        .filter(x=>!isExcluded(x)).reduce((a,x)=>a+segDur(x),0)
+      - Math.max(0, pos() - trimStart(it));
+    if ($("sumLeft")) $("sumLeft").textContent = "남은 목록 " + fmt(Math.max(0, leftNow));
+    updateEndClock();
+  }
+}
+
 function renderProgState(st){
   if (!st) return;
   progState = st;
+  progStatusAt = performance.now();
   const bar = $("onairBar");
   if (bar) bar.classList.toggle("on", !!st.onair);
   const modeName = { play:"재생 중", pause:"일시정지", standby:"스탠바이",
@@ -3738,6 +3845,12 @@ function renderProgState(st){
   $("oaNext").textContent = st.next ? ("다음 " + st.next) : "";
   $("oaStd").textContent = st.standard_label || st.standard || "";
   $("btnProgOn").textContent = st.onair ? "1번 SDI 송출 끄기" : "1번 SDI 송출 켜기";
+  /* 서버는 1배속만 지원한다 → 송출 중 배속 선택을 막는다 */
+  const sp = $("speed");
+  if (sp) {
+    sp.disabled = !!st.onair;
+    if (st.onair) sp.value = "1";
+  }
   const mon = st.monitor || {};
   const sel = $("progMonitorSource");
   if (sel && mon.source) sel.value = mon.source;
@@ -3746,9 +3859,10 @@ function renderProgState(st){
     : "2번 모니터 출력 대기";
   const al = st.alert || {};
   if (al.id && al.id > lastProgAlertId){ lastProgAlertId = al.id; showAlert("⚠ " + al.text); }
-  /* 송출 중이면 미리보기를 '방송에 나가는 화면'으로 바꾼다 */
+  /* 송출 중이면 미리보기를 '방송에 나가는 화면'으로 바꾸고 서버 상태에 맞춘다 */
   if (st.onair && !progPreviewing) startProgPreview();
   else if (!st.onair && progPreviewing) stopProgPreview();
+  if (st.onair) followProgramState(st);
 }
 let lastProgAlertId = 0;
 
@@ -3757,6 +3871,10 @@ function startProgPreview(){
   if (!el) return;
   progPreviewing = true;
   $("playVideoBox").classList.add("progmon");
+  /* 로컬 미리보기는 멈춘다: 숨은 <video>의 ended가 자동 goto를 보내는 것을 막는다 */
+  releasePreload();
+  [videoA, videoB].forEach(v => { try { v.pause(); } catch(e) {} });
+  endSeekGuard();
   el.muted = previewMuted;    /* 미리보기 소리 토글 상태를 그대로 따른다 (송출과 무관) */
   el.src = "/api/program/preview?t=" + Date.now();
   el.play().catch(()=>{});
@@ -3767,6 +3885,13 @@ function stopProgPreview(){
   progPreviewing = false;
   $("playVideoBox").classList.remove("progmon");
   if (el){ try { el.pause(); el.removeAttribute("src"); el.load(); } catch(e) {} }
+  const sp = $("speed"); if (sp) sp.disabled = false;
+  /* 송출을 끄면 로컬 미리보기를 멈춘 위치에서 다시 보여 준다 (서버로 goto 없음) */
+  const idx = current;
+  if (idx >= 0 && items[idx] && !isExcluded(items[idx])) {
+    play(idx, Math.max(trimStart(items[idx]), Number(progState.position) || 0),
+         true, { user:false });
+  }
 }
 
 /* v1.9.0 3단계: 장치 점검 (ffmpeg 경로·덱링크 입출력·드라이버·포트·GPU) */
@@ -3830,9 +3955,23 @@ async function pollProgram(){
   } catch(e) {}
 }
 setInterval(pollProgram, 1000);
+/* 송출 중에는 받은 서버 위치에서 시간 표시를 부드럽게 이어 간다 */
+setInterval(() => {
+  if (progState.onair && !scrubbing) updateTimeDisplays();
+}, 250);
 
 $("btnProgOn").onclick = async () => {
   const on = !progState.onair;
+  if (on) {
+    /* 사용자가 송출을 켠 순간: 브라우저가 보고 있는 클립·지점으로 서버를 맞춘다 */
+    await progCmd("load", { items: items.map(it => ({
+      path: it.path, name: it.name, duration: it.duration || 0,
+      trimStart: it.trimStart || 0, trimEnd: it.trimEnd == null ? null : it.trimEnd,
+      stopAfter: !!it.stopAfter, loop: !!it.loop, excluded: !!it.excluded })), current });
+    if (current >= 0 && cur() && !isExcluded(cur()) && video.src) {
+      await progCmd("goto", { index: current, t: pos(), play: !video.paused });
+    }
+  }
   const d = await progCmd("output", { on });
   if (d) msg(d.message);
   pollProgram();

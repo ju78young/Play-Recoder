@@ -805,8 +805,8 @@ def _index_html():
 
 
 def test_app_version_is_1_9_3():
-    assert server.APP_VERSION == "1.9.3"
-    assert 'PLAYRECODER_VERSION", "1.9.3"' in (
+    assert server.APP_VERSION == "1.9.4"
+    assert 'PLAYRECODER_VERSION", "1.9.4"' in (
         Path(server.BASE) / "server.py").read_text(encoding="utf-8")
 
 
@@ -2446,7 +2446,364 @@ def test_v193_dual_program_sdi_output_default_and_simultaneous():
         server.shutil.rmtree(folder, ignore_errors=True)
 
 
+# ==========================================================================
+# v1.9.4: 미리보기 4:2:0 · 1080i 필드 통과 · 반복 실수정지 방지 · 준비 비동기 · 모니터 추종
+# ==========================================================================
+
+def _preview_probe(rec, seconds=1.0):
+    """녹화 중 미리보기(fMP4)를 모아 ffprobe로 읽는다."""
+    q, init = rec.subscribe_preview()
+    try:
+        assert rec._init_ready.wait(timeout=10), "미리보기 초기화 세그먼트가 오지 않는다"
+        with rec._subs_lock:
+            init = init or rec._init_seg
+        data = bytearray(init or b"")
+        end = time.time() + seconds
+        while time.time() < end:
+            try:
+                chunk = q.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            if chunk is None:
+                break
+            data += chunk
+    finally:
+        rec.unsubscribe_preview(q)
+    return bytes(data)
+
+
+def test_v194_recording_preview_is_yuv420p_for_both_codecs():
+    """녹화 중 브라우저 미리보기는 H.264/XDCAM 모두 H.264 4:2:0(yuv420p)로 나간다."""
+    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    assert '"-tune", "zerolatency", "-pix_fmt", "yuv420p"' in src
+    rec = server.RECORDERS[2]
+    for codec in ("h264", "xdcam"):
+        folder = _tmpdir()
+        try:
+            ok, msg = rec.start("__test__", codec, folder, "prev", gpu="cpu")
+            assert ok, msg
+            data = _preview_probe(rec, 0.9)
+            assert rec.stop()[0]
+            out = Path(folder) / f"preview_{codec}.mp4"
+            out.write_bytes(data)
+            r = subprocess.run(
+                [server.FFPROBE, "-v", "error", "-select_streams", "v:0",
+                 "-show_entries", "stream=codec_name,profile,pix_fmt", "-of", "json",
+                 str(out)], capture_output=True, text=True)
+            streams = json.loads(r.stdout or "{}").get("streams") or []
+            assert streams, r.stderr
+            assert streams[0]["codec_name"] == "h264", streams[0]
+            assert streams[0]["pix_fmt"] == "yuv420p", streams[0]
+            assert "4:2:2" not in (streams[0].get("profile") or ""), streams[0]
+        finally:
+            if rec.status()["recording"]:
+                rec.stop()
+            server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def _make_woven_clip(folder, name, bff=False):
+    """위·아래 필드에 움직이는 흰 상자를 30px 다르게 엮은 1080i 시험 클립."""
+    tff_path = Path(folder) / (Path(name).stem + "_tff.mp4")
+    subprocess.run([
+        server.FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
+        "-f", "lavfi", "-i", "color=c=black:s=1920x1080:r=60000/1001:d=0.7",
+        "-f", "lavfi", "-i", "color=c=white:s=200x400:r=60000/1001:d=0.7",
+        "-filter_complex",
+        "[0:v][1:v]overlay=x='mod(t*1800,1720)':y=340:eval=frame,"
+        f"format=yuv420p,tinterlace=mode={5 if bff else 4}",
+        "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0",
+        "-flags", "+ildct+ilme", "-r", "30000/1001", str(tff_path)], check=True)
+    out = Path(folder) / name
+    if bff:
+        # mpeg2video로 다시 담아 field_order=bb/tb(BFF) 메타데이터를 만든다.
+        subprocess.run([
+            server.FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
+            "-i", str(tff_path), "-c:v", "mpeg2video", "-pix_fmt", "yuv422p",
+            "-b:v", "25M", "-flags", "+ildct+ilme", "-r", "30000/1001",
+            str(out)], check=True)
+        tff_path.unlink(missing_ok=True)
+    else:
+        tff_path.replace(out)
+    return str(out)
+
+
+def _field_box_x(frame, row):
+    xs = [x for x in range(1920) if frame[(row * 1920 + x) * 2 + 1] > 128]
+    return (min(xs), max(xs)) if xs else None
+
+
+def test_v194_1080i_native_fields_are_preserved_and_bff_becomes_tff():
+    """1080i→1080i는 yadif 없이 필드별 움직임이 살아 있고, BFF는 TFF로 바뀐다."""
+    std = server.PROGRAM_STANDARDS["1080i59.94"]
+    folder = _tmpdir()
+    try:
+        tff = _make_woven_clip(folder, "tff.mp4", bff=False)
+        bff = _make_woven_clip(folder, "bff.mxf", bff=True)
+        info = server.probe(tff)
+        assert info["field_order"] == "tt" and info["fps"] == "30000/1001"
+        assert server.is_interlaced_passthrough(std, info)
+        assert not server.should_deinterlace_source(std, info)
+        dec = server.RawDecoder("t", ["-i", tff], std, has_audio=False,
+                                info=info, audio_mode="downmix")
+        dec.deinterlace = server.should_deinterlace_source(std, info)
+        assert "yadif" not in dec.video_filter()
+        assert "scale=" not in dec.video_filter()
+        ok, err = dec.start()
+        assert ok, err
+        try:
+            frames = [dec.take_frame(3.0) for _ in range(3)]
+        finally:
+            dec.stop()
+        assert all(frames)
+        tops = [_field_box_x(f, 400) for f in frames]
+        bots = [_field_box_x(f, 401) for f in frames]
+        # 두 필드는 서로 다른 시각의 화면이고, 각 필드가 프레임마다 60px씩 움직인다.
+        for i in range(2):
+            assert tops[i + 1][0] - tops[i][0] == 60
+            assert bots[i + 1][0] - bots[i][0] == 60
+        for a, b in zip(tops, bots):
+            assert b[0] - a[0] == 30, (a, b)
+        # BFF 소스: field_order는 bb/tb이고, TFF로 필드 줄이 맞바뀌어야 한다.
+        binfo = server.probe(bff)
+        assert binfo["field_order"] in server.BFF_FIELD_ORDERS
+        assert server.is_interlaced_passthrough(std, binfo)
+        bdec = server.RawDecoder("b", ["-i", bff], std, has_audio=False,
+                                 info=binfo, audio_mode="downmix")
+        bdec.deinterlace = server.should_deinterlace_source(std, binfo)
+        bvf = bdec.video_filter()
+        assert "setfield=bff" in bvf and "fieldorder=tff" in bvf
+        assert "yadif" not in bvf
+        ok, err = bdec.start()
+        assert ok, err
+        try:
+            bframes = [bdec.take_frame(3.0) for _ in range(3)]
+        finally:
+            bdec.stop()
+        assert all(bframes)
+        btops = [_field_box_x(f, 400) for f in bframes]
+        bbots = [_field_box_x(f, 401) for f in bframes]
+        for i in range(2):
+            assert btops[i + 1][0] - btops[i][0] == 60
+            assert bbots[i + 1][0] - bbots[i][0] == 60
+        for a, b in zip(btops, bbots):
+            assert b[0] - a[0] == 30, (a, b)
+    finally:
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_v194_deinterlace_stays_for_progressive_mismatch_and_browser():
+    """프로그레시브 출력·프레임레이트 불일치·브라우저 미리보기는 디인터레이스를 유지한다."""
+    inter = {"field_order": "tt", "fps": "30000/1001",
+             "width": 1920, "height": 1080, "audio": "aac", "audio_tracks": []}
+    std_p = server.PROGRAM_STANDARDS["1080p29.97"]
+    assert not server.is_interlaced_passthrough(std_p, inter)
+    assert server.should_deinterlace_source(std_p, inter)
+    dec_p = server.RawDecoder("p", ["-i", "x"], std_p, info=inter)
+    dec_p.deinterlace = server.should_deinterlace_source(std_p, inter)
+    assert "yadif=0:-1:0" in dec_p.video_filter()
+    mismatch = dict(inter, fps="25/1")
+    std_i = server.PROGRAM_STANDARDS["1080i59.94"]
+    assert not server.is_interlaced_passthrough(std_i, mismatch)
+    assert server.should_deinterlace_source(std_i, mismatch)
+    prog = dict(inter, field_order="progressive")
+    assert not server.should_deinterlace_source(std_i, prog)
+    # 스케일이 필요한 1080i 소스: 필드를 섞지 않게 interl=1로 확대한다
+    small = dict(inter, width=1280, height=720)
+    dec_s = server.RawDecoder("s", ["-i", "x"], std_i, info=small)
+    dec_s.deinterlace = server.should_deinterlace_source(std_i, small)
+    svf = dec_s.video_filter()
+    assert "scale=1920:1080" in svf and "interl=1" in svf and "pad=1920:1080" in svf
+    assert "yadif" not in svf
+    # 브라우저 파일 미리보기(stream_cmd)는 인터레이스 소스를 디인터레이스한다.
+    folder = _tmpdir()
+    try:
+        clip = _make_woven_clip(folder, "browser.mp4")
+        cmd = server.stream_cmd(clip, 0, "hd", "cpu")
+        assert any("yadif=0:-1:0" in str(x) for x in cmd)
+    finally:
+        server.shutil.rmtree(folder, ignore_errors=True)
+    # 1080i SDI를 켜면 브라우저 프로그램 미리보기 필터에도 yadif가 들어간다.
+    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    feed = src[src.index("class ProgramFeed:"):src.index("class MonitorOut:")]
+    assert "yadif=0:-1:0" in feed
+
+
+def test_v194_onair_browser_follows_server_without_auto_goto():
+    """송출 중 자동 넘김·반복은 서버만 결정하고 브라우저는 goto를 보내지 않는다."""
+    html = _index_html()
+    play = _section(html, "function play(i, startAt, keepPaused){", "\n/* ---- 다음 클립 미리 열기")
+    assert "if (progState.onair) {" in play
+    assert 'progCmd("goto", { index: i, t: at, play: !keepPaused });' in play
+    assert "if (opts.user !== false)" in html
+    adv = _section(html, "function advanceTo(i){", "}\n")
+    assert "user:false" in adv and "progCmd(\"goto\"" not in adv
+    ended = _section(html, 'el.addEventListener("ended", () => {', 'el.addEventListener("error"')
+    assert "if (progState.onair) return;" in ended
+    assert 'play(current, null, false, { user:false });' in ended
+    assert 'play(first, null, false, { user:false });' in ended
+    # 끝난 클립에서 자동으로 goto를 보내던 예전 호출이 없다
+    assert "play(current);   // 한 파일 반복" not in html
+    assert "if (first >= 0) { play(first);" not in html
+    # 송출 중 조작 버튼은 서버 명령만 보낸다
+    nxt = _section(html, "function nextItem(){", "\n$(\"btnSkip\").onclick")
+    assert nxt.index("if (progState.onair)") < nxt.index('progCmd("next")')
+    assert "advanceTo(nxt)" in nxt
+    assert "if (progState.onair) { progCmd(\"prev\"); return; }" in html
+    assert "if (progState.mode === \"play\") progCmd(\"pause\");" in html
+    # 송출 중에는 서버가 준 클립·위치로 화면을 맞추고 로컬 영상을 멈춘다
+    assert "function followProgramState(st){" in html
+    assert "if (idx !== current) { current = idx; dirty = true; }" in html
+    sp = _section(html, "function startProgPreview(){", "function stopProgPreview(){")
+    assert "[videoA, videoB].forEach(v => { try { v.pause(); } catch(e) {} });" in sp
+    rp = _section(html, "function renderProgState(st){", "let lastProgAlertId")
+    assert "sp.disabled = !!st.onair;" in rp and 'sp.value = "1";' in rp
+    assert '$("speed").value = "1"; return;' in _section(html, '$("speed").onchange', '};')
+
+
+def test_v194_workflow_actually_applied_and_docs_updated():
+    """빌드 워크플로 수정본이 .github에 반영됐고, 덱링크 빌드 문서가 보완됐다."""
+    root = Path(server.BASE)
+    wf = (root / ".github" / "workflows" / "build-windows.yml").read_text(encoding="utf-8")
+    draft = (root / "drafts" / "build-windows.yml.new").read_text(encoding="utf-8")
+    assert wf.strip() == draft.strip()
+    docs = (root / "docs" / "DECKLINK_SETUP.md").read_text(encoding="utf-8")
+    for pkg in ("mingw-w64-x86_64-x264", "mingw-w64-x86_64-x265",
+                "mingw-w64-x86_64-lame", "mingw-w64-x86_64-opus",
+                "mingw-w64-x86_64-ffnvcodec-headers"):
+        assert pkg in docs, pkg
+    for token in ("widl", "DeckLinkAPI.idl", "DeckLinkAPI.h", "DeckLinkAPI_i.c",
+                  "미확인"):
+        assert token in docs, token
+    checklist = (root / "docs" / "DECKLINK_CHECKLIST.md").read_text(encoding="utf-8")
+    assert "모노 트랙" in checklist and "XDCAM" in checklist
+
+
+def test_v194_preload_off_frame_clock_and_monitor_follows_bus_seq():
+    """다음 클립 준비는 시계 밖 스레드에서, 2번 SDI는 1번과 같은 순번을 따라간다."""
+    import types
+    # 1) 비동기 preload: probe가 막혀도 _tick이 기다리지 않고 작업 스레드에서 돈다
+    _program_reset()
+    folder = _tmpdir()
+    try:
+        a = _make_clip(folder, "a.mp4", 3)
+        b = _make_clip(folder, "b.mp4", 3, 660)
+        server.PROGRAM.load([{"path": a}, {"path": b}])
+        dec = server.PROGRAM._open_decoder(0, 0, "A")
+        assert dec is not None
+        time.sleep(0.25)     # 첫 프레임이 디코더에 준비될 시간
+        with server.PROGRAM.lock:
+            server.PROGRAM.mode = "play"
+            server.PROGRAM.current = 0
+            server.PROGRAM.position = server.PROGRAM.item_frames(server.PROGRAM.items[0]) - 10
+        orig_probe, orig_start = server.probe, server.RawDecoder.start
+        probe_started, release_probe = threading.Event(), threading.Event()
+        seen = {}
+        def probe_spy(path):
+            if str(path) == b:
+                seen["probe_thread"] = threading.current_thread().name
+                probe_started.set()
+                release_probe.wait(2.0)
+            return orig_probe(path)
+        def start_spy(self):
+            if self.name.startswith("B:"):
+                seen["start_thread"] = threading.current_thread().name
+            return orig_start(self)
+        server.probe, server.RawDecoder.start = probe_spy, start_spy
+        try:
+            t0 = time.monotonic()
+            server.PROGRAM._tick(1)
+            elapsed = time.monotonic() - t0
+            assert elapsed < 0.25, f"프레임 시계가 준비 작업을 기다렸다 ({elapsed:.2f}s)"
+            assert probe_started.wait(2.0), "미리 준비 스레드가 ffprobe를 부르지 않았다"
+            release_probe.set()
+            end = time.time() + 3.0
+            while time.time() < end and server.PROGRAM.decoders.get("B") is None:
+                time.sleep(0.02)
+            assert server.PROGRAM.decoders.get("B") is not None, "다음 클립 디코더가 준비되지 않았다"
+            assert seen.get("probe_thread") == "program-preload", seen
+            assert seen.get("start_thread") == "program-preload", seen
+            assert server.PROGRAM.active == "A", "미리 준비가 활성 슬롯을 바꿨다"
+        finally:
+            server.probe, server.RawDecoder.start = orig_probe, orig_start
+    finally:
+        _program_reset()
+        server.shutil.rmtree(folder, ignore_errors=True)
+    # 2) 모니터 출력(program): 자체 시계 peek이 아니라 버스 순번을 그대로 따라간다
+    class FakeProc:
+        def __init__(self):
+            self.stdin = self
+            self.written = []
+        def poll(self):
+            return None
+        def write(self, data):
+            self.written.append(int.from_bytes(data[:4], "big"))
+            return len(data)
+    class FakeBus:
+        def __init__(self):
+            self.cond = threading.Condition()
+            self.seq = 0
+            self.pack = (0, b"", b"")
+        def publish(self, seq):
+            with self.cond:
+                self.seq = seq
+                self.pack = (seq, seq.to_bytes(4, "big"), b"\x00" * 4)
+                self.cond.notify_all()
+        def wait_next(self, last, timeout=0.5):
+            with self.cond:
+                if self.seq == last:
+                    self.cond.wait(timeout)
+                return self.pack
+        def peek(self):
+            with self.cond:
+                return self.pack
+    mon = server.MONITOR
+    old_bus = server.PROGRAM.bus
+    proc = FakeProc()
+    bus = FakeBus()
+    mon.stop()
+    server.PROGRAM.bus = bus
+    with mon.lock:
+        mon.proc = proc
+        mon.source = "program"
+        mon._run = True
+        mon._hold = None
+        mon.frames = 0
+        mon.dropped = 0
+    t = threading.Thread(target=mon._loop, daemon=True)
+    t.start()
+    try:
+        for i in range(1, 7):
+            bus.publish(i)
+            time.sleep(0.02)
+        end = time.time() + 2.0
+        while time.time() < end and len(proc.written) < 6:
+            time.sleep(0.01)
+        time.sleep(0.05)
+        assert proc.written == [1, 2, 3, 4, 5, 6], proc.written
+    finally:
+        with mon.lock:
+            mon._run = False
+        t.join(timeout=1.0)
+        with mon.lock:
+            mon.proc = None
+        server.PROGRAM.bus = old_bus
+
+
 if __name__ == "__main__":
+    # python3 tests/test_server.py 로도 전체 시험이 돈다 (중간 main 블록 정리)
+    # (예전에는 이 블록이 파일 중간에 있어 앞 4개만 실행됐다)
+    import types
+    failed = []
+    for _name, _fn in sorted(globals().items()):
+        if _name.startswith("test_") and isinstance(_fn, types.FunctionType):
+            try:
+                _fn()
+            except Exception as _e:      # noqa: BLE001
+                failed.append((_name, _e))
+                print("FAILED", _name, _e)
+    print(f"{len(failed)} failed" if failed else "all tests passed")
+    sys.exit(1 if failed else 0)
+
     # python3 tests/test_server.py 로도 전체 시험이지 돌게 한다
     # (예전에는 이 블록이 파일 중간에 있어 앞 4개만 실행됐다)
     import types
