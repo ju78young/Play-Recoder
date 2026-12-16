@@ -562,8 +562,17 @@ def test_open_browser_falls_back_to_os():
 
 def test_seek_does_not_skip_to_next_file():
     html = (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
-    # +/-10초: 받아 둔 구간 안이면 재로딩 없이 같은 파일 안에서 이동
-    assert "video.buffered" in html and "video.currentTime = local" in html
+    # +/-10초: 조각난 MP4 스트림은 seekable이 [0,0]이라 currentTime을 바꾸면
+    # 윈도우 크롬·엣지가 0으로 되돌려 처음부터 재생된다. 항상 서버 스트림을
+    # 목표 지점부터 다시 열고, 주소 캐시 재사용도 막는다.
+    assert "video.currentTime = local" not in html
+    assert "play(current, t, video.paused)" in html
+    assert '"&r=" + (++streamSeq)' in html
+    assert "seekable" in html
+    # 길이 -1초(끝 줄이기)는 스트림을 다시 열지 않아 바로 적용된다
+    assert "needReload" in html and "streamEnd" in html
+    # 버튼 클릭이 행 드래그에 씹히지 않는다
+    assert "guardButton" in html and "pointerdown" in html
     # 재로딩 중 온 옛 스트림의 ended는 무시하고, 재생이 시작되면 가드를 푼다
     assert "function beginSeekGuard()" in html
     assert 'video.addEventListener("playing"' in html
@@ -648,3 +657,67 @@ def test_app_icon_files_and_screen_display():
     # 빌드 명령에 exe 아이콘 지정
     readme = (root / "README.md").read_text(encoding="utf-8")
     assert "--icon icon.ico" in readme
+
+
+def test_os_explorer_drag_drop_and_big_start_time():
+    html = (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
+    # 윈도우 탐색기 파일 드롭: 플레이리스트 행·카드·재생 화면 어디에 놓아도 추가
+    assert "function isOsFileDrag(e)" in html
+    assert "function addOsFiles(files, index)" in html
+    assert "addOsFiles(droppedOsFiles(e), i)" in html      # 행 위치에 삽입
+    assert "uploads 폴더로 복사" in html
+    assert 'window.addEventListener("drop"' in html        # 빗나가도 화면 안 넘어감
+    # 예정 시작 시각 크게
+    assert ".startcell{font-size:19px" in html
+    assert "100px 50px 42px 24px" in html
+    # 미리보기 영상 위 남은 시간
+    assert 'id="remainOverlay"' in html and 'id="remainBig"' in html
+    # 루프 재생: 전체 반복 / 한 파일 반복
+    assert 'id="btnLoop"' in html and "loopMode" in html
+    assert 'loopMode === "all"' in html and 'loopMode === "one"' in html
+    # 서버 업로드는 같은 이름 덮어쓰지 않음
+    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    assert 'f"{stem} ({counter}){suffix}"' in src
+    # 스트림 타임스탬프 0부터 + 1초 조각
+    cmd = server.stream_cmd("x.mp4", 10, end=60)
+    assert "make_zero" in cmd and "1000000" in cmd
+
+
+def test_rec_hyper_two_column_fixed_screen():
+    html = (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
+    # 녹화·하이퍼덱 2단 너비 조절 손잡이
+    assert 'id="recSplitter"' in html and 'id="hyperSplitter"' in html
+    assert "makeTwoColSplitter" in html
+    assert "--recCol" in html and "--hyperCol" in html
+    assert "playRecoderRecCol" in html and "playRecoderHyperCol" in html
+    # 화면 고정: 페이지 높이 고정 + 스크롤 없음 + 맞춤 축소
+    assert "#pageRec,#pageHyper{height:calc(100dvh - 138px);overflow:hidden}" in html
+    assert ".rec-left,.rec-right{overflow:hidden" in html
+    assert "function fitFixedPages()" in html
+    assert 'class="hyper-bottom"' in html
+
+
+def test_bulk_continuous_stop_loop():
+    html = (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
+    assert 'id="btnBulkContinuous"' in html
+    assert 'id="btnBulkStop"' in html
+    assert 'id="btnBulkLoop"' in html
+    assert "function bulkApply(mode)" in html
+    assert "items.forEach(it => it.stopAfter = true)" in html
+    assert "items.forEach(it => it.stopAfter = false)" in html
+
+
+def test_standby_and_context_menu():
+    html = (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
+    assert "function cueStandby(i, why)" in html
+    assert "standbyIdx" in html
+    assert 'id="standbyTag"' in html
+    # 멈춤 종료/스킵 시 다음 항목 스탠바이
+    assert html.count("cueStandby(nxtStandby") >= 2
+    # 우클릭 메뉴: 스탠바이·스킵
+    assert 'addEventListener("contextmenu"' in html
+    assert "function showCtxMenu(i, x, y)" in html
+    assert "⏸ 스탠바이 (첫 화면 대기)" in html
+    assert "function skipItem(i)" in html
+    # 화면 고정 zoom: 너비 보정으로 오른쪽 단이 밀려나면 안 된다
+    assert "(100 / zoom)" not in html

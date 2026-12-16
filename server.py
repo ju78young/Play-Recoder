@@ -38,7 +38,7 @@ UPLOAD_DIR = BASE / "uploads"
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "1.7.4")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "1.8.0")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -1391,8 +1391,12 @@ def stream_cmd(path, start, resolution="hd", gpu="auto", end=None):
     cmd += ["-vf", ",".join(vf), *venc,
             "-g", "50", "-sc_threshold", "0",
             "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+            # 시간 이동(-ss) 뒤에도 출력 타임스탬프가 0부터 시작하게 고정하고,
+            # 조각을 1초 단위로 내보내 이동 후 첫 화면이 빨리 뜨게 한다
+            "-avoid_negative_ts", "make_zero",
             "-f", "mp4",
-            "-movflags", "frag_keyframe+empty_moov+default_base_moof+faststart",
+            "-movflags", "frag_keyframe+empty_moov+default_base_moof",
+            "-frag_duration", "1000000",
             "pipe:1"]
     return cmd
 
@@ -2005,10 +2009,18 @@ class Handler(BaseHTTPRequestHandler):
                            ensure_ascii=False, indent=2), encoding="utf-8")
             self._json({"ok": True, "message": f"'{name}' 플레이리스트를 저장했습니다."})
         elif u.path == "/api/upload":
+            # 윈도우 탐색기에서 끌어다 놓은 파일 복사본을 받는다.
+            # 같은 이름이 이미 있으면 덮어쓰지 않고 번호를 붙인다
+            # (목록에 이미 들어간 같은 이름 파일이 바뀌면 안 된다).
             q = urllib.parse.parse_qs(u.query)
             name = Path(q.get("name", ["upload.mp4"])[0]).name
             UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
             dest = UPLOAD_DIR / name
+            stem, suffix = Path(name).stem, Path(name).suffix
+            counter = 2
+            while dest.exists():
+                dest = UPLOAD_DIR / f"{stem} ({counter}){suffix}"
+                counter += 1
             n = int(self.headers.get("Content-Length") or 0)
             with open(dest, "wb") as f:
                 remaining = n
