@@ -322,6 +322,14 @@
   .updatebar{display:none;margin:12px 14px 0;padding:14px 16px;border:2px solid #d97706;
              border-radius:14px;background:#fffbeb}
   .updatebar.on{display:block}
+  /* v1.9.0: 녹화·출력 이상 경고 띠 (소리와 함께 한 번 띄운다) */
+  .alertbar{display:none;margin:12px 14px 0;padding:12px 16px;border:2px solid #dc2626;
+            border-radius:14px;background:#fef2f2;color:#991b1b;font-size:17px;font-weight:700;
+            line-height:1.45;align-items:flex-start;gap:10px}
+  .alertbar.on{display:flex}
+  .alertbar .amsg{flex:1 1 auto}
+  .alertbar button{font-size:16px;font-weight:800;padding:8px 16px;border:0;border-radius:9px;
+                   background:#dc2626;color:#fff;cursor:pointer;flex:0 0 auto}
   .updatebar .utitle{font-size:20px;font-weight:800;color:#92400e}
   .updatebar .umsg{font-size:16px;color:#33415e;margin-top:4px;line-height:1.5}
   .updatebar .ubtns{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}
@@ -985,6 +993,10 @@
   <div class="rec-ind" id="recInd"><span class="rec-dot"></span>녹화 중 <span id="recElapsed">00:00:00</span></div>
 <div class="statusbar"><span class="pill verpill" id="pillVersion">v…</span><button id="btnUpdateCheck" title="GitHub에서 새 버전이 나왔는지 확인합니다">업데이트 확인</button><span class="pill" id="pillPlay">대기</span><span class="pill" id="pillRec">녹화 대기</span><span class="clock" title="현재 시각"><span class="clocklbl">현재 시각</span><span id="clock">--:--:--</span></span></div>
 </header>
+<div class="alertbar" id="alertBar" role="alert">
+  <span class="amsg" id="alertMsg"></span>
+  <button id="btnAlertClose">닫기</button>
+</div>
 <div class="updatebar" id="updateBar" role="status">
   <div class="utitle" id="updateTitle">새 버전이 나왔어요</div>
   <div class="umsg" id="updateMsg"></div>
@@ -1163,6 +1175,8 @@
             <div class="note">채널 1 녹화를 시작하면 하이퍼덱 1도 같이 녹화하고,
               정지하면 같이 정지합니다. 연결이 안 돼 있으면 저장된 IP로 자동 연결을 시도합니다.</div>
           </div>
+          <div class="note" id="hyperState1"></div>
+          <div class="note" id="diskWarn1"></div>
           <div class="chfile" id="recFile1"></div>
         </div>
         <div class="chanpanel" id="chanPanel2">
@@ -1214,6 +1228,8 @@
             <div class="note">채널 2 녹화를 시작하면 하이퍼덱 2도 같이 녹화하고,
               정지하면 같이 정지합니다. 연결이 안 돼 있으면 저장된 IP로 자동 연결을 시도합니다.</div>
           </div>
+          <div class="note" id="hyperState2"></div>
+          <div class="note" id="diskWarn2"></div>
           <div class="chfile" id="recFile2"></div>
         </div>
           </div>
@@ -3111,6 +3127,8 @@ async function toggleRecord(ch){
     // 녹화 중 미리보기 자동 켜짐
     startPreview(ch);
   } else {
+    msg("채널 " + ch + " 녹화를 마무리하는 중입니다 (저장 중)…");
+    $("recState" + ch).textContent = "저장 중… (파일 마무리)";
     const r = await fetch("/api/record/stop", { method:"POST",
       headers:{"Content-Type":"application/json"},
       body:JSON.stringify({ channel: ch }) });
@@ -3126,6 +3144,36 @@ async function toggleRecord(ch){
 $("btnRecCh1").onclick = () => toggleRecord(1);
 $("btnRecCh2").onclick = () => toggleRecord(2);
 
+/* v1.9.0: 녹화가 도중에 멈추면 화면 띠 + 경고음으로 알린다.
+   소리는 사용자가 한 번이라도 화면을 눌렀으면 바로 난다 (브라우저 정책). */
+let _audioCtx = null;
+function beep(times){
+  try {
+    _audioCtx = _audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    if (_audioCtx.state === "suspended") _audioCtx.resume();
+    const n = times || 3;
+    for (let i = 0; i < n; i++){
+      const o = _audioCtx.createOscillator(), g = _audioCtx.createGain();
+      const t0 = _audioCtx.currentTime + i * 0.38;
+      o.type = "square"; o.frequency.value = i === n - 1 ? 660 : 880;
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.exponentialRampToValueAtTime(0.28, t0 + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.3);
+      o.connect(g); g.connect(_audioCtx.destination);
+      o.start(t0); o.stop(t0 + 0.32);
+    }
+  } catch(e) {}
+}
+const lastAlertId = {1:0, 2:0};
+function showAlert(text){
+  if (!text) return;
+  const bar = $("alertBar");
+  if (bar){ $("alertMsg").textContent = text; bar.classList.add("on"); }
+  msg(text);
+  beep(3);
+}
+$("btnAlertClose").onclick = () => $("alertBar").classList.remove("on");
+
 async function pollRecord(){
   try {
     const r = await fetch("/api/record/status");
@@ -3139,9 +3187,31 @@ async function pollRecord(){
       $("chanPanel" + ch).classList.toggle("recording", recording[ch]);
       $("previewPane" + ch).classList.toggle("recording", recording[ch]);
       $("recTag" + ch).classList.toggle("on", recording[ch]);
+      const saving = !!c.saving;
       $("recState" + ch).textContent = recording[ch]
-        ? "● 녹화 중 " + fmt(c.elapsed) : "녹화 대기";
+        ? "● 녹화 중 " + fmt(c.elapsed)
+        : (saving ? "저장 중… (파일 마무리)" : "녹화 대기");
+      $("recState" + ch).style.color = saving ? "#b45309" : "";
       $("recFile" + ch).textContent = c.outfile || "";
+      const dw = $("diskWarn" + ch);
+      if (dw){
+        dw.textContent = c.disk_warning ? "⚠ " + c.disk_warning : "";
+        dw.style.color = c.disk_warning ? "#b45309" : "";
+      }
+      const hd = (d.hyperdecks || {})[String(ch)] || {};
+      const hs = $("hyperState" + ch);
+      if (hs){
+        hs.textContent = hd.connected
+          ? ("⏺ 하이퍼덱 " + ch + ": " + (hd.state || "연결됨")
+             + (hd.together ? " · PC와 같이 녹화 중" : ""))
+          : (hd.error ? ("⏺ 하이퍼덱 " + ch + ": 연결 안 됨 — " + hd.error) : "");
+        hs.style.color = hd.connected ? "" : "#b45309";
+      }
+      const al = c.alert || {};
+      if (al.id && al.id > lastAlertId[ch]){
+        lastAlertId[ch] = al.id;
+        showAlert("⚠ " + al.text);
+      }
       const mon = d.monitor || {};
       $("monitorState" + ch).textContent =
         (mon.running && mon.channel === ch)
@@ -3168,7 +3238,8 @@ async function pollRecord(){
     updateStreamUI(d.stream || {});
     const anyRec = onList.length > 0;
     $("recInd").classList.toggle("on", anyRec);
-    $("pillRec").textContent = anyRec ? "● REC " + onList.join(" · ") : "녹화 대기";
+    $("pillRec").textContent = anyRec ? "● REC " + onList.join(" · ")
+      : (d.saving ? "저장 중…" : "녹화 대기");
     $("pillRec").classList.toggle("rec", anyRec);
     if (anyRec) $("recElapsed").textContent = onList.join(" · ");
   } catch(e) {}

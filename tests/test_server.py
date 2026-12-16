@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -1203,3 +1204,247 @@ def test_v184_same_layout_on_large_monitors():
     # 배율이 걸려도 좌표가 어긋나지 않게 우클릭 메뉴 위치를 나눠 준다
     assert 'menu.style.left = (Math.min(x, innerWidth - r.width - 8) / z) + "px";' in html
     assert 'menu.style.top = (Math.min(y, innerHeight - r.height - 8) / z) + "px";' in html
+
+
+# ==========================================================================
+# v1.9.0 1단계: 녹화 안정성 (XDCAM 규격·MKV 마무리·실패 알림·lock·디스크·로그)
+# ==========================================================================
+
+def _tmpdir():
+    """시험용 폴더는 저장 공간이 넉넉한 작업 폴더 아래에 만든다 (/tmp는 작을 수 있다)."""
+    return tempfile.mkdtemp(prefix="prtest_", dir=str(server.BASE))
+
+
+def _record_for(rec, seconds, codec="h264"):
+    """테스트 신호로 실제 ffmpeg 녹화를 잠깐 돌린다. (시작 결과, 폴더)"""
+    folder = _tmpdir()
+    ok, msg = rec.start("__test__", codec, folder, "t", gpu="cpu")
+    assert ok, msg
+    time.sleep(seconds)
+    return folder
+
+
+def _stop_and_cleanup(rec, folder):
+    ok, msg, outfile = rec.stop()
+    assert ok, msg
+    assert outfile and Path(outfile).exists(), msg
+    info = server.probe(outfile)
+    size = Path(outfile).stat().st_size
+    return outfile, info, size
+
+
+def test_v190_xdcam_recording_is_standard_1080i():
+    """XDCAM은 -top 1(FFmpeg 9에서 인코더가 안 열린다) 대신 setfield=tff,
+    프레임레이트 29.97 고정으로 표준 1080i59.94(field_order=tt)를 만든다."""
+    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    rec_block = src[src.index("if codec == \"xdcam\":"):src.index("rec_target =")]
+    assert '"-top", "1"' not in src          # 다시 들어오면 XDCAM 녹화가 100% 실패한다
+    assert 'setfield=tff' in rec_block
+    assert '"-r", "30000/1001"' in rec_block
+    assert "interl=1" in src                 # 인터레이스 소스 축소 시 필드 섞임 방지
+    rec = server.RECORDERS[1]
+    folder = _record_for(rec, 3.0, codec="xdcam")
+    try:
+        outfile, info, size = _stop_and_cleanup(rec, folder)
+        assert outfile.lower().endswith(".mxf")
+        assert size > 1_000_000
+        assert info["codec"] == "mpeg2video"
+        assert (info["width"], info["height"]) == (1920, 1080)
+        assert info["field_order"] == "tt"     # 1080i TFF (방송 표준)
+        assert info["fps"] in ("30000/1001", "29.97")
+    finally:
+        if rec.status()["recording"]:
+            rec.stop()
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_v190_h264_records_mkv_then_remuxes_mp4():
+    """H.264는 MKV에 먼저 쓰고 정지할 때 MP4로 리먹스한다 (+faststart 15초 kill 위험 제거)."""
+    rec = server.RECORDERS[1]
+    folder = _record_for(rec, 3.0)
+    try:
+        st = rec.status()
+        assert st["workfile"].endswith(".part.mkv")
+        assert st["outfile"].endswith(".mp4")
+        assert Path(st["workfile"]).exists()      # 녹화 중에는 MKV에 쓰고 있다
+        outfile, info, size = _stop_and_cleanup(rec, folder)
+        assert info and info["codec"] == "h264" and size > 500_000
+        assert not Path(st["workfile"]).exists()  # 마무리 후 작업 파일은 지운다
+        assert [p.name for p in Path(folder).iterdir()] == [Path(outfile).name]
+        assert rec.status()["state"] == "idle"
+    finally:
+        if rec.status()["recording"]:
+            rec.stop()
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_v190_kill_mid_recording_keeps_playable_file_and_alert():
+    """녹화 중 ffmpeg가 죽어도 MKV에서 복구해 재생 가능한 MP4가 남고,
+    화면에 띄울 사유(alert)가 생긴다."""
+    rec = server.RECORDERS[2]
+    folder = _record_for(rec, 3.5)
+    try:
+        rec.proc.kill()
+        end = time.time() + 40
+        while time.time() < end and rec.status()["state"] != "idle":
+            time.sleep(0.2)
+        st = rec.status()
+        assert st["state"] == "idle", st
+        assert st["alert"].get("text"), "강제 종료 사유가 비어 있다"
+        assert "멈췄" in st["alert"]["text"]
+        assert st["exit_code"] not in (None, 0)
+        outfile = st["outfile"]
+        info = server.probe(outfile)
+        assert info, "강제 종료 뒤 파일을 읽을 수 없다 (moov 없음)"
+        assert info["codec"] == "h264"
+        assert (info["duration"] or 0) > 1.0
+    finally:
+        if rec.status()["recording"]:
+            rec.stop()
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_v190_start_does_not_hold_lock_while_waiting():
+    """녹화 시작이 lock을 쥔 채 기다리지 않는다 → 그 사이에도 상태 조회가 바로 답한다."""
+    rec = server.RECORDERS[1]
+    folder = _tmpdir()
+    result = {}
+
+    def _start():
+        result["r"] = rec.start("__test__", "h264", folder, "lock", gpu="cpu")
+
+    try:
+        t = threading.Thread(target=_start)
+        t.start()
+        time.sleep(0.15)                 # 시작 확인(0.9초) 중간
+        t0 = time.time()
+        rec.status()                     # 여기서 막히면 화면이 멈춘 것처럼 보인다
+        waited = time.time() - t0
+        t.join(30)
+        assert waited < 0.3, f"상태 조회가 {waited:.2f}초 막혔다"
+        assert result["r"][0], result["r"]
+    finally:
+        if rec.status()["recording"]:
+            rec.stop()
+        server.shutil.rmtree(folder, ignore_errors=True)
+    # 네 클래스(Recorder·Monitor·Stream·Output) 모두 lock 안에서 기다리지 않는다
+    import ast as _ast
+    tree = _ast.parse((Path(server.BASE) / "server.py").read_text(encoding="utf-8"))
+    checked = 0
+    for node in _ast.walk(tree):
+        if not isinstance(node, _ast.FunctionDef):
+            continue
+        if node.name not in ("start", "_start", "_verify", "_wait_started"):
+            continue
+        checked += 1
+        for sub in _ast.walk(node):
+            if not isinstance(sub, _ast.With):
+                continue
+            is_lock = any("lock" in _ast.dump(item.context_expr) for item in sub.items)
+            if not is_lock:
+                continue
+            for inner in _ast.walk(sub):
+                if not isinstance(inner, _ast.Call):
+                    continue
+                name = _ast.dump(inner.func)
+                if "sleep" in name or name.endswith("attr='wait'"):
+                    raise AssertionError(
+                        f"{node.name} 안에서 lock을 잡은 채 기다린다: {name[:80]}")
+    assert checked >= 4
+
+
+def test_v190_disk_guard_blocks_and_warns():
+    """남은 공간이 거의 없으면 시작하지 않고, 적으면 경고만 한다."""
+    old = server.record_capacity
+
+    def fake(codec, resolution, folder):
+        return {"disk_free": server.DISK_BLOCK_BYTES // 2,
+                "disk_total": 10 ** 12, "total_mbps": 25.192}
+
+    try:
+        server.record_capacity = fake
+        block, warn = server.disk_guard("h264", "hd", ".")
+        assert block and not warn
+        server.record_capacity = lambda *a: {
+            "disk_free": server.DISK_WARN_BYTES // 2,
+            "disk_total": 10 ** 12, "total_mbps": 25.192}
+        block, warn = server.disk_guard("h264", "hd", ".")
+        assert not block and warn and "남지 않았" in warn
+        rec = server.RECORDERS[1]
+        folder = _tmpdir()
+        try:
+            server.record_capacity = fake
+            ok, msg = rec.start("__test__", "h264", folder, "disk", gpu="cpu")
+            assert not ok and "저장 공간" in msg
+            assert rec.status()["state"] == "idle"      # 시작 중에 갇히지 않는다
+        finally:
+            server.shutil.rmtree(folder, ignore_errors=True)
+    finally:
+        server.record_capacity = old
+
+
+def test_v190_log_file_records_ffmpeg_and_masks_stream_key():
+    """ffmpeg stderr를 logs/에 남기고, 스트림 키는 ***로 가린다."""
+    old_dir, old_file = server.LOG_DIR, server.LOG_FILE
+    with tempfile.TemporaryDirectory() as d:
+        server.LOG_DIR = Path(d)
+        server.LOG_FILE = Path(d) / "play-recoder.log"
+        try:
+            server.register_secret("super-secret-stream-key")
+            server.log_event("test", "rtmp://x/live2/super-secret-stream-key 실패")
+            text = server.LOG_FILE.read_text(encoding="utf-8")
+            assert "super-secret-stream-key" not in text
+            assert "***" in text and "[test]" in text
+            assert server.log_tail(10)
+            # 5MB를 넘으면 .1로 돌린다
+            server.LOG_FILE.write_text("x" * (server.LOG_MAX_BYTES + 10),
+                                       encoding="utf-8")
+            server.log_event("test", "rotate")
+            assert (Path(d) / "play-recoder.log.1").exists()
+            assert "rotate" in server.LOG_FILE.read_text(encoding="utf-8")
+        finally:
+            server.LOG_DIR, server.LOG_FILE = old_dir, old_file
+    # 녹화 ffmpeg의 stderr가 실제로 로그에 남는다
+    rec = server.RECORDERS[1]
+    folder = _record_for(rec, 1.5)
+    try:
+        _stop_and_cleanup(rec, folder)
+    finally:
+        if rec.status()["recording"]:
+            rec.stop()
+        server.shutil.rmtree(folder, ignore_errors=True)
+    assert server.log_tail(200), "ffmpeg 로그가 남지 않았다"
+
+
+def test_v190_failed_output_start_leaves_no_dead_entry():
+    """출력 시작이 실패하면 procs에 죽은 항목을 남기지 않는다 (예전엔 '출력 중'으로 보였다)."""
+    ok, msg = server.OUTPUTTER.start("play", "__test__", "play",
+                                     str(Path(server.BASE) / "없는파일.mp4"), 0.0)
+    assert not ok and "재생 파일" in msg
+    assert "play" not in server.OUTPUTTER.status()
+    # 실제로 죽는 명령이면 사유를 읽어 준다
+    ok, msg = server.OUTPUTTER.start("play", "__test__", "record", "", 0.0, "")
+    assert not ok and "녹화 입력 포트" in msg
+    assert "play" not in server.OUTPUTTER.status()
+
+
+def test_v190_record_status_reports_state_saving_and_hyperdeck():
+    """화면이 '저장 중'과 하이퍼덱 같이 녹화 상태를 볼 수 있게 상태에 담는다."""
+    rec = server.RECORDERS[1]
+    st = rec.status()
+    for key in ("saving", "state_label", "alert", "disk_warning", "exit_code"):
+        assert key in st, key
+    assert st["state_label"] == "녹화 대기"
+    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    status_block = src[src.index('elif u.path == "/api/record/status":'):
+                       src.index('elif u.path == "/api/logs":')]
+    assert '"saving"' in status_block and '"alerts"' in status_block
+    assert '"hyperdecks"' in status_block
+    assert src.count('elif u.path == "/api/logs":') == 1
+    html = _index_html()
+    assert 'id="alertBar"' in html and 'id="alertMsg"' in html
+    assert "function beep(times)" in html
+    assert "lastAlertId" in html                       # 같은 경고를 두 번 울리지 않는다
+    assert 'id="hyperState1"' in html and 'id="hyperState2"' in html
+    assert 'id="diskWarn1"' in html
+    assert "저장 중… (파일 마무리)" in html

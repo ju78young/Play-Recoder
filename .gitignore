@@ -22,3 +22,6 @@ hyperdeck_tmp/
 .desktop_shortcut_done
 .update-result.txt
 work/
+logs/
+*.part.mkv
+*.remux.mp4
