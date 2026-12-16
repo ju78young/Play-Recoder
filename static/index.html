@@ -9,9 +9,16 @@
 <title>플레이리스트 플레이어 · VCR</title>
 <style>
   * { box-sizing: border-box; }
+  /* v1.8.4: 1600×900을 기준 화면으로 잡고 화면 크기에 맞춰 통째로 비율만 키우거나 줄인다.
+     큰 모니터에서도 카드·탭·글자 위치가 스크린샷과 같은 비율로 보인다.
+     창이 작으면(휴대폰·작은 창) JS가 uiscale을 빼서 예전 반응형 배치를 그대로 쓴다. */
+  html { background:#eef1f6; }
+  :root { --refh:100dvh; --chrome:150px; --ui-zoom:1; }
   body { margin:0; font-family:"Malgun Gothic","Apple SD Gothic Neo",sans-serif;
          background:#eef1f6; color:#1c2433; }
-  header { display:flex; align-items:center; gap:14px; padding:12px 18px;
+  body.uiscale { width:1600px; min-height:900px; margin:0 auto; --refh:900px; }
+  header { display:flex; align-items:center; gap:14px;
+           padding:12px max(14px, calc((100% - 1920px) / 2 + 14px));
            background:#fff; border-bottom:1px solid #d8dee9; }
   header h1 { font-size:22px; margin:0; }
   .appicon { width:48px; height:48px; border-radius:10px; flex:0 0 auto;
@@ -128,7 +135,8 @@
   .check { display:flex; gap:8px; align-items:center; font-size:16px; margin-top:12px; }
   .check input { width:20px; height:20px; }
   #msg { min-height:22px; font-size:15px; margin-top:8px; color:#33415e; }
-  .tabs { display:flex; gap:8px; padding:12px 14px 0; }
+  .tabs { display:flex; gap:8px; padding:12px 14px 0; max-width:1920px; margin:0 auto;
+          box-sizing:border-box; width:100%; }
   .tabs button { font-size:20px; font-weight:700; padding:13px 34px; border:1px solid #c4cede;
                  border-bottom:0; border-radius:12px 12px 0 0; background:#dfe6f2; cursor:pointer; }
   .tabs button.on { background:#fff; color:#2563eb; }
@@ -211,16 +219,16 @@
   .vcr button,.row button,.wide{min-height:48px}
   #list .del{min-width:36px;min-height:40px}
   video{max-height:62vh;object-fit:contain}
-  #video{height:min(32dvh,380px);object-fit:contain}
+  #video{height:min(calc(var(--refh) * 0.32),380px);object-fit:contain}
   @media (max-width:900px){.left,.right{order:initial;width:100%}}
   /* 녹화 탭: 좌측 목록 없이 전체 폭 2단 (1단 미리보기 2개 고정, 2단 버튼·설정만 스크롤) */
-  #pageRec{flex-direction:column;height:calc(100dvh - 138px);overflow:hidden;padding-top:8px}
+  #pageRec{flex-direction:column;height:calc(var(--refh) - var(--chrome) - 9px);overflow:hidden;padding-top:8px}
   .recfull{width:100%;min-width:0;height:100%;min-height:0;
            display:flex;flex-direction:column}
   .rec-preview{flex:0 0 auto}
   .rec-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;
               overscroll-behavior:contain;padding-right:4px;padding-bottom:14px}
-  .recfull .previewpane video{height:min(15.5dvh,165px);object-fit:contain}
+  .recfull .previewpane video{height:min(calc(var(--refh) * 0.155),165px);object-fit:contain}
   .rec-preview{padding:10px 12px;margin-bottom:10px!important}
   .rec-preview>h2{font-size:18px;margin-bottom:6px}
   .rec-preview .previewpane{padding:8px 10px}
@@ -347,7 +355,7 @@
   /* 재생 탭 3단: 플레이리스트 | 파일 탐색기 | 미리보기 */
   #pagePlay.on{display:grid;grid-template-columns:minmax(300px,var(--col1,36%)) 14px minmax(240px,var(--col2,24%)) 14px minmax(340px,1fr);
                grid-template-rows:minmax(0,1fr);
-               gap:0 8px;align-items:stretch;height:calc(100dvh - 150px);min-height:560px}
+               gap:0 8px;align-items:stretch;height:calc(var(--refh) - var(--chrome) - 28px);min-height:560px}
   /* 손잡이가 화면 높이만큼 길면 행 전체가 밀려나 세 단 높이가 어긋난다 */
   #pagePlay .splitter{height:auto;position:static;align-self:stretch}
   /* 3단 높이 맞추기: 세 단 카드가 같은 높이, 목록이 남은 높이를 채움 */
@@ -418,7 +426,7 @@
   #explorerSearch{width:100%;font-size:15px;padding:10px;margin-top:8px;
     border:1px solid #b9c4d8;border-radius:9px}
   #explorerList{list-style:none;margin:10px 0 0;padding:0;overflow:auto;
-    height:calc(100dvh - 475px);min-height:300px;border:1px solid #d8dee9;
+    height:calc(var(--refh) - 475px);min-height:300px;border:1px solid #d8dee9;
     border-radius:10px;background:#fbfcfe}
   #explorerList li{display:flex;gap:9px;align-items:center;padding:9px 10px;
     border-bottom:1px solid #e5eaf2;cursor:pointer;user-select:none}
@@ -481,7 +489,7 @@
   .thumb.empty{background:#e2e8f0;color:#94a3b8}
 
   /* 녹화 탭: 좌측 CH1·CH2 위아래 / 우측 큰 미리보기·유튜브 송출·코덱 */
-  #pageRec{height:calc(100dvh - 138px);overflow:hidden;padding-top:8px}
+  #pageRec{height:calc(var(--refh) - var(--chrome) - 9px);overflow:hidden;padding-top:8px}
   .recfull{height:100%}
   .rec-layout{display:grid;grid-template-columns:minmax(520px,46%) minmax(560px,1fr);
               gap:14px;height:100%;min-height:0}
@@ -519,7 +527,7 @@
   .rec-mainpreview{padding:12px}
   .rec-mainpreview>h2{display:flex;align-items:center;gap:9px;font-size:20px;margin-bottom:8px}
   .mainpreview-note{font-size:14px;color:#5b6b8c;font-weight:700}
-  #recPreviewMain{height:min(38dvh,380px);max-height:none;object-fit:contain}
+  #recPreviewMain{height:min(calc(var(--refh) * 0.38),380px);max-height:none;object-fit:contain}
   .mainpreview-empty{position:absolute;inset:0;display:flex;align-items:center;
                      justify-content:center;text-align:center;color:#c6d2ea;
                      font-size:18px;font-weight:700;padding:24px;pointer-events:none}
@@ -552,7 +560,7 @@
 
   /* 쇼츠메이커처럼 깔끔하게: 밝은 배경 + 흰 카드 + 연한 카드 머리 + 남색 제목 */
   body{background:#eef2f7;color:#1e232b;font-family:"맑은 고딕","Malgun Gothic","Apple SD Gothic Neo",sans-serif}
-  header{background:#0d3c6b;border-bottom:0;padding:10px 18px}
+  header{background:#0d3c6b;border-bottom:0;padding:10px max(14px, calc((100% - 1920px) / 2 + 14px))}
   header h1{color:#fff;font-size:20px}
   header .creator{color:#dbe7f5}
   .pill{background:rgba(255,255,255,.16);color:#eaf2fb}
@@ -560,7 +568,7 @@
   .verpill{background:rgba(255,255,255,.16);color:#fff}
   #btnUpdateCheck{background:#fff;color:#0d3c6b;border:0}
   .clock{background:rgba(0,0,0,.28)}
-  .tabs{padding:12px 14px 0;gap:6px}
+  .tabs{padding:12px 14px 0;gap:6px;max-width:1920px;margin:0 auto;width:100%;box-sizing:border-box}
   .tabs button{background:#dbe5f1;color:#33475f;border:1px solid #c7d2e0;border-bottom:0;
                border-radius:9px 9px 0 0;font-size:18px;padding:11px 30px}
   .tabs button.on{background:#fff;color:#0d3c6b;box-shadow:inset 0 3px 0 #1565c0}
@@ -656,7 +664,7 @@
   .drop.over{background:#dbeafe;border-color:#1565c0}
 
   /* 녹화·하이퍼덱 탭: 2단 너비 조절 + 화면 고정(스크롤 없음) */
-  #pageRec,#pageHyper{height:calc(100dvh - 138px);overflow:hidden}
+  #pageRec,#pageHyper{height:calc(var(--refh) - var(--chrome) - 9px);overflow:hidden}
   .rec-layout{grid-template-columns:minmax(380px,var(--recCol,46%)) 14px minmax(380px,1fr);
               gap:0 4px;height:100%}
   .rec-left,.rec-right{overflow:hidden;min-height:0;padding-right:0;padding-bottom:0}
@@ -719,7 +727,7 @@
   .rec-left .srckinds button{min-height:32px}
   #pageRec .capacity .grid{gap:4px 12px}
   @media (max-width:1180px){
-    #pageRec,#pageHyper{height:calc(100dvh - 138px);overflow:hidden}
+    #pageRec,#pageHyper{height:calc(var(--refh) - var(--chrome) - 9px);overflow:hidden}
     .rec-layout{grid-template-columns:minmax(320px,var(--recCol,46%)) 14px minmax(320px,1fr);height:100%}
     .rec-left,.rec-right{overflow:hidden}
   }
@@ -851,7 +859,7 @@
     #pagePlay .vcr-transport,#pagePlay .vcr-deck{grid-template-columns:repeat(3,minmax(0,1fr))}
   }
   /* ⚙ 설정 탭 */
-  #pageSettings.on{display:block;height:calc(100dvh - 150px);overflow-y:auto;
+  #pageSettings.on{display:block;height:calc(var(--refh) - var(--chrome) - 28px);overflow-y:auto;
     padding:10px 14px 24px;overscroll-behavior:contain}
   .settingsgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(520px,1fr));
     gap:14px;align-items:start;max-width:1920px;margin:0 auto}
@@ -861,7 +869,7 @@
   .rec-settings-hint{margin-top:8px;font-size:13px}
   /* 하이퍼덱 탭 (v1.8.3): 녹화 탭처럼 왼쪽에 미리보기 2대를 위아래로 크게 두고,
      오른쪽에 연결 설정·파일 전송을 두어 따로 스크롤한다. */
-  #pageHyper.on{display:flex;height:calc(100dvh - 150px);overflow:hidden;
+  #pageHyper.on{display:flex;height:calc(var(--refh) - var(--chrome) - 28px);overflow:hidden;
     padding:10px 14px 0;flex-direction:column}
   #pageHyper .hyperwrap{flex:1 1 auto;height:auto;min-height:0;width:100%;display:flex}
   .hyper-layout{display:grid;height:100%;min-height:0;width:100%;
@@ -910,19 +918,22 @@
      높이는 남는 공간에 맞춰 폭을 줄여 16:9를 유지하고, 아래에 큰 VCR 버튼을 둘다. */
   #pagePlay .left>.card>.previewwrap{flex:0 0 auto;min-height:0;
     align-items:center;justify-content:center}
-  #pagePlay .videobox{flex:0 1 auto;width:min(100%,calc((100dvh - 520px) * 16 / 9));
+  #pagePlay .videobox{flex:0 1 auto;width:min(100%,calc((var(--refh) - 520px) * 16 / 9));
     height:auto;aspect-ratio:16/9;align-self:center;min-width:0}
   #pagePlay .previewwrap .sidemeter{align-self:stretch}
-  /* 플레이리스트 위 큰 스탠바이 버튼: 준비 중에는 빨간색 */
-  .plstandby{display:flex;gap:10px;align-items:center;margin:8px 0 10px}
-  #pagePlay #btnStandby{flex:1;min-height:58px;font-size:21px;font-weight:900;
-    letter-spacing:-.3px;border:2px solid #f59e0b;border-radius:12px;
+  /* v1.8.4: 스탠바이 버튼을 플레이리스트 상단 헤더 줄로 올렸다 (아래 한 줄이 없어져 목록이 더 보인다) */
+  #pagePlay .playlist-title-row{display:flex;align-items:center;gap:8px;flex-wrap:nowrap;min-height:56px}
+  #pagePlay .playlist-title-row h2{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #pagePlay .playlist-title-row .codecbadge{flex:0 0 auto;margin-left:0}
+  .plstandby-note{display:none;flex:0 1 auto;min-width:0;max-width:22%;font-size:12px;font-weight:800;
+    color:#65717f;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .plstandby-note.on{display:block;color:#dc2626}
+  #pagePlay #btnStandby{flex:0 0 auto;min-height:40px;padding:0 12px;font-size:16px;font-weight:900;
+    letter-spacing:-.3px;border:2px solid #f59e0b;border-radius:10px;white-space:nowrap;
     background:#fff7ed;color:#b45309;cursor:pointer}
   #pagePlay #btnStandby:hover{background:#ffedd5}
   #pagePlay #btnStandby.on{background:#dc2626;border-color:#dc2626;color:#fff;
     box-shadow:0 0 0 3px rgba(220,38,38,.25)}
-  .plstandby-note{font-size:13px;font-weight:800;color:#65717f;line-height:1.25;max-width:46%}
-  .plstandby-note.on{color:#dc2626}
   /* VCR: 남는 높이를 버튼에 쓴다 (2줄 6+5, 58px 높이) */
   #pagePlay .vcr{padding:14px;gap:10px;margin-top:12px}
   #pagePlay .vcr .lbl{margin-bottom:2px}
@@ -948,6 +959,22 @@
   @media (max-width:760px){
     #pagePlay .vcr-deck{grid-template-columns:repeat(3,minmax(0,1fr))}
   }
+
+  /* ===================== v1.8.4 ===================== */
+  /* 파일 탐색기: 파일 목록을 헤더 바로 아래로 올리고, 경로·검색·추가 버튼은 목록 아래로 내린다.
+     목록이 플레이리스트 첫 행과 같은 높이에서 시작하도록 폴더 줄(exbar)을 plhead와 같은 모양으로 둡니다. */
+  #pagePlay .explorer>.card>h2{display:flex;align-items:center;gap:8px;min-height:56px;margin:-2px -2px 10px}
+  #pagePlay .explorer .exbar{display:flex;align-items:center;gap:8px;flex:0 0 auto;margin-top:10px;
+    padding:9px 10px;min-height:35px;background:#e3ecf7;color:#0d3c6b;
+    border-radius:7px 7px 0 0;font-size:14px;font-weight:700}
+  #pagePlay .explorer .exbar .exfolder{flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;
+    text-overflow:ellipsis;font-family:Consolas,monospace;font-size:13px;letter-spacing:-.3px}
+  #pagePlay .explorer .exbar .excount{flex:0 0 auto;font-size:13px;font-weight:800;color:#3b5a7f;white-space:nowrap}
+  #pagePlay #explorerList{margin:0;flex:1 1 auto;height:auto;min-height:160px}
+  #pagePlay .explorer .pathrow{margin-top:10px}
+  #pagePlay .explorer .drop{margin-top:8px}
+  /* 안내 문구는 잘리지 않고 두세 줄로 다 보이게 (목록이 남는 높이를 차지한다) */
+  #pagePlay .right .note,#pagePlay .explorer .note{max-height:none;overflow-y:visible;line-height:1.45}
 </style>
 </head>
 <body>
@@ -1023,11 +1050,9 @@
   <aside class="right">
     <div class="card">
       <div class="playlist-title-row"><h2>플레이리스트 (1채널 재생 송출)</h2>
-        <button class="codecbadge" id="codecBadge" title="누르면 녹화 탭 코덱 설정으로 이동합니다">H.264</button></div>
-      <div class="plstandby">
-        <button id="btnStandby" class="standbybig" title="선택한 클립(없으면 지금 클립)의 첫 화면을 띄워 재생 준비 상태로 둡니다. 준비 중에는 빨간색이 됩니다.">⏸ 스탠바이</button>
         <span class="plstandby-note" id="standbyNote">선택한 클립을 첫 화면에서 대기</span>
-      </div>
+        <button class="codecbadge" id="codecBadge" title="누르면 녹화 탭 코덱 설정으로 이동합니다">H.264</button>
+        <button id="btnStandby" class="standbybig" title="선택한 클립(없으면 지금 클립)의 첫 화면을 띄워 재생 준비 상태로 둡니다. 준비 중에는 빨간색이 됩니다.">⏸ 스탠바이</button></div>
       <div class="plhead"><span>번호</span><span>썸네일</span><span>파일명</span><span>길이</span><span title="지금 기준으로 이 클립이 시작되는 예정 시각">예정 시작</span><span>상태</span><span>방식</span><span></span></div><ul id="list"></ul>
       <div class="summary"><span class="nowclock" id="sumNow" title="현재 시각">현재 --:--:--</span><span id="sumCount">0개</span><span id="sumTotal">전체 0:00:00</span><span id="sumLeft">남은 목록 0:00:00</span><span id="sumEndClock" title="지금 시간 기준으로 목록이 끝나는 예정 시각">종료 예정 --:--:--</span></div>
       <div class="bulkrow" aria-label="재생 방식 일괄 적용">
@@ -1040,11 +1065,8 @@
         <span class="lbl">선택 항목</span>
         <button id="btnSelExclude" title="목록에서 고른 항목을 재생에서 제외하거나, 제외된 항목을 다시 재생에 넣습니다 (재생/다음 버튼과 따로 동작)">⏭ 제외 / 해제</button>
       </div>
-      <div class="note">탐색기에서 끌어다 넣기 (재생 중에도 가능) · 끌어서 순서 변경 · 두 번 눌러 재생 ·
-        항목을 <b>한 번 눌러 선택</b>하고 <b>제외 / 해제</b> 버튼을 누르면 그 항목만 <b>재생에서 제외</b>됩니다 (제외된 항목을 다시 선택해 누르면 해제) ·
-        <b>다음</b>·<b>이전</b>은 제외된 항목을 건너뛰기만 하고 제외를 풀지 않습니다 ·
-        항목마다 <b>연속</b>(다음 파일 자동 재생) / <b>멈춤</b>(끝나면 끝 화면에서 일시정지) 선택 ·
-        목록 행의 <b>길이 -1초/+1초</b>로 재생 길이 조절 · 목록은 스크롤됩니다 · <b>예정 시작</b>은 현재 시각 기준으로 각 클립이 시작되는 시각입니다 (멈춤 항목 뒤는 수동 재생이라 시각 대신 표시)</div>
+      <div class="note" title="탐색기에서 끌어다 넣기(재생 중에도 가능) · 끌어서 순서 변경 · 두 번 눌러 재생 · 항목을 한 번 선택하고 [제외/해제]를 누르면 그 항목만 재생에서 제외되고 다시 누르면 해제됩니다 · 다음·이전은 제외된 항목을 건너뛰기만 함 · 항목마다 연속(다음 파일 자동 재생) / 멈춤(끝 화면에서 일시정지) 선택 · 목록 행의 길이 -1초/+1초로 재생 길이 조절 · 예정 시작은 현재 시각 기준으로 각 클립이 시작되는 시각">탐색기에서 끌어다 넣기 · 끌어서 순서 변경 · 두 번 눌러 재생 · 한 번 선택하고 <b>제외 / 해제</b>로 그 항목만 재생에서 빼기 ·
+        <b>다음</b>·<b>이전</b>은 제외된 항목을 건너뛰기만 함 · 항목마다 <b>연속</b>/<b>멈춤</b> · 행의 <b>길이 -1초/+1초</b> · <b>예정 시작</b>은 현재 시각 기준</div>
       <label class="f">플레이리스트 저장 / 불러오기</label>
       <div class="row" style="flex-wrap:wrap">
         <input type="text" id="plName" placeholder="목록 이름" style="flex:1 1 120px">
@@ -1058,6 +1080,11 @@
   <aside class="explorer">
     <div class="card">
       <h2>📁 파일 탐색기</h2>
+      <div class="exbar" id="exBar" title="지금 보고 있는 폴더">
+        <span class="exfolder" id="exFolder">폴더를 고르세요</span>
+        <span class="excount" id="exCount"></span>
+      </div>
+      <ul id="explorerList" aria-label="폴더 안 파일 목록"></ul>
       <div class="pathrow">
         <button id="btnExplorerUp" title="상위 폴더">⬆ 상위</button>
         <input type="text" id="folder" placeholder="폴더 경로 예: D:\영상" aria-label="탐색기 폴더 경로">
@@ -1070,11 +1097,9 @@
         <button id="btnExplorerAddAll">폴더 파일 모두 추가</button>
         <button id="btnExplorerRefresh">새로고침</button>
       </div>
-      <ul id="explorerList" aria-label="폴더 안 파일 목록"></ul>
-      <div class="note">파일을 왼쪽 플레이리스트로 끌어다 놓으면 그 위치에 들어갑니다.
-        여러 파일은 Ctrl을 누른 채 골라 한 번에 끌 수 있습니다.
-        폴더는 눌러서 들어가고, 파일은 두 번 눌러 바로 추가합니다. 위 바로가기 버튼으로 기본 폴더에 바로 갈 수 있습니다.
-        플레이리스트 안에서도 끌어서 순서를 바꿀 수 있습니다.</div>
+      <div class="note" title="파일을 왼쪽 플레이리스트로 끌어다 놓으면 그 위치에 들어갑니다. 여러 파일은 Ctrl을 누른 채 골라 한 번에 끌 수 있습니다. 폴더는 눌러서 들어가고, 파일은 두 번 눌러 바로 추가합니다. 아래 바로가기 버튼으로 기본 폴더에 바로 갈 수 있고, 플레이리스트 안에서도 끌어서 순서를 바꿀 수 있습니다.">파일을 왼쪽 플레이리스트로 끌어다 놓으면 그 위치에 들어갑니다 ·
+        여러 파일은 Ctrl을 누른 채 골라 한 번에 끌기 ·
+        폴더는 눌러서 열고 파일은 두 번 눌러 추가</div>
       <div class="drop" id="drop">윈도우 탐색기에서 파일을 끌어다 플레이리스트나 여기에 놓아도 됩니다</div>
     </div>
   </aside>
@@ -1506,6 +1531,37 @@
 <div id="ctxMenu" role="menu"></div>
 <script>
 const $ = id => document.getElementById(id);
+/* v1.8.4: 어떤 모니터에서도 스크린샷과 같은 배치로 보이게,
+   1600×900 화면을 기준으로 잡고 창 크기에 맞춰 화면 전체를 비율만 바꾼다.
+   (2560×1440이면 1.6배, 1920×1080이면 1.2배 — 위치·비율은 그대로, 크기만 커진다)
+   창이 작으면(휴대폰·작은 창) 배율을 쓰지 않고 예전 반응형 배치를 그대로 쓴다. */
+const UI_REF_W = 1600, UI_REF_H = 900;
+let uiZoom = 1;
+function fitChrome(){
+  const hd = document.querySelector("header"), tb = document.querySelector(".tabs");
+  const h = (hd ? hd.offsetHeight : 68) + (tb ? tb.offsetHeight : 60);
+  document.documentElement.style.setProperty("--chrome", h + "px");
+  /* 탐색기 폴더 줄·목록이 플레이리스트 열 제목줄(plhead)과 같은 높이에서 시작하게 맞춘다 */
+  const ph = document.querySelector("#pagePlay .plhead"), eb = $("exBar");
+  if (ph && eb && ph.offsetHeight > 0) eb.style.minHeight = ph.offsetHeight + "px";
+}
+function fitUi(){
+  const canZoom = !!(window.CSS && CSS.supports && CSS.supports("zoom", "1.2"));
+  /* 스크롤바가 생기는 탭(녹화·설정)에서도 가로로 넘치지 않게, 스크롤바를 뺀 실제 보이는 폭으로 맞춘다 */
+  const de = document.documentElement;
+  const vw = de.clientWidth || innerWidth, vh = de.clientHeight || innerHeight;
+  const s = Math.min(vw / UI_REF_W, vh / UI_REF_H);
+  const use = canZoom && s >= 0.78 && s <= 3;
+  uiZoom = use ? Math.round(s * 1000) / 1000 : 1;
+  document.body.classList.toggle("uiscale", use);
+  document.body.style.zoom = use ? String(uiZoom) : "";
+  document.documentElement.style.setProperty("--ui-zoom", String(uiZoom));
+  fitChrome();
+}
+addEventListener("resize", fitUi);
+addEventListener("orientationchange", fitUi);
+fitUi();
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(fitUi);
 /* 재생 화면은 <video> 두 개(A/B)를 겹쳐 둔다. 다음 클립을 반대쪽에 미리 받아 두었다가
    넘어갈 때 바로 바꿔 끼우면, 소스를 바꾸느라 생기는 검은 화면이 끼지 않는다. */
 const videoA = $("video");
@@ -1756,8 +1812,10 @@ function showCtxMenu(i, x, y){
   });
   menu.classList.add("on");
   const r = menu.getBoundingClientRect();
-  menu.style.left = Math.min(x, innerWidth - r.width - 8) + "px";
-  menu.style.top = Math.min(y, innerHeight - r.height - 8) + "px";
+  /* 화면 배율(zoom)이 걸려 있으면 위치 좌표도 같은 비율로 나눠 준다 */
+  const z = uiZoom || 1;
+  menu.style.left = (Math.min(x, innerWidth - r.width - 8) / z) + "px";
+  menu.style.top = (Math.min(y, innerHeight - r.height - 8) / z) + "px";
 }
 document.addEventListener("click", e => {
   if (!e.target.closest("#ctxMenu")) hideCtxMenu();
@@ -2106,9 +2164,8 @@ function renderStandbyTag(){
   if (sb) sb.classList.toggle("on", !!on);
   const note = $("standbyNote");
   if (note) {
-    note.textContent = on
-      ? "⏸ " + items[standbyIdx].name + " 첫 화면 대기 중"
-      : "선택한 클립을 첫 화면에서 대기";
+    note.textContent = on ? "⏸ 대기 중" : "선택한 클립을 첫 화면에서 대기";
+    note.title = on ? items[standbyIdx].name + " 첫 화면에서 대기 중" : "";
     note.classList.toggle("on", !!on);
   }
 }
@@ -2682,6 +2739,17 @@ function renderExplorer(){
   const q = $("explorerSearch").value.trim().toLowerCase();
   const dirs = explorerData.dirs.filter(d => !q || d.name.toLowerCase().includes(q));
   const files = explorerData.files.filter(f => !q || f.name.toLowerCase().includes(q));
+  /* v1.8.4: 목록 위에 지금 보고 있는 폴더와 개수를 보여 준다 */
+  const bar = $("exFolder"), cnt = $("exCount");
+  if (bar) {
+    bar.textContent = explorerData.folder || "폴더를 고르세요";
+    bar.title = explorerData.folder || "";
+  }
+  if (cnt) {
+    cnt.textContent = explorerData.folder || explorerData.dirs.length || explorerData.files.length
+      ? (dirs.length ? dirs.length + "개 폴더 · " : "") + files.length + "개 파일"
+      : "";
+  }
   if (!dirs.length && !files.length) {
     const li = document.createElement("li");
     li.className = "empty";
@@ -2775,6 +2843,9 @@ async function explore(folder){
     msg(d.error);
     explorerData = d;
     renderExplorerShortcuts(d.shortcuts);
+    const bar = $("exFolder");
+    if (bar) { bar.textContent = d.folder || "폴더를 고르세요"; bar.title = d.folder || ""; }
+    const cnt = $("exCount"); if (cnt) cnt.textContent = "";
     ul.innerHTML = '<li class="empty"></li>';
     ul.firstChild.textContent = d.error + " 위 바로가기 버튼을 눌러 보세요.";
     return;
@@ -3284,6 +3355,8 @@ function showTab(name){
   $("tabSettings").classList.toggle("on", name === "settings");
   if (name === "hyper") { pollHyperDeck(); enterHyperTab(); }
   else leaveHyperTab();
+  /* 탭마다 스크롤바 유무가 달라 보이는 폭이 바뀌므로 배율을 다시 맞춘다 */
+  if (typeof fitUi === "function") fitUi();
 }
 $("tabPlay").onclick = () => showTab("play");
 $("tabRec").onclick = () => showTab("rec");

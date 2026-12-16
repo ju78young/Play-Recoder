@@ -738,8 +738,11 @@ def test_standby_and_context_menu():
     assert "function showCtxMenu(i, x, y)" in html
     assert "⏸ 스탠바이 (첫 화면 대기)" in html
     assert "function skipItem(i)" in html
-    # 글자 압축 zoom은 쓰지 않는다
-    assert "(100 / zoom)" not in html and "style.zoom" not in html
+    # 글자 압축(fitFixedPages)은 쓰지 않는다. v1.8.4의 화면 배율은 1600×900 기준을 비율로만 키우는 방식
+    assert "fitFixedPages" not in html
+    assert "const UI_REF_W = 1600, UI_REF_H = 900;" in html
+    assert "const s = Math.min(vw / UI_REF_W, vh / UI_REF_H);" in html
+    assert "const vw = de.clientWidth || innerWidth, vh = de.clientHeight || innerHeight;" in html
 
 
 def test_preview_time_total_remain_and_one_click_update():
@@ -781,9 +784,9 @@ def _index_html():
     return (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
 
 
-def test_app_version_is_1_8_3():
-    assert server.APP_VERSION == "1.8.3"
-    assert 'PLAYRECODER_VERSION", "1.8.3"' in (
+def test_app_version_is_1_8_4():
+    assert server.APP_VERSION == "1.8.4"
+    assert 'PLAYRECODER_VERSION", "1.8.4"' in (
         Path(server.BASE) / "server.py").read_text(encoding="utf-8")
 
 
@@ -896,8 +899,9 @@ def test_v182_settings_tab_and_simplified_rec_tab():
     assert "3번 · 녹화 입력 1 (CH1)" in settings
     assert "4번 · 녹화 입력 2 (CH2)" in settings
     assert "📺 SDI 실제 출력" in settings and "🖥 모니터용 출력" in settings
-    # 설정 탭은 스크롤, 코드 바는 카드 전체 폭
-    assert "#pageSettings.on{display:block;height:calc(100dvh - 150px);overflow-y:auto" in html
+    # 설정 탭은 스크롤, 코드 바는 카드 전체 폭 (높이는 화면 배율에 맞춰 계산)
+    assert ("#pageSettings.on{display:block;height:calc(var(--refh) - var(--chrome) - 28px);"
+            "overflow-y:auto") in html
     assert ".settingsgrid>.settingswide{grid-column:1/-1}" in html
 
 
@@ -1024,12 +1028,12 @@ def test_v183_playlist_top_standby_red_and_sel_exclude():
     html = _index_html()
     play = _section(html, 'id="pagePlay"', 'id="pageRec"')
     playlist = _section(play, '<div class="playlist-title-row">', 'id="plName"')
-    # 플레이리스트 카드 맨 위에 큰 스탠바이 버튼
+    # 플레이리스트 카드 상단 헤더 줄에 스탠바이 버튼 (v1.8.4: 아래 따로 줄을 없앴다)
     assert 'id="btnStandby"' in playlist
-    assert 'id="btnStandby"' in _section(playlist, 'class="plstandby"', '<div class="plhead">')
+    assert "class=\"plstandby\"" not in playlist
     assert 'id="standbyNote"' in playlist
-    assert ".plstandby{display:flex;gap:10px;align-items:center" in html
-    assert "#pagePlay #btnStandby{flex:1;min-height:58px;font-size:21px" in html
+    assert "#pagePlay #btnStandby{flex:0 0 auto;min-height:40px" in html
+    assert "#pagePlay .playlist-title-row{display:flex;align-items:center;gap:8px;flex-wrap:nowrap" in html
     # 스탠바이 중 빨간색(#dc2626) + 흰 글씨
     assert ("#pagePlay #btnStandby.on{background:#dc2626;border-color:#dc2626;color:#fff;"
             in html)
@@ -1043,7 +1047,7 @@ def test_v183_play_preview_16_9_and_big_vcr():
     html = _index_html()
     play = _section(html, 'id="pagePlay"', 'id="pageRec"')
     # 미리보기 상자: 16:9 고정 (flex:1로 세로로 늘어나 검은 띠가 생기지 않게)
-    assert ("#pagePlay .videobox{flex:0 1 auto;width:min(100%,calc((100dvh - 520px) * 16 / 9));"
+    assert ("#pagePlay .videobox{flex:0 1 auto;width:min(100%,calc((var(--refh) - 520px) * 16 / 9));"
             in html)
     assert "height:auto;aspect-ratio:16/9;align-self:center" in html
     assert "#pagePlay .previewwrap .sidemeter{align-self:stretch}" in html
@@ -1125,3 +1129,77 @@ def test_v183_hyper_and_play_layout_runtime():
     # 2단 손잡이는 두 열 사이에 있다 (미리보기 열과 설정 열)
     assert (hyper.index('class="hyper-prevcol"') < hyper.index('id="hyperSplitter"')
             < hyper.index('class="hyper-side"'))
+
+
+def test_v184_standby_inside_playlist_header():
+    """v1.8.4: 스탠바이 버튼을 플레이리스트 상단 헤더 줄로 올린다 (아래 한 줄 제거)."""
+    html = _index_html()
+    play = _section(html, 'id="pagePlay"', 'id="pageRec"')
+    title = _section(play, '<div class="playlist-title-row">', '<div class="plhead">')
+    assert 'id="btnStandby"' in title
+    assert 'id="standbyNote"' in title
+    assert 'id="codecBadge"' in title
+    # 제목 → 상태 문구 → 코덱 → 스탠바이 버튼 순서로 한 줄에
+    assert (title.index("플레이리스트 (1채널 재생 송출)")
+            < title.index('id="standbyNote"') < title.index('id="codecBadge"')
+            < title.index('id="btnStandby"'))
+    # 예전의 따로 선 줄(plstandby)은 없어졌다
+    assert 'class="plstandby"' not in play
+    assert ".plstandby{display:flex" not in html
+    # 준비 중에는 빨간색 그대로, 상태 문구는 짧게 (파일 이름은 title·미리보기 태그에)
+    assert "#pagePlay #btnStandby.on{background:#dc2626;border-color:#dc2626;color:#fff;" in html
+    assert 'note.textContent = on ? "⏸ 대기 중" : "선택한 클립을 첫 화면에서 대기";' in html
+    assert 'note.title = on ? items[standbyIdx].name + " 첫 화면에서 대기 중" : "";' in html
+    # 헤더 줄과 탐색기 제목줄 높이를 같게 두어 두 목록이 나란히 시작한다
+    assert ("#pagePlay .playlist-title-row{display:flex;align-items:center;gap:8px;"
+            "flex-wrap:nowrap;min-height:56px}") in html
+    assert "#pagePlay .explorer>.card>h2{display:flex;align-items:center;gap:8px;min-height:56px" in html
+
+
+def test_v184_explorer_file_list_on_top():
+    """v1.8.4: 파일 목록을 헤더 아래로 올리고 경로·검색·추가 버튼은 목록 아래로 내린다."""
+    html = _index_html()
+    play = _section(html, 'id="pagePlay"', 'id="pageRec"')
+    ex = _section(play, '<aside class="explorer">', '</main>')
+    assert ex.index('id="exBar"') < ex.index('id="explorerList"')
+    for below in ('class="pathrow"', 'id="explorerShortcuts"', 'id="explorerSearch"',
+                  'id="btnExplorerAdd"', 'id="btnExplorerAddAll"', 'id="btnExplorerRefresh"',
+                  'id="drop"'):
+        assert ex.index('id="explorerList"') < ex.index(below), below
+    # 폴더 줄은 플레이리스트 열 제목줄(plhead)과 같은 모양·같은 높이
+    assert ("#pagePlay .explorer .exbar{display:flex;align-items:center;gap:8px;flex:0 0 auto;"
+            "margin-top:10px;") in html
+    assert 'eb.style.minHeight = ph.offsetHeight + "px";' in html
+    # 목록은 남는 높이를 다 쓰고, 위 여백 없이 열 제목줄 바로 아래에서 시작
+    assert "#pagePlay #explorerList{margin:0;flex:1 1 auto;height:auto;min-height:160px}" in html
+    # 지금 폴더와 파일 개수를 목록 위에 보여 준다
+    assert 'bar.textContent = explorerData.folder || "폴더를 고르세요";' in html
+    assert 'files.length + "개 파일"' in html
+    # 안내 문구는 잘리지 않고 다 보인다
+    assert ("#pagePlay .right .note,#pagePlay .explorer .note{max-height:none;"
+            "overflow-y:visible") in html
+
+
+def test_v184_same_layout_on_large_monitors():
+    """v1.8.4: 1600×900 기준 화면을 통째로 비율 확대해 큰 모니터에서도 같은 배치."""
+    html = _index_html()
+    # 기준 화면 + 배율 (창이 작으면 예전 반응형 배치를 그대로 쓴다)
+    assert ":root { --refh:100dvh; --chrome:150px; --ui-zoom:1; }" in html
+    assert "body.uiscale { width:1600px; min-height:900px; margin:0 auto; --refh:900px; }" in html
+    assert "const UI_REF_W = 1600, UI_REF_H = 900;" in html
+    assert "const use = canZoom && s >= 0.78 && s <= 3;" in html
+    assert 'document.body.classList.toggle("uiscale", use);' in html
+    assert 'document.body.style.zoom = use ? String(uiZoom) : "";' in html
+    # 탭 줄과 헤더가 카드와 같은 폭·같은 왼쪽 선에 선다 (큰 화면에서 왼쪽으로 치우치지 않음)
+    assert (".tabs { display:flex; gap:8px; padding:12px 14px 0; max-width:1920px; "
+            "margin:0 auto;") in html
+    assert "padding:10px max(14px, calc((100% - 1920px) / 2 + 14px))" in html
+    # 각 탭 높이는 화면(기준) 높이에서 실제 헤더+탭 높이를 뺀 값 → 어긋나지 않는다
+    assert "height:calc(var(--refh) - var(--chrome) - 28px);min-height:560px}" in html
+    assert 'document.documentElement.style.setProperty("--chrome", h + "px");' in html
+    assert "calc(var(--refh) - var(--chrome) - 9px)" in html
+    # 탭을 바꿔 스크롤바가 생겨도 가로로 넘치지 않게 배율을 다시 맞춘다
+    assert 'if (typeof fitUi === "function") fitUi();' in html
+    # 배율이 걸려도 좌표가 어긋나지 않게 우클릭 메뉴 위치를 나눠 준다
+    assert 'menu.style.left = (Math.min(x, innerWidth - r.width - 8) / z) + "px";' in html
+    assert 'menu.style.top = (Math.min(y, innerHeight - r.height - 8) / z) + "px";' in html
