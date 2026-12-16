@@ -3,7 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="icon" href="data:,">
+<link rel="icon" type="image/png" href="/icon.png">
+<link rel="shortcut icon" href="/favicon.ico">
+<link rel="apple-touch-icon" href="/icon.png">
 <title>플레이리스트 플레이어 · VCR</title>
 <style>
   * { box-sizing: border-box; }
@@ -12,6 +14,8 @@
   header { display:flex; align-items:center; gap:14px; padding:12px 18px;
            background:#fff; border-bottom:1px solid #d8dee9; }
   header h1 { font-size:22px; margin:0; }
+  .appicon { width:48px; height:48px; border-radius:10px; flex:0 0 auto;
+             display:block; object-fit:cover; }
   .rec-ind { display:none; align-items:center; gap:8px; font-weight:700; color:#c81e1e; }
   .rec-ind.on { display:flex; }
   .rec-dot { width:16px; height:16px; border-radius:50%; background:#e02020;
@@ -626,6 +630,7 @@
 </head>
 <body>
 <header>
+  <img class="appicon" src="/icon.png" alt="UBC E-VCR" width="48" height="48">
   <h1>플레이리스트 플레이어 · 녹화 · 유튜브 송출</h1>
   <span class="creator">제작: Jang Juyoung</span>
   <div class="rec-ind" id="recInd"><span class="rec-dot"></span>녹화 중 <span id="recElapsed">00:00:00</span></div>

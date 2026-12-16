@@ -38,7 +38,7 @@ UPLOAD_DIR = BASE / "uploads"
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "1.7.3")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "1.7.4")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -1450,6 +1450,22 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        elif u.path in ("/icon.png", "/favicon.ico"):
+            # 앱 아이콘(UBC E-VCR): 화면 상단 표시 + 브라우저 탭 아이콘
+            name = "icon.png" if u.path == "/icon.png" else "favicon.ico"
+            f = STATIC / name
+            if not f.exists():
+                self._json({"error": "아이콘 파일이 없습니다."}, 404)
+                return
+            data = f.read_bytes()
+            self.send_response(200)
+            self.send_header(
+                "Content-Type",
+                "image/png" if name.endswith(".png") else "image/x-icon")
+            self.send_header("Cache-Control", "public, max-age=86400")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)

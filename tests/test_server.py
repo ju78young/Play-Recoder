@@ -625,3 +625,26 @@ def test_skip_on_stop_item_pauses_at_end_screen():
     assert "function pauseAtEndScreen()" in html
     assert "cur().stopAfter && video.src && !atEndScreen()" in html
     assert "멈춤 항목이라 끝 화면에서 멈췄습니다" in html
+
+
+def test_app_icon_files_and_screen_display():
+    root = Path(server.BASE)
+    # exe 아이콘(icon.ico): ICO 헤더 + 여러 크기 포함
+    ico = (root / "icon.ico").read_bytes()
+    assert ico[:4] == b"\x00\x00\x01\x00"
+    count = int.from_bytes(ico[4:6], "little")
+    assert count >= 6  # 16~256px
+    assert (root / "icon.png").exists()
+    # 화면 표시: 상단 아이콘 + 브라우저 탭 아이콘
+    assert (root / "static" / "icon.png").exists()
+    assert (root / "static" / "favicon.ico").read_bytes()[:4] == b"\x00\x00\x01\x00"
+    html = (root / "static" / "index.html").read_text(encoding="utf-8")
+    assert 'class="appicon" src="/icon.png"' in html
+    assert 'rel="icon" type="image/png" href="/icon.png"' in html
+    assert 'rel="shortcut icon" href="/favicon.ico"' in html
+    # 서버가 아이콘 경로를 내보낸다
+    src = (root / "server.py").read_text(encoding="utf-8")
+    assert '"/icon.png", "/favicon.ico"' in src
+    # 빌드 명령에 exe 아이콘 지정
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    assert "--icon icon.ico" in readme

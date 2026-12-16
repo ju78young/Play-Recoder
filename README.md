@@ -82,10 +82,12 @@ ffmpeg를 앱 폴더에 같이 두면 그걸 먼저 씁니다 (`ffmpeg.exe` / `f
 ## 윈도우 설치 파일 빌드
 
 PyInstaller로 단일 exe를 만들 수 있습니다.
+exe 아이콘은 저장소 루트의 `icon.ico`(UBC E-VCR)를 씁니다.
+화면 상단·브라우저 탭 아이콘은 `static/icon.png`·`static/favicon.ico`입니다.
 
 ```
 pip install pyinstaller
-pyinstaller --onefile --name PlayRecoder --add-data "static;static" server.py
+pyinstaller --onefile --name Play-Recoder --icon icon.ico --add-data "static;static" server.py
 ```
 
 맥은 `--add-data "static:static"` 으로 바꿉니다.
