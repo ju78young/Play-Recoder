@@ -14,7 +14,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install pyinstaller
-      - run: pyinstaller --onefile --name Play-Recoder --add-data "static;static" server.py
+      - run: pyinstaller --onefile --name Play-Recoder --add-data "static;static" --icon icon.ico server.py
       - name: Download ffmpeg
         shell: pwsh
         run: |
