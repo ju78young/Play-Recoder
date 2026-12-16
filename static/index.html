@@ -319,6 +319,17 @@
   #btnUpdateCheck{font-size:15px;font-weight:700;padding:9px 16px;border:1px solid #c4cede;
                   border-radius:999px;background:#eef2f8;color:#33415e;cursor:pointer;min-height:40px}
   #btnUpdateCheck:hover{background:#dbeafe}
+  /* v1.9.0: 장치 점검 결과 */
+  .devreport{margin-top:12px;font-size:15px;line-height:1.5}
+  .devreport .drow{display:flex;gap:8px;padding:7px 0;border-bottom:1px solid #e2e8f0}
+  .devreport .dkey{flex:0 0 150px;font-weight:800;color:#334155}
+  .devreport .dval{flex:1 1 auto;color:#0f172a;word-break:break-all}
+  .devreport .ok{color:#15803d;font-weight:800}
+  .devreport .bad{color:#b91c1c;font-weight:800}
+  .devreport .warnbox{margin-top:10px;padding:10px 12px;border:1px solid #f59e0b;
+    border-radius:10px;background:#fffbeb;color:#92400e;font-weight:700}
+  .devreport .okbox{margin-top:10px;padding:10px 12px;border:1px solid #86efac;
+    border-radius:10px;background:#f0fdf4;color:#166534;font-weight:700}
   /* v1.9.0: 서버가 송출하는 프로그램 화면 상태 띠 */
   .onairbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 12px;
             border:2px solid #cbd5e1;border-radius:12px;background:#f8fafc;margin-bottom:10px;
@@ -1181,7 +1192,8 @@
           <label class="f">입력 소스 (채널 1)</label>
           <div class="srckinds" id="srcKinds1">
             <button data-kind="decklink" class="on">🎥 덱링크</button>
-            <button data-kind="ndi">🌐 NDI</button>
+            <button data-kind="ndi" class="ndioff" disabled
+                    title="NDI(libndi)는 FFmpeg 4.2(2019년)에서 제거되어 최신 ffmpeg에는 없습니다. 지원 안 됨.">🌐 NDI (지원 안 됨)</button>
             <button data-kind="url">🔗 인터넷 주소</button>
             <button data-kind="test">🧪 테스트 신호</button>
           </div>
@@ -1234,7 +1246,8 @@
           <label class="f">입력 소스 (채널 2)</label>
           <div class="srckinds" id="srcKinds2">
             <button data-kind="decklink" class="on">🎥 덱링크</button>
-            <button data-kind="ndi">🌐 NDI</button>
+            <button data-kind="ndi" class="ndioff" disabled
+                    title="NDI(libndi)는 FFmpeg 4.2(2019년)에서 제거되어 최신 ffmpeg에는 없습니다. 지원 안 됨.">🌐 NDI (지원 안 됨)</button>
             <button data-kind="url">🔗 인터넷 주소</button>
             <button data-kind="test">🧪 테스트 신호</button>
           </div>
@@ -1418,6 +1431,20 @@
           <b>모니터용 출력</b>은 위에서 고른 화면(재생/녹화 입력)을 SDI로 내보냅니다.
           다시 누르면 꺼집니다. 녹화를 시작하면 모니터용 출력은 자동으로 켜지고,
           큰 미리보기 아래 CH1/CH2 버튼으로 내보낼 채널을 전환할 수 있습니다.</div>
+      </div>
+      <div class="card">
+        <h2>🧪 장치 점검 (덱링크 · ffmpeg · GPU)</h2>
+        <div class="note">덱링크를 쓰려면 <b>직접 빌드한 ffmpeg</b>가 필요합니다
+          (--enable-decklink --enable-nonfree). 배포용 일반 ffmpeg에는 덱링크가 없고,
+          라이선스 때문에 릴리즈에 넣을 수도 없습니다. 빌드 방법은
+          <b>docs/DECKLINK_SETUP.md</b> 참고.</div>
+        <label class="f">ffmpeg 경로 (비우면 앱 폴더의 ffmpeg)</label>
+        <div class="row"><input type="text" id="ffmpegPath" class="full"
+             placeholder="예: D:\\ffmpeg-decklink\\ffmpeg.exe 또는 폴더">
+          <button id="btnFfmpegPath">저장</button></div>
+        <div class="note" id="ffmpegPathMsg"></div>
+        <button class="wide" id="btnDeviceCheck">장치 점검 하기</button>
+        <div id="deviceReport" class="devreport"></div>
       </div>
       <div class="card">
         <h2>💾 녹화 저장 (장치 · 폴더 · 용량)</h2>
@@ -3297,6 +3324,60 @@ function stopProgPreview(){
   if (el){ try { el.pause(); el.removeAttribute("src"); el.load(); } catch(e) {} }
 }
 
+/* v1.9.0 3단계: 장치 점검 (ffmpeg 경로·덱링크 입출력·드라이버·포트·GPU) */
+function devRow(key, val, cls){
+  return '<div class="drow"><span class="dkey">' + key + '</span><span class="dval '
+    + (cls || "") + '">' + val + '</span></div>';
+}
+function renderDeviceReport(d){
+  const box = $("deviceReport");
+  if (!box) return;
+  if (!d || d.error){ box.innerHTML = '<div class="warnbox">점검하지 못했습니다.</div>'; return; }
+  const f = d.ffmpeg || {}, dl = d.decklink || {}, nd = d.ndi || {},
+        g = d.gpu || {}, p = d.ports || {};
+  const ys = v => v ? '<span class="ok">지원</span>' : '<span class="bad">없음</span>';
+  let h = "";
+  h += devRow("ffmpeg", escHtml(f.version || "") + '<br>'
+      + escHtml(f.path || "") + (f.custom ? ' <b>(직접 지정)</b>' : ' (앱 기본)'));
+  h += devRow("덱링크 입력", ys(dl.input) + (dl.devices && dl.devices.length
+      ? ' · ' + escHtml(dl.devices.join(", ")) : ""));
+  h += devRow("덱링크 출력", ys(dl.output));
+  h += devRow("드라이버", dl.driver === true ? '<span class="ok">Desktop Video 설치됨</span>'
+      : dl.driver === false ? '<span class="bad">설치 안 됨</span>'
+      : "확인 불가 (윈도우에서만 확인)");
+  h += devRow("NDI", '<span class="bad">지원 안 됨</span> — ' + escHtml(nd.note || ""));
+  h += devRow("포트", "1번 " + escHtml(p.port_play_out || "미배정")
+      + " · 2번 " + escHtml(p.port_monitor_out || "미배정")
+      + " · 녹화 " + escHtml(p.port_record_in || "미배정")
+      + "/" + escHtml(p.port_record_in2 || "미배정"));
+  h += devRow("GPU", escHtml(g.auto || "") + " "
+      + Object.keys(g.available || {}).filter(k => g.available[k]).join(", "));
+  if (d.problems && d.problems.length)
+    h += '<div class="warnbox">' + d.problems.map(escHtml).join("<br>") + "</div>";
+  else h += '<div class="okbox">녹화·송출에 필요한 것이 모두 준비됐습니다.</div>';
+  box.innerHTML = h;
+}
+async function runDeviceCheck(force){
+  const box = $("deviceReport");
+  if (box) box.innerHTML = '<div class="note">점검 중…</div>';
+  try {
+    const r = await fetch("/api/devices/check" + (force ? "?force=1" : ""));
+    renderDeviceReport(await r.json());
+  } catch(e) { renderDeviceReport(null); }
+}
+if ($("btnDeviceCheck")) $("btnDeviceCheck").onclick = () => runDeviceCheck(true);
+if ($("btnFfmpegPath")) $("btnFfmpegPath").onclick = async () => {
+  const r = await fetch("/api/settings", { method:"POST",
+    headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({ ffmpeg_path: $("ffmpegPath").value.trim() })});
+  const d = await r.json();
+  $("ffmpegPathMsg").textContent = d.ok
+    ? "ffmpeg 경로를 저장했습니다. 아래 장치 점검으로 확인하세요."
+    : d.message;
+  $("ffmpegPathMsg").style.color = d.ok ? "#15803d" : "#b91c1c";
+  if (d.ok) runDeviceCheck(true);
+};
+
 async function pollProgram(){
   try {
     const r = await fetch("/api/program/status");
@@ -3675,6 +3756,7 @@ async function loadPorts(){
   $("portMonitorOut").value = d.port_monitor_out || "";
   $("monitorSource").value = d.monitor_source || "program";
   if ($("progStandard")) $("progStandard").value = d.program_standard || "1080i59.94";
+  if ($("ffmpegPath")) $("ffmpegPath").value = d.ffmpeg_path || "";
   if (d.port_record_in) $("device1").value = d.port_record_in;
   if (d.port_record_in2) $("device2").value = d.port_record_in2;
 }

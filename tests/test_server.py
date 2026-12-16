@@ -1750,3 +1750,104 @@ def test_v190_program_api_and_ui_wiring():
     assert "async function pollProgram()" in html
     assert "setInterval(pollProgram, 1000);" in html
     assert "function startProgPreview()" in html
+
+
+# ==========================================================================
+# v1.9.0 3단계: 덱링크 설치 대비 (ffmpeg 경로·업데이트 보존·장치 점검·NDI·문서)
+# ==========================================================================
+
+def test_v190_custom_ffmpeg_path_is_used():
+    """설정에 지정한 덱링크용 ffmpeg를 먼저 쓴다 (폴더·실행 파일 모두)."""
+    old_file, old_ff, old_probe = server.SETTINGS_FILE, server.FFMPEG, server.FFPROBE
+    with tempfile.TemporaryDirectory(dir=str(server.BASE)) as d:
+        server.SETTINGS_FILE = Path(d) / "settings.json"
+        exe_name = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
+        custom = Path(d) / "bin" / exe_name
+        custom.parent.mkdir(parents=True)
+        custom.write_text("", encoding="utf-8")
+        try:
+            server.save_settings({"ffmpeg_path": str(Path(d) / "bin")})
+            assert server.custom_ffmpeg_path() == str(custom)
+            assert server.find_ffmpeg("ffmpeg") == str(custom)
+            server.save_settings({"ffmpeg_path": str(custom)})
+            assert server.find_ffmpeg("ffmpeg") == str(custom)
+            # 없는 경로는 무시하고 기본 ffmpeg를 쓴다
+            server.save_settings({"ffmpeg_path": str(Path(d) / "없는폴더")})
+            assert server.custom_ffmpeg_path() == ""
+            assert server.find_ffmpeg("ffmpeg") in (old_ff, server.shutil.which("ffmpeg") or "ffmpeg")
+        finally:
+            server.SETTINGS_FILE = old_file
+            server.refresh_ffmpeg()
+            assert server.FFMPEG == old_ff
+    assert server.SETTINGS_FILE == old_file
+
+
+def test_v190_update_preserves_custom_decklink_ffmpeg():
+    """업데이트가 사용자의 덱링크 ffmpeg를 일반 빌드로 덮어쓰지 않는다."""
+    old_file = server.SETTINGS_FILE
+    with tempfile.TemporaryDirectory(dir=str(server.BASE)) as d:
+        server.SETTINGS_FILE = Path(d) / "settings.json"
+        try:
+            # 기본: ffmpeg는 업데이트 대상에 포함(교체 가능)
+            assert "ffmpeg.exe" not in server.UPDATER._preserve_names()
+            server.save_settings({"ffmpeg_path": str(server.BASE)})
+            names = server.UPDATER._preserve_names()
+            assert "ffmpeg.exe" in names and "ffprobe.exe" in names
+            # 업데이트 스크립트도 그때는 ffmpeg를 되돌리는 줄을 넣는다
+            work = Path(d) / ".update"
+            work.mkdir()
+            script = server.UPDATER._write_updater_script(work, Path(d),
+                                                          os_name="nt")
+            text = script.read_text(encoding="utf-8-sig")
+            assert "ffmpeg.exe.old" in text
+            assert "Move-Item" in text
+        finally:
+            server.SETTINGS_FILE = old_file
+            server.refresh_ffmpeg()
+
+
+def test_v190_device_check_reports_everything():
+    """⚙ 설정 › 장치 점검: ffmpeg·덱링크 입출력·드라이버·포트·GPU·NDI를 한 번에."""
+    d = server.device_report(force=True)
+    for key in ("ffmpeg", "decklink", "ndi", "ports", "gpu", "problems"):
+        assert key in d, key
+    assert d["ffmpeg"]["path"]
+    assert "version" in d["ffmpeg"] and "custom" in d["ffmpeg"]
+    assert isinstance(d["decklink"]["input"], bool)
+    assert isinstance(d["decklink"]["output"], bool)
+    assert isinstance(d["decklink"]["devices"], list)
+    # 이 환경(일반 GPL 빌드)에는 덱링크가 없다 → 사유를 알려 준다
+    if not d["decklink"]["output"]:
+        assert any("덱링크" in p for p in d["problems"])
+    assert d["ndi"]["supported"] is False
+    assert "제거" in d["ndi"]["note"]
+    assert set(d["ports"]) == {"port_play_out", "port_monitor_out",
+                               "port_record_in", "port_record_in2"}
+    assert d["gpu"].get("auto")
+    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    assert 'elif u.path == "/api/devices/check":' in src
+    assert "def device_report(forces=False)" not in src
+
+
+def test_v190_ndi_marked_unsupported_in_ui():
+    """NDI는 버튼 단계에서 '지원 안 됨'으로 막는다 (눌러야 안내가 뜨는 방식 아님)."""
+    html = _index_html()
+    assert html.count('data-kind="ndi" class="ndioff" disabled') == 2
+    assert "NDI (지원 안 됨)" in html
+    assert "2019년" in html        # 왜 없는지 한 줄 설명
+    assert 'id="btnDeviceCheck"' in html and 'id="deviceReport"' in html
+    assert 'id="ffmpegPath"' in html and 'id="btnFfmpegPath"' in html
+    assert "async function runDeviceCheck(force)" in html
+    assert "function renderDeviceReport(d)" in html
+
+
+def test_v190_decklink_setup_docs_are_written():
+    """docs/DECKLINK_SETUP.md: 빌드·설치 순서·테스트 신호 절차·NDI 안내."""
+    doc = (Path(server.BASE) / "docs" / "DECKLINK_SETUP.md").read_text(encoding="utf-8")
+    for part in ("--enable-decklink", "--enable-nonfree", "Desktop Video Setup",
+                 "개별", "ffmpeg 경로", "장치 점검", "smptebars",
+                 "재배포", "NDI", "1080i59.94"):
+        assert part in doc, part
+    readme = (Path(server.BASE) / "README.md").read_text(encoding="utf-8")
+    assert "docs/DECKLINK_SETUP.md" in readme
+    assert "docs/DECKLINK_CHECKLIST.md" in readme

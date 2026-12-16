@@ -107,6 +107,16 @@ Blackmagic Desktop Video 드라이버 필요)
 - 브라우저가 안 열리면 `http://127.0.0.1:8090/` 를 직접 여세요.
 
 ffmpeg를 앱 폴더에 같이 두면 그걸 먼저 씁니다 (`ffmpeg.exe` / `ffmpeg`).
+⚙ 설정 › **ffmpeg 경로**에 직접 지정할 수도 있습니다(덱링크용 빌드를 따로 둘 때).
+
+### 덱링크 설치
+
+덱링크 입출력은 `--enable-decklink --enable-nonfree` 로 **직접 빌드한 ffmpeg**에만 들어 있습니다
+(비자유 코드라 재배포 불가 → 릴리즈에 포함하지 않습니다). 설치 순서·빌드 명령·테스트 신호로
+단자 확인하는 방법은 **[docs/DECKLINK_SETUP.md](docs/DECKLINK_SETUP.md)**,
+실기 점검표는 **[docs/DECKLINK_CHECKLIST.md](docs/DECKLINK_CHECKLIST.md)** 에 있습니다.
+
+NDI 입력은 FFmpeg 4.2(2019년)에서 제거되어 **지원하지 않습니다**(화면에 "지원 안 됨"으로 표시).
 
 ## 윈도우 설치 파일 빌드
 

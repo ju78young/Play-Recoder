@@ -58,8 +58,50 @@ OAUTH_SCOPE = "https://www.googleapis.com/auth/youtube.readonly"
 STREAM_BITRATES_KBPS = (3000, 4500, 6000, 9000, 12000)
 
 
+def custom_ffmpeg_path():
+    """설정에 저장된 ffmpeg 경로(폴더 또는 실행 파일). 없으면 빈 문자열.
+
+    덱링크는 `--enable-decklink --enable-nonfree`로 직접 빌드한 ffmpeg에만
+    들어 있어서(배포 빌드에는 없다) 사용자가 둔 ffmpeg를 골라 쓸 수 있어야 한다.
+    재배포 라이선스 문제로 저장소·릴리즈에는 nonfree ffmpeg를 넣지 않는다.
+    """
+    try:
+        path_file = globals().get("SETTINGS_FILE") or (BASE / "settings.json")
+        data = json.loads(Path(path_file).read_text(encoding="utf-8"))
+    except Exception:
+        return ""
+    path = str(data.get("ffmpeg_path") or "").strip()
+    if not path:
+        return ""
+    try:
+        p = Path(path).expanduser()
+    except Exception:
+        return ""
+    if p.is_dir():
+        exe = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
+        cand = p / exe
+        return str(cand) if cand.exists() else str(p)
+    return str(p) if p.exists() else ""
+
+
 def find_ffmpeg(name):
-    """앱 폴더에 같이 둔 ffmpeg를 먼저 찾고, 없으면 PATH에서 찾는다."""
+    """설정에 지정한 ffmpeg → 앱 폴더 → PATH 순서로 찾는다."""
+    custom = custom_ffmpeg_path()
+    if custom:
+        p = Path(custom)
+        if p.is_dir():
+            exe = name + (".exe" if os.name == "nt" else "")
+            for cand in (p / exe, p / "bin" / exe):
+                if cand.exists():
+                    return str(cand)
+        elif p.suffix.lower() in (".exe", "") or p.is_file():
+            # ffmpeg.exe를 직접 지정한 경우 이름이 다르면 같은 폴더에서 찾는다
+            if p.stem.lower() == name.lower():
+                return str(p)
+            exe = name + (".exe" if os.name == "nt" else "")
+            cand = p.parent / exe
+            if cand.exists():
+                return str(cand)
     exe = name + (".exe" if os.name == "nt" else "")
     for cand in (BASE / exe, BASE / "ffmpeg" / exe):
         if cand.exists():
@@ -69,6 +111,17 @@ def find_ffmpeg(name):
 
 FFMPEG = find_ffmpeg("ffmpeg")
 FFPROBE = find_ffmpeg("ffprobe")
+
+
+def refresh_ffmpeg():
+    """ffmpeg 경로를 다시 찾고, 그 경로로 조사한 캐시(장치·NDI·GPU)를 비운다."""
+    global FFMPEG, FFPROBE, _decklink_out_cache, _ndi_cache, _gpu_cache
+    FFMPEG = find_ffmpeg("ffmpeg")
+    FFPROBE = find_ffmpeg("ffprobe")
+    _decklink_out_cache = None
+    _ndi_cache = None
+    _gpu_cache = None
+    return FFMPEG, FFPROBE
 
 # --- 로그 파일 -------------------------------------------------------------
 # ffmpeg 오류 원문이 남아야 "왜 녹화가 멈췄는지"를 나중에 확인할 수 있다.
@@ -354,6 +407,102 @@ def explore_folder(folder=""):
     parent = str(p.parent) if p.parent != p else ""
     return {"folder": str(p), "parent": parent, "dirs": dirs, "files": files,
             "shortcuts": explorer_shortcuts()}
+
+def ffmpeg_version_text():
+    """ffmpeg 첫 줄(버전·빌드). 장치 점검에 그대로 보여 준다."""
+    try:
+        r = subprocess.run([FFMPEG, "-hide_banner", "-version"],
+                           capture_output=True, text=True, timeout=20)
+        lines = (r.stdout or "").splitlines()
+        return lines[0].strip() if lines else ""
+    except Exception as e:
+        return f"확인 실패: {e}"
+
+
+def decklink_input_supported():
+    """ffmpeg 빌드에 decklink 입력(-devices)이 있는지."""
+    try:
+        r = subprocess.run([FFMPEG, "-hide_banner", "-devices"],
+                           capture_output=True, text=True, timeout=20)
+        text = (r.stdout or "") + (r.stderr or "")
+        return bool(re.search(r"^\s*\S+\s+decklink\s", text, re.M))
+    except Exception:
+        return False
+
+
+def desktop_video_installed():
+    """윈도우에 Blackmagic Desktop Video(드라이버)가 설치돼 있는지 (알 수 없으면 None)."""
+    if os.name != "nt":
+        return None
+    roots = [os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)")]
+    for root in roots:
+        if not root:
+            continue
+        try:
+            if (Path(root) / "Blackmagic Design").is_dir():
+                return True
+        except OSError:
+            pass
+    return False
+
+
+_device_report_cache = {"at": 0.0, "data": None}
+
+
+def device_report(force=False):
+    """⚙ 설정 > 장치 점검: ffmpeg·덱링크 입출력·드라이버·포트·GPU를 한 번에 본다.
+
+    네트워크·장치 조회가 무거우므로 30초 동안 결과를 재사용한다.
+    """
+    if not force and _device_report_cache["data"] \
+            and time.time() - _device_report_cache["at"] < 30:
+        return _device_report_cache["data"]
+    settings = load_settings()
+    devices, device_note = list_decklink_devices()
+    out_ok = decklink_output_available()
+    in_ok = decklink_input_supported()
+    driver = desktop_video_installed()
+    custom = custom_ffmpeg_path()
+    problems = []
+    if not in_ok or not out_ok:
+        problems.append(
+            "이 ffmpeg에는 덱링크 입출력이 없습니다. 덱링크용으로 직접 빌드한 "
+            "ffmpeg(--enable-decklink --enable-nonfree)를 위 'ffmpeg 경로'에 "
+            "지정하면 녹화·송출이 됩니다. (배포용 일반 ffmpeg에는 넣을 수 없습니다)")
+    elif not devices:
+        problems.append(
+            "ffmpeg는 덱링크를 지원하지만 장치가 보이지 않습니다. "
+            "Blackmagic Desktop Video 설치와 카드 장착을 확인한 뒤 "
+            "'장치 다시 찾기'를 눌러 주세요.")
+    ports = {"port_play_out": settings.get("port_play_out", ""),
+             "port_monitor_out": settings.get("port_monitor_out", ""),
+             "port_record_in": settings.get("port_record_in", ""),
+             "port_record_in2": settings.get("port_record_in2", "")}
+    port_problem = validate_ports(settings)
+    if port_problem:
+        problems.append(port_problem)
+    if not all(ports.values()):
+        problems.append("포트 배정이 비어 있습니다. 4개 포트를 모두 골라 주세요.")
+    data = {
+        "ffmpeg": {"path": FFMPEG, "custom": bool(custom),
+                   "version": ffmpeg_version_text()},
+        "decklink": {"input": in_ok, "output": out_ok,
+                     "devices": devices, "note": device_note,
+                     "driver": driver},
+        "ndi": {"supported": False,
+                "note": ("NDI(libndi_newtek)는 FFmpeg 4.2(2019년)에서 완전히 "
+                         "제거되어 어떤 최신 빌드에도 없습니다. NDI 입력이 "
+                         "필요하면 NDI→SDI 변환기를 쓰거나 별도 프로그램을 "
+                         "이용해야 합니다."),
+                "available": ndi_available()},
+        "ports": ports,
+        "gpu": detect_gpu(),
+        "problems": problems,
+        "checked_at": time.time(),
+    }
+    _device_report_cache.update(at=time.time(), data=data)
+    return data
+
 
 def list_decklink_devices():
     """ffmpeg decklink 입력 장치 목록. 없으면 빈 목록 + 사유."""
@@ -3644,6 +3793,9 @@ class Handler(BaseHTTPRequestHandler):
                 "monitor": MONITOR.status(),
                 "stream": STREAMER.status(),
             })
+        elif u.path == "/api/devices/check":
+            force = q.get("force", ["0"])[0] in ("1", "true", "yes")
+            self._json(device_report(force=force))
         elif u.path == "/api/program/status":
             self._json(PROGRAM.status())
         elif u.path == "/api/program/preview":
@@ -4062,6 +4214,17 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path == "/api/settings":
             d = self._body_json()
             allowed = {k: d[k] for k in DEFAULT_SETTINGS if k in d}
+            if "ffmpeg_path" in allowed:
+                path = str(allowed["ffmpeg_path"] or "").strip()
+                if path and not Path(path).expanduser().exists():
+                    self._json({"ok": False,
+                                "message": f"ffmpeg 경로를 찾을 수 없습니다: {path}",
+                                **load_settings()})
+                    return
+                old_path = str(load_settings().get("ffmpeg_path") or "")
+                allowed["ffmpeg_path"] = path
+                if path != old_path:
+                    refresh_ffmpeg()
             merged = {**load_settings(), **allowed}
             problem = validate_ports(merged)
             if problem:
@@ -4457,6 +4620,7 @@ DEFAULT_SETTINGS = {
     "resolution": "hd",       # sd / hd / 4k
     "gpu": "auto",            # auto / nvenc / qsv / videotoolbox / cpu
     # 1번 SDI 프로그램 출력의 방송 표준 (필드 규격·프레임레이트)
+    "ffmpeg_path": "",        # 덱링크용으로 직접 빌드한 ffmpeg 경로 (폴더 또는 exe)
     "program_standard": "1080i59.94",
     "program_loop": "off",    # off / all / one
     # 채널별 입력 소스 (OBS식 소스 선택: decklink/ndi/url/test)
@@ -5397,9 +5561,21 @@ class Updater:
             return entries[0]
         return dest
 
+    def _preserve_names(self):
+        """업데이트 때 덮어쓰지 않을 이름 목록.
+
+        사용자가 지정한 ffmpeg(또는 덱링크가 들어간 ffmpeg)는 업데이트 zip의
+        일반 배포 ffmpeg로 바꾸면 녹화·송출이 죽는다 → 그때는 ffmpeg를 지킨다.
+        """
+        names = set(UPDATE_PRESERVE)
+        if custom_ffmpeg_path() or decklink_input_supported() \
+                or decklink_output_available():
+            names |= {"ffmpeg.exe", "ffprobe.exe", "ffmpeg", "ffprobe"}
+        return names
+
     def _sanitize(self, src):
         """설정·키·녹화 파일이 zip에 있어도 기존 것을 덮지 않게 뺀다."""
-        for name in UPDATE_PRESERVE:
+        for name in self._preserve_names():
             p = src / name
             if p.is_dir():
                 shutil.rmtree(p, ignore_errors=True)
@@ -5428,10 +5604,18 @@ class Updater:
                 f"{{ Move-Item -LiteralPath {q(self.base / (n + '.old'))} "
                 f"-Destination {q(self.base / n)} -Force -ErrorAction SilentlyContinue }}"
                 for n in names)
+            preserve_ffmpeg = bool(custom_ffmpeg_path()
+                                   or decklink_input_supported()
+                                   or decklink_output_available())
             delete_old = "\n".join(
                 f"  Remove-Item -LiteralPath {q(self.base / (n + '.old'))} "
                 f"-Force -ErrorAction SilentlyContinue"
-                for n in names)
+                for n in names if not (preserve_ffmpeg and n.startswith("ff")))
+            keep_ffmpeg = "" if not preserve_ffmpeg else "\n".join(
+                f"  if (Test-Path -LiteralPath {q(self.base / (n + '.old'))}) "
+                f"{{ Move-Item -LiteralPath {q(self.base / (n + '.old'))} "
+                f"-Destination {q(self.base / n)} -Force -ErrorAction SilentlyContinue }}"
+                for n in ("ffmpeg.exe", "ffprobe.exe"))
             # 실행 파일 하나(.exe)인지, 파이썬으로 도는지에 따라 다시 켜는 방법이 다르다
             is_exe = len(cmd) == 1
             exe_check = (f"Test-Path -LiteralPath {q(cmd[0])}" if is_exe else "$false")
@@ -5481,6 +5665,7 @@ if ($rc -ge 8) {{
   "fail $rc" | Out-File -Encoding utf8 $result
   Log 'copy failed -> restored old version'
 }} else {{
+{keep_ffmpeg}
 {delete_old}
   "ok v{self.latest}" | Out-File -Encoding utf8 $result
   Log 'copy ok'
