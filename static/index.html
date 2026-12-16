@@ -639,6 +639,7 @@
         <input type="text" id="folder" placeholder="폴더 경로 예: D:\영상" aria-label="탐색기 폴더 경로">
         <button id="btnScan">이동</button>
       </div>
+      <div class="toolrow" id="explorerShortcuts" aria-label="기본 폴더 바로가기"></div>
       <input type="text" id="explorerSearch" placeholder="파일 이름 찾기" aria-label="파일 이름 찾기">
       <ul id="explorerList" aria-label="폴더 안 파일 목록"></ul>
       <div class="toolrow">
@@ -648,7 +649,7 @@
       </div>
       <div class="note">파일을 왼쪽 플레이리스트로 끌어다 놓으면 그 위치에 들어갑니다.
         여러 파일은 Ctrl을 누른 채 골라 한 번에 끌 수 있습니다.
-        폴더는 두 번 눌러 들어가고, 파일은 두 번 눌러 바로 추가합니다.
+        폴더는 눌러서 들어가고, 파일은 두 번 눌러 바로 추가합니다. 위 바로가기 버튼으로 기본 폴더에 바로 갈 수 있습니다.
         플레이리스트 안에서도 끌어서 순서를 바꿀 수 있습니다.</div>
       <div class="drop" id="drop">탐색기 밖 파일을 여기에 끌어다 놓아도 됩니다</div>
     </div>
@@ -1600,10 +1601,10 @@ function renderExplorer(){
   dirs.forEach(d => {
     const li = document.createElement("li");
     li.innerHTML = '<span class="icon">📁</span><div class="meta">' +
-      '<div class="name"></div><div class="sub">폴더 · 두 번 눌러 열기</div></div>';
+      '<div class="name"></div><div class="sub">폴더 · 눌러서 열기</div></div>';
     li.querySelector(".name").textContent = d.name;
     li.title = d.path;
-    li.addEventListener("dblclick", () => explore(d.path));
+    li.addEventListener("click", () => explore(d.path));
     ul.appendChild(li);
   });
   files.forEach((f, idx) => {
@@ -1654,11 +1655,37 @@ function renderExplorer(){
   });
 }
 
+function renderExplorerShortcuts(list){
+  const row = $("explorerShortcuts"); row.innerHTML = "";
+  (list || []).forEach(sc => {
+    const b = document.createElement("button");
+    b.textContent = sc.name; b.title = sc.path;
+    if (explorerData.folder === sc.path) b.className = "primary";
+    b.onclick = () => explore(sc.path);
+    row.appendChild(b);
+  });
+}
 async function explore(folder){
-  const r = await fetch("/api/explore?folder=" + encodeURIComponent(folder || ""));
-  const d = await r.json();
-  if (d.error) { msg(d.error); return; }
+  const ul = $("explorerList");
+  ul.innerHTML = '<li class="empty">폴더 읽는 중…</li>';
+  let d;
+  try {
+    const r = await fetch("/api/explore?folder=" + encodeURIComponent(folder || ""));
+    d = await r.json();
+  } catch(e) {
+    ul.innerHTML = '<li class="empty">폴더를 읽지 못했습니다. 새로고침을 눌러 보세요.</li>';
+    return;
+  }
+  if (d.error) {
+    msg(d.error);
+    explorerData = d;
+    renderExplorerShortcuts(d.shortcuts);
+    ul.innerHTML = '<li class="empty"></li>';
+    ul.firstChild.textContent = d.error + " 위 바로가기 버튼을 눌러 보세요.";
+    return;
+  }
   explorerData = d;
+  renderExplorerShortcuts(d.shortcuts);
   explorerSelected.clear();
   explorerAnchor = -1;
   $("folder").value = d.folder;

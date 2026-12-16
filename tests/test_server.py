@@ -398,6 +398,10 @@ def test_explore_folder_lists_dirs_and_videos_only():
         assert [x["name"] for x in out["files"]] == ["a.mxf", "b.mp4"]
         assert out["files"][0]["ext"] == "MXF"
         assert server.explore_folder(str(root / "없음"))["error"]
+        assert out["shortcuts"]  # 경로 몰라도 눌러 갈 바로가기
+        # 경로 없이 열면 기본 폴더 목록이 바로 뜬다
+        default = server.explore_folder("")
+        assert default["folder"] and "error" not in default
 
 
 def test_codec_label_for_playlist_thumbnail():

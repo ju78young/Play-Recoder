@@ -38,7 +38,7 @@ UPLOAD_DIR = BASE / "uploads"
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "1.7.1")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "1.7.2")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -150,6 +150,59 @@ def make_thumbnail(path):
     return None
 
 
+def explorer_shortcuts():
+    """탐색기 바로가기: 경로를 몰라도 눌러서 갈 수 있는 기본 폴더들."""
+    home = Path.home()
+    cand = [("녹화 폴더", BASE / "recordings"), ("동영상", home / "Videos"),
+            ("다운로드", home / "Downloads"), ("바탕화면", home / "Desktop"),
+            ("내 폴더", home)]
+    out, seen = [], set()
+    for name, path in cand:
+        try:
+            if path.is_dir() and str(path) not in seen:
+                seen.add(str(path)); out.append({"name": name, "path": str(path)})
+        except OSError:
+            pass
+    if os.name == "nt":
+        for letter in "CDEFGHIJKLMNOPQRSTUVWXYZ":
+            path = Path(f"{letter}:\\")
+            try:
+                if path.is_dir():
+                    out.append({"name": f"{letter}: 드라이브", "path": str(path)})
+            except OSError:
+                pass
+    return out
+
+
+def _has_video(path):
+    try:
+        return any(f.is_file() and f.suffix.lower() in VIDEO_EXTS
+                   for f in path.iterdir())
+    except OSError:
+        return False
+
+
+def default_explore_folder():
+    """처음 열 때 보여줄 폴더: 영상 있는 곳을 먼저 고른다."""
+    rec = BASE / "recordings"
+    try:
+        rec.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    home = Path.home()
+    for path in (rec, home / "Videos", home / "Downloads",
+                 home / "Desktop", home, BASE):
+        try:
+            if path.is_dir() and _has_video(path):
+                return path
+        except OSError:
+            continue
+    for path in (rec, home / "Videos", home, BASE):
+        if path.is_dir():
+            return path
+    return BASE
+
+
 def explore_folder(folder=""):
     """탐색기용 폴더 목록: 하위 폴더 + 영상 파일(프로브 없이 빠르게)."""
     if folder:
@@ -157,16 +210,18 @@ def explore_folder(folder=""):
         if not p.is_absolute():
             p = BASE / p
     else:
-        p = BASE / "recordings"
+        p = default_explore_folder()
     if not p.is_dir():
         return {"error": "폴더를 찾을 수 없습니다.", "folder": str(p),
-                "parent": "", "dirs": [], "files": []}
+                "parent": "", "dirs": [], "files": [],
+                "shortcuts": explorer_shortcuts()}
     dirs, files = [], []
     try:
         entries = sorted(p.iterdir(), key=lambda x: x.name.casefold())
     except OSError as e:
         return {"error": f"폴더를 읽을 수 없습니다: {e}", "folder": str(p),
-                "parent": "", "dirs": [], "files": []}
+                "parent": "", "dirs": [], "files": [],
+                "shortcuts": explorer_shortcuts()}
     for f in entries:
         try:
             if f.is_dir():
@@ -179,7 +234,8 @@ def explore_folder(folder=""):
         except OSError:
             continue
     parent = str(p.parent) if p.parent != p else ""
-    return {"folder": str(p), "parent": parent, "dirs": dirs, "files": files}
+    return {"folder": str(p), "parent": parent, "dirs": dirs, "files": files,
+            "shortcuts": explorer_shortcuts()}
 
 def list_decklink_devices():
     """ffmpeg decklink 입력 장치 목록. 없으면 빈 목록 + 사유."""
