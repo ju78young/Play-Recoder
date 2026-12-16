@@ -38,7 +38,7 @@ UPLOAD_DIR = BASE / "uploads"
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "1.8.2")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "1.8.3")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -1532,6 +1532,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
+        elif u.path == "/api/health":
+            # 새 버전이 다시 켜졌는지 브라우저가 확인하는 곳 (업데이트 재시작 뒤 자동 새로고침)
+            self._json({"ok": True, "app": "play-recoder",
+                        "version": APP_VERSION, "pid": os.getpid()})
         elif u.path == "/api/probe":
             path = q.get("path", [""])[0]
             info = probe(path) if path and Path(path).exists() else None
@@ -2096,19 +2100,83 @@ class Handler(BaseHTTPRequestHandler):
 
 
 SERVER = None  # 자동 업데이트 재시작 때 종료시키기 위해 보관
+_EXIT = os._exit  # 시험에서 바꿔 끼울 수 있게 (프로세스를 실제로 끝내지 않고 확인)
 
 
-def schedule_server_shutdown():
-    """응답을 보낸 뒤 서버를 종료한다 (업데이터가 교체·재실행)."""
+def stop_all_media(timeout=4.0):
+    """녹화·미리보기·모니터·송출·출력 ffmpeg를 모두 끝낸다.
+
+    업데이트 교체 전에 자식 프로세스가 남아 있으면 exe/ffmpeg 파일이 잠겨
+    새 파일로 바꾸지 못하고 재시작이 멈춘 것처럼 보인다. 그래서 끄기 전에
+    반드시 먼저 정리한다. 한 곳이 매달려도 전체가 늦어지지 않게 각각
+    스레드에서 멈추고 정해진 시간까지만 기다린다.
+    """
+    calls = []
+    for rec in RECORDERS.values():
+        calls.append(rec.stop)
+    calls.append(MONITOR.stop)
+    calls.append(lambda: STREAMER.stop("업데이트 재시작으로 송출을 멈췄습니다."))
+    for kind in list(OUTPUTTER.status().keys()):
+        calls.append(lambda k=kind: OUTPUTTER.stop(k))
+
+    threads = []
+    for call in calls:
+        def run(c=call):
+            try:
+                c()
+            except Exception:
+                pass
+        t = threading.Thread(target=run, daemon=True)
+        t.start()
+        threads.append(t)
+    end = time.time() + max(0.1, timeout)
+    for t in threads:
+        t.join(max(0.0, end - time.time()))
+    # 그래도 살아 있는 ffmpeg는 강제로 끝낸다 (파일 잠금 해제)
+    leftover = [getattr(rec, "proc", None) for rec in RECORDERS.values()]
+    for kind in list(OUTPUTTER.status().keys()):
+        info = OUTPUTTER.procs.get(kind) if hasattr(OUTPUTTER, "procs") else None
+        if info:
+            leftover.append(info.get("proc"))
+    for proc in leftover:
+        try:
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+        except Exception:
+            pass
+
+
+def schedule_server_shutdown(delay=0.3):
+    """응답을 보낸 뒤 서버를 확실히 끝낸다 (업데이터가 파일을 교체하고 다시 켠다).
+
+    브라우저가 응답을 받을 짧은 시간만 기다린 뒤, 남은 ffmpeg를 정리하고
+    os._exit로 프로세스를 즉시 끝낸다. shutdown()이 매달려도 영향이 없게
+    별도 스레드에 맡기고 기다리지 않는다 (예전에는 여기서 멈춰 교체가
+    시작되지 않는 일이 있었다).
+    """
     def _stop():
-        time.sleep(0.5)
-        # 어떤 스레드가 매달려 있어도 업데이터가 교체할 수 있게 확실히 끝낸다
-        # (녹화·송출 중에는 재시작 자체를 막아 둔 상태다)
-        threading.Timer(3.0, lambda: os._exit(0)).start()
-        if SERVER is not None:
-            SERVER.shutdown()
-            SERVER.server_close()
-        os._exit(0)
+        time.sleep(max(0.0, delay))
+        try:
+            stop_all_media()
+        except Exception:
+            pass
+        try:
+            if SERVER is not None:
+                threading.Thread(target=SERVER.shutdown, daemon=True).start()
+                time.sleep(0.2)
+                try:
+                    SERVER.server_close()
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                if stream:
+                    stream.flush()
+            except Exception:
+                pass
+        _EXIT(0)
     threading.Thread(target=_stop, daemon=True).start()
 
 
@@ -3190,51 +3258,84 @@ class Updater:
             script = work / "apply-update.ps1"
             def q(x):
                 return "'" + str(x).replace("'", "''") + "'"
-            names = "Play-Recoder.exe", "ffmpeg.exe", "ffprobe.exe"
-            rename_old = "\n".join(
-                f"if (Test-Path -LiteralPath {q(self.base / n)}) "
-                f"{{ Rename-Item -LiteralPath {q(self.base / n)} "
-                f"-NewName {q(n + '.old')} -Force -ErrorAction SilentlyContinue }}"
-                for n in names)
+            names = "Play-Recoder.exe", "PlayRecoder.exe", "ffmpeg.exe", "ffprobe.exe"
             restore_old = "\n".join(
                 f"  if ((-not (Test-Path -LiteralPath {q(self.base / n)})) -and "
                 f"(Test-Path -LiteralPath {q(self.base / (n + '.old'))})) "
-                f"{{ Rename-Item -LiteralPath {q(self.base / (n + '.old'))} "
-                f"-NewName {q(n)} -Force -ErrorAction SilentlyContinue }}"
+                f"{{ Move-Item -LiteralPath {q(self.base / (n + '.old'))} "
+                f"-Destination {q(self.base / n)} -Force -ErrorAction SilentlyContinue }}"
                 for n in names)
             delete_old = "\n".join(
                 f"  Remove-Item -LiteralPath {q(self.base / (n + '.old'))} "
                 f"-Force -ErrorAction SilentlyContinue"
                 for n in names)
+            # 실행 파일 하나(.exe)인지, 파이썬으로 도는지에 따라 다시 켜는 방법이 다르다
+            is_exe = len(cmd) == 1
+            exe_check = (f"Test-Path -LiteralPath {q(cmd[0])}" if is_exe else "$false")
             ps = f"""$ErrorActionPreference = 'Continue'
 $log = {q(log)}
 $result = {q(result)}
 $src = {q(src)}
 $base = {q(self.base)}
-"[$(Get-Date -Format o)] update start" | Out-File -Append -Encoding utf8 $log
-# 옛 프로그램이 완전히 꺼질 때까지 최대 120초 대기
+function Log($m) {{ "[$(Get-Date -Format o)] $m" | Out-File -Append -Encoding utf8 $log }}
+Log "update start (old pid {pid})"
+# 1) 옛 프로그램이 완전히 꺼질 때까지 최대 15초 기다린다 (그래도 남아 있으면 강제 종료)
 $tries = 0
-while ((Get-Process -Id {pid} -ErrorAction SilentlyContinue) -and $tries -lt 120) {{
-  Start-Sleep -Seconds 1
+while ((Get-Process -Id {pid} -ErrorAction SilentlyContinue) -and $tries -lt 30) {{
+  Start-Sleep -Milliseconds 500
   $tries++
 }}
-# 실행 중이던 exe/ffmpeg가 잠겨 있어도 교체되게 옛 파일을 먼저 이름 변경
-{rename_old}
+if (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{
+  Log "old process {pid} still alive -> Stop-Process"
+  Stop-Process -Id {pid} -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Seconds 1
+}}
+# PyInstaller onefile은 부트로더 프로세스가 exe를 늦게까지 잠근다
+Get-Process -Name 'Play-Recoder' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+# 2) 잠긴 exe/ffmpeg는 이름을 .old로 바꿔 둔다 (잠금이 늦게 풀리므로 재시도)
+foreach ($n in @('Play-Recoder.exe', 'PlayRecoder.exe', 'ffmpeg.exe', 'ffprobe.exe')) {{
+  $p = Join-Path $base $n
+  if (-not (Test-Path -LiteralPath $p)) {{ continue }}
+  $moved = $false
+  for ($i = 0; $i -lt 40 -and -not $moved; $i++) {{
+    try {{
+      Rename-Item -LiteralPath $p -NewName "$n.old" -Force -ErrorAction Stop
+      $moved = $true
+    }} catch {{ Start-Sleep -Milliseconds 500 }}
+  }}
+  Log "rename $n moved=$moved"
+}}
+# 3) 새 파일 복사: 실패하면 옛 파일을 되살리고 옛 버전으로 다시 켠다
 $rc = 8
-for ($attempt = 0; $attempt -lt 3 -and $rc -ge 8; $attempt++) {{
-  if ($attempt -gt 0) {{ Start-Sleep -Seconds 3 }}
-  & robocopy $src $base /E /R:10 /W:1 /XD .update __pycache__ >> $log 2>&1
+for ($attempt = 0; $attempt -lt 4 -and $rc -ge 8; $attempt++) {{
+  if ($attempt -gt 0) {{ Start-Sleep -Seconds 2 }}
+  & robocopy $src $base /E /R:3 /W:1 /XD .update __pycache__ >> $log 2>&1
   $rc = $LASTEXITCODE
 }}
-"[$(Get-Date -Format o)] robocopy rc=$rc" | Out-File -Append -Encoding utf8 $log
+Log "robocopy rc=$rc"
 if ($rc -ge 8) {{
 {restore_old}
   "fail $rc" | Out-File -Encoding utf8 $result
+  Log 'copy failed -> restored old version'
 }} else {{
 {delete_old}
   "ok v{self.latest}" | Out-File -Encoding utf8 $result
+  Log 'copy ok'
 }}
-Start-Process -FilePath {q(cmd[0])}{(" -ArgumentList @(" + ", ".join(q(c) for c in cmd[1:]) + ")") if len(cmd) > 1 else ""} -WorkingDirectory $base
+# 4) 새 버전(또는 되살린 옛 버전)을 다시 켠다 — 바로 죽으면 몇 번 더 시도
+$started = $false
+for ($try = 0; $try -lt 3 -and -not $started; $try++) {{
+  if ({exe_check}) {{
+    Start-Process -FilePath {q(cmd[0])} -WorkingDirectory $base
+    Start-Sleep -Seconds 3
+    if (Get-Process -Name 'Play-Recoder' -ErrorAction SilentlyContinue) {{ $started = $true }}
+    else {{ Log "relaunch try=$try exited early" }}
+  }} else {{
+    Start-Process -FilePath {q(cmd[0])}{(" -ArgumentList @(" + ", ".join(q(c) for c in cmd[1:]) + ")") if len(cmd) > 1 else ""} -WorkingDirectory $base
+    $started = $true
+  }}
+}}
+Log "relaunch started=$started"
 """
             # PowerShell이 한글 경로를 제대로 읽게 UTF-8 BOM으로 저장
             script.write_bytes(b"\xef\xbb\xbf" + ps.encode("utf-8"))
@@ -3243,9 +3344,10 @@ Start-Process -FilePath {q(cmd[0])}{(" -ArgumentList @(" + ", ".join(q(c) for c 
             start = " ".join(f'"{c}"' for c in cmd)
             script.write_text(
                 "#!/bin/sh\n"
+                "i=0\n"
                 f"while kill -0 {pid} 2>/dev/null && "
-                f"[ \"$(ps -o stat= -p {pid} 2>/dev/null | cut -c1)\" != \"Z\" ]; "
-                "do sleep 1; done\n"
+                f"[ \"$(ps -o stat= -p {pid} 2>/dev/null | cut -c1)\" != \"Z\" ] && "
+                "[ $i -lt 30 ]; do sleep 0.5; i=$((i+1)); done\n"
                 f'cp -R "{src}/." "{self.base}/" >> "{log}" 2>&1\n'
                 f'echo "ok v{self.latest}" > "{result}"\n'
                 f'cd "{self.base}" && nohup {start} >> "{log}" 2>&1 &\n',
@@ -3260,21 +3362,44 @@ Start-Process -FilePath {q(cmd[0])}{(" -ArgumentList @(" + ", ".join(q(c) for c 
             script = self.script
             self.state = "restarting"
             self.message = "재시작하면서 새 버전으로 교체합니다…"
-        try:
-            if os.name == "nt":
-                subprocess.Popen(
-                    ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                     "-File", str(script)], cwd=str(self.base),
-                    creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
-            else:
-                subprocess.Popen(["/bin/sh", str(script)], cwd=str(self.base),
-                                 start_new_session=True,
-                                 stdout=subprocess.DEVNULL,
-                                 stderr=subprocess.DEVNULL)
-        except Exception as e:
-            self._set(state="ready", error=str(e))
-            return False, f"재시작을 시작하지 못했습니다: {e}"
+        ok, err = self._launch_updater(script)
+        if not ok:
+            self._set(state="ready", error=err)
+            return False, f"재시작을 시작하지 못했습니다: {err}"
         return True, self.message
+
+    def _launch_updater(self, script):
+        """교체 스크립트를 별도 프로세스로 띄운다.
+
+        윈도우 .exe(콘솔 없는 PyInstaller onefile)에서는 표준 입출력 핸들이
+        없어 Popen이 OSError(WinError 6)로 실패할 수 있다. 그래서 입출력을
+        모두 DEVNULL로 넘기고, 그래도 안 되면 cmd start로 한 번 더 시도한다.
+        여기서 조용히 실패하면 화면이 그대로 멈춘 것처럼 보인다.
+        """
+        devnull = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
+                   "stderr": subprocess.DEVNULL}
+        if os.name == "nt":
+            flags = (getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
+                     | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+            attempts = [
+                (["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                  "-WindowStyle", "Hidden", "-File", str(script)],
+                 dict(creationflags=flags, close_fds=True)),
+                (["cmd", "/c", "start", "", "powershell", "-NoProfile",
+                  "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden",
+                  "-File", str(script)], {}),
+            ]
+        else:
+            attempts = [(["/bin/sh", str(script)],
+                         dict(start_new_session=True))]
+        last = None
+        for cmd, extra in attempts:
+            try:
+                subprocess.Popen(cmd, cwd=str(self.base), **devnull, **extra)
+                return True, ""
+            except Exception as e:
+                last = e
+        return False, str(last)
 
 
 UPDATER = Updater()

@@ -620,7 +620,10 @@ def test_updater_windows_script_replaces_locked_exe():
         assert "Rename-Item" in ps and "Play-Recoder.exe.old" in ps  # 잠긴 exe 교체
         assert "robocopy" in ps and "$LASTEXITCODE" in ps
         assert ".update-result.txt" in ps       # 성공/실패 기록
-        assert "-lt 120" in ps                  # 무한 대기 방지
+        # v1.8.3: 옛 프로세스가 안 끝나면 기다리다 멈추지 않고 강제 종료한다
+        assert "-lt 30" in ps                   # 15초만 기다린다 (예전 120초)
+        assert "Stop-Process -Id" in ps          # 그래도 남아 있으면 강제 종료
+        assert "-Name 'Play-Recoder'" in ps      # onefile 부트로더 정리
         assert "Start-Process" in ps            # 교체 후 자동 재실행
 
 
@@ -704,7 +707,7 @@ def test_rec_hyper_two_column_scroll_screen():
     assert "fitFixedPages" not in html
     assert "#pageRec,#pageHyper{height:auto;overflow:visible}" in html
     assert ".rec-left,.rec-right{overflow:visible" in html
-    assert 'class="hyper-bottom"' in html
+    assert 'class="hyper-layout"' in html
     # 미리보기는 재생 탭처럼 16:9 + 양옆 오디오 미터
     assert "aspect-ratio:16/9" in html
     for meter in ("meterRec1L", "meterRec2L", "meterMainL",
@@ -778,9 +781,9 @@ def _index_html():
     return (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
 
 
-def test_app_version_is_1_8_2():
-    assert server.APP_VERSION == "1.8.2"
-    assert 'PLAYRECODER_VERSION", "1.8.2"' in (
+def test_app_version_is_1_8_3():
+    assert server.APP_VERSION == "1.8.3"
+    assert 'PLAYRECODER_VERSION", "1.8.3"' in (
         Path(server.BASE) / "server.py").read_text(encoding="utf-8")
 
 
@@ -859,7 +862,8 @@ def test_v182_standby_button_and_ready_label():
     assert "cueStandby(i);" in html
     assert '<span class="st standby">⏸ 준비중</span>' in html
     assert 'tag.textContent = on ? "⏸ 재생 준비중 · "' in html
-    assert "#pagePlay #btnStandby.on{background:#f59e0b" in html
+    # v1.8.3: 스탠바이 중에는 빨간색
+    assert "#pagePlay #btnStandby.on{background:#dc2626" in html
     # 영상 위에는 남은 시간만 (총 길이는 아래 시간줄에)
     assert '남은 시간 <b id="remainBig">' in play
     assert 'id="durBig"' not in html
@@ -897,26 +901,32 @@ def test_v182_settings_tab_and_simplified_rec_tab():
     assert ".settingsgrid>.settingswide{grid-column:1/-1}" in html
 
 
-def test_v182_hyperdeck_preview_pinned_settings_scroll():
+def test_v183_hyper_preview_column_and_settings_column():
+    """v1.8.3: 하이퍼덱 탭 = 왼쪽에 미리보기 2대(위아래), 오른쪽에 설정·파일 전송."""
     html = _index_html()
     hyper = _section(html, 'id="pageHyper"', '<div id="ctxMenu"')
-    assert 'class="hyper-fixed"' in hyper and 'class="hyper-scroll"' in hyper
-    assert hyper.index('class="hyper-fixed"') < hyper.index('class="hyper-scroll"')
-    fixed = _section(hyper, 'class="hyper-fixed"', 'class="hyper-scroll"')
-    scroll = hyper[hyper.index('class="hyper-scroll"'):]
-    # 미리보기·재생/정지 버튼은 위에 고정
-    for kept in ('id="hdPreview1"', 'id="hdPreview2"', 'id="btnHdRec1"',
-                 'id="btnHdStop2"', 'id="btnHdPlay1"', 'id="hyperSplitter"'):
-        assert kept in fixed, kept
-    # 연결 설정·상태·파일 전송은 아래 스크롤 영역
+    assert 'class="hyper-layout"' in hyper
+    left = _section(hyper, 'class="hyper-prevcol"', 'id="hyperSplitter"')
+    right = hyper[hyper.index('class="hyper-side"'):]
+    # 왼쪽: 하이퍼덱 1이 위, 2가 아래 (미리보기 + 입력 선택 + 녹화/정지/재생)
+    assert left.index('id="deckCard1"') < left.index('id="deckCard2"')
+    for kept in ('id="hdPreview1"', 'id="btnHdRec1"', 'id="btnHdStop1"',
+                 'id="btnHdPlay1"', 'id="btnHdPreview1"', 'id="hdPreview2"',
+                 'id="btnHdRec2"', 'id="btnHdPlay2"'):
+        assert kept in left, kept
+    # 오른쪽: IP·연결/해제·남은 시간·파일 전송·가져오기
     for moved in ('id="hdIp1"', 'id="hdIp2"', 'id="btnHdConnect1"',
                   'id="hdRemain1"', 'id="hdFormat2"', 'id="btnHdUpload"',
                   'id="btnHdFiles"', 'id="deckSet1"', 'id="deckSet2"'):
-        assert moved not in fixed, moved
-        assert moved in scroll, moved
-    assert "#pageHyper.on{display:flex;height:calc(100dvh - 150px);overflow:hidden" in html
-    assert ".hyper-scroll{flex:1 1 auto;min-height:0;overflow-y:auto" in html
-    assert ".hyper-fixed{flex:0 0 auto;display:grid;" in html
+        assert moved not in left, moved
+        assert moved in right, moved
+    # 미리보기는 16:9로 카드 높이를 채우고, 오른쪽 단만 따로 스크롤
+    assert "grid-template-rows:minmax(0,1fr) minmax(0,1fr)" in html
+    assert "#pageHyper .hyper-prevcol video{height:100%;width:auto" in html
+    assert "#pageHyper .hyper-prevcol .note:empty{display:none}" in html
+    side = _section(html, ".hyper-side{", "}")
+    assert "overflow-y:auto" in side
+    assert "grid-template-columns:minmax(420px,var(--hyperCol,58%)) 14px minmax(320px,1fr)" in html
 
 
 def test_v182_ab_preload_removes_black_gap():
@@ -945,9 +955,9 @@ def test_v182_ab_preload_removes_black_gap():
 def test_v182_trim_one_second_in_preview_and_list():
     html = _index_html()
     play = _section(html, 'id="pagePlay"', 'id="pageRec"')
-    # 미리보기 시간줄 + VCR 조작부에 각각 -1초/+1초
-    assert play.count('data-lentrim="-1"') == 2
-    assert play.count('data-lentrim="1"') == 2
+    # v1.8.3: 시간줄의 '재생 길이' 줄은 없애고 VCR 조작부에만 -1초/+1초를 둔다
+    assert play.count('data-lentrim="-1"') == 1
+    assert play.count('data-lentrim="1"') == 1
     assert 'id="lenVal"' in play
     assert "function trimCurrent(dir)" in html
     assert 'document.querySelectorAll("[data-lentrim]")' in html
@@ -966,12 +976,152 @@ def test_v182_vcr_deck_layout():
     assert order == sorted(order)
     assert 'class="vcrrow vcr-transport"' in play
     deck = _section(play, 'class="vcrrow vcr-deck"', "</div>")
-    for kept in ('id="btnStandby"', 'id="speed"', 'id="btnLoop"', 'id="btnFull"'):
+    # v1.8.3: 스탠바이는 플레이리스트 위로 옮겼다
+    for kept in ('id="speed"', 'id="btnLoop"', 'id="btnFull"'):
         assert kept in deck, kept
+    assert 'id="btnStandby"' not in deck
     assert 'data-lentrim="-1"' in deck and 'data-lentrim="1"' in deck
     # 출력 버튼은 재생 탭에서 사라지고 설정 탭에만 남는다
     assert 'id="btnPlayOut"' not in play
     assert 'id="btnMonitorOut"' not in play
     # 한 화면에 들어가게: 카드가 영상 높이를 줄여 VCR까지 보인다
     assert "#pagePlay .left>.card{display:flex;flex-direction:column;overflow:hidden}" in html
-    assert "#pagePlay .left>.card>.previewwrap{flex:1 1 auto;min-height:150px}" in html
+    # v1.8.3: 미리보기는 늘어나지 않고 16:9에 딱 맞춘다
+    assert "#pagePlay .left>.card>.previewwrap{flex:0 0 auto;min-height:0;" in html
+    assert "aspect-ratio:16/9" in html
+
+
+# ---------------------------------------------------------------- v1.8.3
+def test_v183_next_prev_never_clear_excluded():
+    """스킵으로 제외한 항목이 '다음·이전'을 누르면 풀려서 재생되던 버그."""
+    html = _index_html()
+    # 다음 버튼은 오직 다음 재생 항목으로 넘어가기만 한다 (제외 토글 없음)
+    skip = _section(html, "function nextItem(){", '\n$(\"btnSelExclude\")')
+    assert "nextPlayable(current)" in skip
+    assert "advanceTo(nxt)" in skip
+    assert "excluded = false" not in skip and "it.excluded = !it.excluded" not in skip
+    assert '$(\"btnSkip\").onclick = nextItem;' in html
+    # 제외/해제는 따로 있는 버튼과 우클릭 메뉴에서만
+    assert 'id="btnSelExclude"' in html
+    assert '$(\"btnSelExclude\").onclick' in html
+    assert "function toggleExcludeAt(i){" in html
+    assert "toggleExcludeAt(i);\n}" in html      # skipItem(우클릭)도 같은 함수
+    # 제외된 항목으로는 절대 넘어가지 않는다
+    adv = _section(html, "function advanceTo(i){", "}\n")
+    assert "if (isExcluded(items[i])) return false;" in adv
+    # 이전 버튼도 재생 가능한 항목만 고른다
+    assert "const prev = prevPlayable(current);" in html
+    assert "function prevPlayable(from){" in html
+    # 제외된 항목을 재생하려 하면 막고 안내만 한다
+    play_fn = _section(html, "function play(i, startAt, keepPaused){", "releasePreload();")
+    assert "if (isExcluded(items[i])) {" in play_fn
+    assert "return;" in play_fn
+    # 자동 넘김(끝났을 때)도 같은 규칙
+    assert "const nxt = nextPlayable(current);" in html
+
+
+def test_v183_playlist_top_standby_red_and_sel_exclude():
+    html = _index_html()
+    play = _section(html, 'id="pagePlay"', 'id="pageRec"')
+    playlist = _section(play, '<div class="playlist-title-row">', 'id="plName"')
+    # 플레이리스트 카드 맨 위에 큰 스탠바이 버튼
+    assert 'id="btnStandby"' in playlist
+    assert 'id="btnStandby"' in _section(playlist, 'class="plstandby"', '<div class="plhead">')
+    assert 'id="standbyNote"' in playlist
+    assert ".plstandby{display:flex;gap:10px;align-items:center" in html
+    assert "#pagePlay #btnStandby{flex:1;min-height:58px;font-size:21px" in html
+    # 스탠바이 중 빨간색(#dc2626) + 흰 글씨
+    assert ("#pagePlay #btnStandby.on{background:#dc2626;border-color:#dc2626;color:#fff;"
+            in html)
+    assert "note.classList.toggle(\"on\", !!on);" in html
+    # 선택 항목 제외 버튼은 일괄 적용 줄 아래 따로
+    assert 'id="btnSelExclude"' in playlist
+    assert 'class="bulkrow excluderow"' in playlist
+
+
+def test_v183_play_preview_16_9_and_big_vcr():
+    html = _index_html()
+    play = _section(html, 'id="pagePlay"', 'id="pageRec"')
+    # 미리보기 상자: 16:9 고정 (flex:1로 세로로 늘어나 검은 띠가 생기지 않게)
+    assert ("#pagePlay .videobox{flex:0 1 auto;width:min(100%,calc((100dvh - 520px) * 16 / 9));"
+            in html)
+    assert "height:auto;aspect-ratio:16/9;align-self:center" in html
+    assert "#pagePlay .previewwrap .sidemeter{align-self:stretch}" in html
+    assert "#pagePlay .left>.card>.previewwrap{flex:0 0 auto;" in html
+    # 시간줄에서 '재생 길이' 줄 제거 (재생 시간·총 길이·남은 시간·현재 시각만)
+    timebar = _section(play, 'class="timebar"', '</div>\n')
+    assert "재생 시간" in timebar and "총 길이" in timebar
+    assert "클립 남은 시간" in timebar and "현재 시각" in timebar
+    assert "재생 길이" not in timebar
+    assert "data-lentrim" not in timebar
+    # 길이 값은 VCR 조작부 제목 줄에 표시
+    assert '재생 길이 <b id="lenVal">' in play
+    # VCR 버튼은 58px로 크게, 두 줄 6+5 균형
+    assert "#pagePlay .vcrrow>button,#pagePlay .vcrrow>select{height:58px;min-height:58px" in html
+    assert "#pagePlay .vcr-deck{grid-template-columns:repeat(5,minmax(0,1fr))}" in html
+    assert "#pagePlay .vcr-transport{grid-template-columns:repeat(6,minmax(0,1fr))}" in html
+    assert "#pagePlay .vcr{padding:14px;gap:10px;margin-top:12px}" in html
+
+
+def test_v183_update_shutdown_stops_media_and_exits():
+    """업데이트 교체 전에 ffmpeg를 끝내고, 응답을 보낸 뒤 확실하게 프로세스를 종료한다."""
+    import threading as _t
+    calls = []
+    old_stop = server.stop_all_media
+    old_exit = server._EXIT
+    old_server = server.SERVER
+    try:
+        server.stop_all_media = lambda *a, **k: calls.append("media")
+        server._EXIT = lambda code: calls.append(("exit", code))
+        server.SERVER = None
+        done = _t.Event()
+        server._EXIT = lambda code: (calls.append(("exit", code)), done.set())
+        server.schedule_server_shutdown(delay=0)
+        assert done.wait(5), "종료가 불리지 않았다"
+        assert calls[0] == "media"          # 미디어를 먼저 멈춘다
+        assert calls[-1] == ("exit", 0)     # 그 뒤 확실히 종료
+    finally:
+        server.stop_all_media = old_stop
+        server._EXIT = old_exit
+        server.SERVER = old_server
+    # 미디어 정지 함수는 녹화·모니터·송출·출력을 모두 부른다
+    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    fn = src[src.index("def stop_all_media("):src.index("def schedule_server_shutdown(")]
+    for part in ("RECORDERS.values()", "MONITOR.stop", "STREAMER.stop", "OUTPUTTER.stop"):
+        assert part in fn, part
+    assert "proc.kill()" in fn
+
+
+def test_v183_update_restart_launch_and_health_reload():
+    """재시작 프로세스 띄우기(콘솔 없는 exe 대비)와 새 버전 확인 후 자동 새로고침."""
+    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    launch = src[src.index("def _launch_updater(self, script):"):src.index("UPDATER = Updater()")]
+    # 콘솔 없는 PyInstaller exe에서도 실패하지 않게 입출력을 비우고 띄운다
+    assert "subprocess.DEVNULL" in launch
+    assert "close_fds=True" in launch
+    assert "CREATE_NEW_PROCESS_GROUP" in launch
+    assert '["cmd", "/c", "start", "", "powershell"' in launch   # 두 번째 시도
+    assert '"-ExecutionPolicy", "Bypass"' in launch
+    # 새 버전이 살아났는지 브라우저가 확인할 곳
+    assert 'elif u.path == "/api/health":' in src
+    assert '"version": APP_VERSION' in src
+    html = _index_html()
+    assert "function waitForRestart(from){" in html
+    assert "/api/health?t=" in html
+    assert "새 버전으로 교체하고 다시 켜는 중입니다" in html
+    assert "location.reload();" in html
+    assert "sessionStorage.setItem(\"playRecoderJustUpdated\"" in html
+    assert "AbortSignal.timeout(1500)" in html
+
+
+def test_v183_hyper_and_play_layout_runtime():
+    """레이아웃 요소가 실제로 있는지 (헤드리스 확인은 스크린샷으로 따로 한다)."""
+    html = _index_html()
+    hyper = _section(html, 'id="pageHyper"', '<div id="ctxMenu"')
+    assert hyper.count('<div class="card deckcard deckprev"') == 2
+    assert 'class="hyper-side" aria-label="하이퍼덱 설정과 파일 전송"' in hyper
+    assert 'id="hyperSplitter"' in hyper
+    assert 'makeTwoColSplitter("hyperSplitter", "--hyperCol"' in html
+    # 2단 손잡이는 두 열 사이에 있다 (미리보기 열과 설정 열)
+    assert (hyper.index('class="hyper-prevcol"') < hyper.index('id="hyperSplitter"')
+            < hyper.index('class="hyper-side"'))
