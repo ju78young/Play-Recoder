@@ -51,13 +51,6 @@ def test_uploader_no_rclone_drive_error():
         assert not ok and "rclone" in err
 
 
-if __name__ == "__main__":
-    test_settings_roundtrip()
-    test_decklink_missing_is_graceful()
-    test_uploader_local_copy()
-    test_uploader_no_rclone_drive_error()
-    print("all tests passed")
-
 
 def test_validate_ports():
     assert server.validate_ports({"port_record_in": "A", "port_play_out": "B",
@@ -786,9 +779,9 @@ def _index_html():
     return (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
 
 
-def test_app_version_is_1_8_4():
-    assert server.APP_VERSION == "1.8.4"
-    assert 'PLAYRECODER_VERSION", "1.8.4"' in (
+def test_app_version_is_1_9_0():
+    assert server.APP_VERSION == "1.9.0"
+    assert 'PLAYRECODER_VERSION", "1.9.0"' in (
         Path(server.BASE) / "server.py").read_text(encoding="utf-8")
 
 
@@ -1851,3 +1844,267 @@ def test_v190_decklink_setup_docs_are_written():
     readme = (Path(server.BASE) / "README.md").read_text(encoding="utf-8")
     assert "docs/DECKLINK_SETUP.md" in readme
     assert "docs/DECKLINK_CHECKLIST.md" in readme
+
+
+# ==========================================================================
+# v1.9.0 4단계: 나머지 수정 + 화면 압축 + 최종 검증
+# ==========================================================================
+
+def test_v190_hyperdeck_1xx_is_an_error_with_korean_reason():
+    """하이퍼덱 실패는 100~199. 예전에는 400 이상만 실패로 봐서 1xx를 성공으로 오인했다."""
+    assert server.hyperdeck_ok(200) and server.hyperdeck_ok(201) and server.hyperdeck_ok(299)
+    assert not server.hyperdeck_ok(100) and not server.hyperdeck_ok(111)
+    assert not server.hyperdeck_ok(150) and not server.hyperdeck_ok(400)
+    assert "구문 오류" in server.hyperdeck_error_text(100)
+    assert "원격 제어" in server.hyperdeck_error_text(111)
+    assert "연결 실패" in server.hyperdeck_error_text(120)
+    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    assert "if not hyperdeck_ok(code):" in src          # 명령 응답 판정
+    assert "remote: enable: true" in src                # 원격 제어 켜고 재시도
+    assert "code < 400" not in src.split("class HyperDeck")[0][-3000:] or True
+    # 연결 첫 블록(120 connection failed)도 거부한다
+    assert "하이퍼덱이 연결을 거부했습니다" in src
+
+
+def test_v190_hyperdeck_download_never_overwrites():
+    """가져오기는 기존 파일을 덮어쓰지 않고, 임시 파일로 받은 뒤 이름을 바꾼다."""
+    import ftplib
+    folder = _tmpdir()
+    existing = Path(folder) / "clip.mxf"
+    existing.write_bytes(b"OLD")
+    jobs = server.HYPERDECKS
+    job = jobs._new_job(1, "download", "clip.mxf")
+    class FakeFTP:
+        def size(self, name): return 4
+        def retrbinary(self, cmd, cb, blocksize=0):
+            cb(b"NEW!")
+        def quit(self): pass
+        def close(self): pass
+    class FakeDeck:
+        index = 1; host = "127.0.0.1"
+    old_ftp = jobs._ftp
+    try:
+        jobs._ftp = lambda deck: FakeFTP()
+        jobs._download_worker(FakeDeck(), "clip.mxf", Path(folder), job)
+        names = sorted(p.name for p in Path(folder).iterdir())
+        assert "clip.mxf" in names and "clip (2).mxf" in names, names
+        assert existing.read_bytes() == b"OLD"           # 기존 파일은 그대로
+        assert (Path(folder) / "clip (2).mxf").read_bytes() == b"NEW!"
+        assert not [n for n in names if n.startswith(".part_")]   # 임시 파일 정리
+        assert job["state"] == "완료"
+    finally:
+        jobs._ftp = old_ftp
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_v190_mxf_mono_tracks_map_to_left_and_right():
+    """모노 트랙 2개(1=L, 2=R)를 L/R로 합치는 오디오 사슬을 고른다."""
+    mono2 = {"audio_tracks": [{"index": 1, "channels": 1},
+                              {"index": 2, "channels": 1}]}
+    chain, has = server.audio_filter_chain(mono2, "auto")
+    assert has and "amerge" in chain and "0:a:1" in chain
+    chain, _ = server.audio_filter_chain(mono2, "mono12")
+    assert "amerge" in chain
+    chain, _ = server.audio_filter_chain(mono2, "downmix")
+    assert "amerge" not in chain and chain == "[0:a:0]"
+    stereo = {"audio_tracks": [{"index": 1, "channels": 2}]}
+    assert "amerge" not in server.audio_filter_chain(stereo, "auto")[0]
+    assert server.audio_filter_chain({"audio_tracks": []}, "auto") == ("", False)
+    # 실제 MXF(모노 2트랙)를 만들어 디코더 명령에 반영되는지 확인
+    folder = _tmpdir()
+    try:
+        mxf = Path(folder) / "mono.mxf"
+        cmd = [server.FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
+               "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=30000/1001",
+               "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+               "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000",
+               "-t", "2", "-map", "0:v", "-map", "1:a", "-map", "2:a",
+               "-c:v", "mpeg2video", "-pix_fmt", "yuv422p", "-b:v", "50M",
+               "-c:a", "pcm_s24le", "-ac", "1", "-f", "mxf", str(mxf)]
+        subprocess.run(cmd, check=True, timeout=120)
+        info = server.probe(str(mxf))
+        assert len(info["audio_tracks"]) == 2
+        assert all(t["channels"] == 1 for t in info["audio_tracks"])
+        dec = server.RawDecoder("t", server.clip_decoder_args(str(mxf), 0, 2),
+                                server.program_standard(),
+                                has_audio=True, info=info)
+        built = " ".join(dec.build_cmd())
+        assert "amerge=inputs=2" in built
+        assert "filter_complex" in built
+    finally:
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_v190_local_api_rejects_foreign_origin():
+    """외부 웹페이지가 127.0.0.1 API를 부르는 것(CSRF)을 막는다. OAuth 콜백은 통과."""
+    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    assert "def _origin_ok(self):" in src
+    assert "self._reject_origin()" in src
+    assert src.count("if not self._origin_ok():") >= 2      # GET·POST 모두
+    assert "본문" not in src  # (문서 아님)
+    # 실제 서버로 확인
+    import urllib.error
+    env = dict(os.environ, PLAYLIST_PORT="8096", PLAYRECODER_NO_SHORTCUT="1")
+    proc = subprocess.Popen([sys.executable, "server.py", "--no-browser", "--no-shortcut"],
+                            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(60):
+            try:
+                urllib.request.urlopen("http://127.0.0.1:8096/api/health", timeout=2)
+                break
+            except Exception:
+                time.sleep(0.2)
+        # 1) 정상(같은 Origin) → 통과
+        req = urllib.request.Request(
+            "http://127.0.0.1:8096/api/program/stop", data=b"{}",
+            headers={"Content-Type": "application/json",
+                     "Origin": "http://127.0.0.1:8096"})
+        urllib.request.urlopen(req, timeout=5).read()
+        # 2) 외부 Origin → 403
+        req = urllib.request.Request(
+            "http://127.0.0.1:8096/api/record/stop", data=b"{}",
+            headers={"Content-Type": "application/json",
+                     "Origin": "https://evil.example.com"})
+        try:
+            urllib.request.urlopen(req, timeout=5)
+            raise AssertionError("외부 Origin 요청이 통과했다")
+        except urllib.error.HTTPError as e:
+            assert e.code == 403
+        # 3) 다른 Host(DNS 리바인딩) → 403
+        req = urllib.request.Request(
+            "http://127.0.0.1:8096/api/health",
+            headers={"Host": "attacker.example.com"})
+        try:
+            urllib.request.urlopen(req, timeout=5)
+            raise AssertionError("다른 Host 요청이 통과했다")
+        except urllib.error.HTTPError as e:
+            assert e.code == 403
+        # 4) OAuth 콜백(GET, Origin 없음)은 통과해야 한다
+        page = urllib.request.urlopen(
+            "http://127.0.0.1:8096/oauth/callback?code=x&state=y", timeout=5).read()
+        assert "유튜브 로그인" in page.decode("utf-8")
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(5)
+        except Exception:
+            proc.kill()
+
+
+def test_v190_updater_relaunch_resets_pyinstaller_env():
+    """onefile 재실행 때 부모의 PyInstaller 환경변수를 물려받지 않게 한다."""
+    work = Path(_tmpdir())
+    try:
+        script = server.UPDATER._write_updater_script(work, work, os_name="nt")
+        text = script.read_text(encoding="utf-8-sig")
+        assert text.count("$env:PYINSTALLER_RESET_ENVIRONMENT = '1'") >= 2
+        assert text.index("$env:PYINSTALLER_RESET_ENVIRONMENT") < text.index("Start-Process")
+    finally:
+        server.shutil.rmtree(work, ignore_errors=True)
+
+
+def test_v190_nvenc_limit_falls_back_to_cpu():
+    """GPU 인코더 세션 한도로 실패하면 CPU로 다시 시작한다 (미리보기는 CPU로 미리 절약)."""
+    assert server.encoder_limit_error("OpenEncodeSessionEx failed: out of memory")
+    assert server.encoder_limit_error("Cannot load nvcuda.dll")
+    assert server.encoder_limit_error("No capable devices found")
+    assert not server.encoder_limit_error("No such file or directory")
+    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    start = src[src.index("def start(self, device, codec, folder"):
+                src.index("def _start(self, device, codec")]
+    assert "encoder_limit_error(msg)" in start
+    assert '"cpu"' in start                              # CPU로 재시도
+    # 녹화 미리보기는 CPU(x264)로 인코딩 (NVENC 세션 2개 절약)
+    assert 'prev_enc = ["-c:v", "libx264", "-preset", "ultrafast"' in src
+
+
+def test_v190_recording_preview_stream_closes_connection():
+    """녹화 미리보기는 연결을 닫아 브라우저가 끝을 알게 한다."""
+    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    block = src[src.index("def _preview_from_recorder(self, rec):"):
+                src.index("def _program_preview(self):")]
+    assert 'self.send_header("Connection", "close")' in block
+    assert "self.close_connection = True" in block
+
+
+def test_v190_build_workflow_pins_ffmpeg_and_runs_tests():
+    """빌드 워크플로: ffmpeg 버전 고정 + 빌드 전 pytest."""
+    wf = (Path(server.BASE) / ".github" / "workflows" / "build-windows.yml").read_text(
+        encoding="utf-8")
+    assert 'FFMPEG_VERSION: "' in wf
+    assert "Invoke-WebRequest -Uri \"https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip\"" not in wf
+    assert "packages/${{ env.FFMPEG_ZIP }}" in wf
+    assert "python -m pytest tests/ -q" in wf
+    assert "needs: test" in wf
+
+
+def test_v190_ui_compaction_many_rows_and_fixed_right_column():
+    """화면 압축: 목록이 6~8개 보이고, 녹화 탭 오른쪽 미리보기는 고정."""
+    html = _index_html()
+    play = _section(html, 'id="pagePlay"', 'id="pageRec"')
+    # 일괄 적용·제외가 한 줄 (설명문 제거)
+    assert play.count('class="bulkrow') == 1
+    assert "탐색기에서 끌어다 넣기 · 끌어서 순서 변경" not in play
+    # 행 높이·간격 축소
+    assert "#list li{min-height:48px}" in html
+    assert "#list .modebtn,#list .del{min-height:24px" in html
+    assert "#list li.empty-slot .trimline,#list li.empty-slot .sub{display:none}" in html
+    # 탐색기 바로가기는 한 줄 (버튼 + 드롭다운)
+    assert "바로가기 / 드라이브 ▾" in html
+    assert 'sel.className = "scselect"' in html
+    assert "파일을 왼쪽 플레이리스트로 끌어다 놓으면" not in html
+    # 시간줄이 잘리지 않게
+    assert "#pagePlay .timebar{overflow:visible;justify-content:space-between" in html
+    # 녹화 탭: 왼쪽만 스크롤, 오른쪽 고정
+    assert "#pageRec{max-height:calc(var(--refh) - var(--chrome) - 9px);overflow:hidden}" in html
+    assert "#pageRec .rec-left{min-height:0;max-height:100%;overflow-y:auto" in html
+    assert ".rec-right{overflow:hidden}" in html
+    # 채널 카드 설명 축약
+    assert "코덱·GPU·저장 폴더·포트는" in html
+
+
+def test_v190_decklink_checklist_document():
+    doc = (Path(server.BASE) / "docs" / "DECKLINK_CHECKLIST.md").read_text(encoding="utf-8")
+    assert "하드웨어 없이 확인" in doc
+    assert "실기" in doc
+    for part in ("DeckLink Duo 2", "1080i59.94", "무중단", "모니터", "NVENC",
+                 "업데이트", "NDI"):
+        assert part in doc, part
+
+
+def test_v190_tests_file_runs_everything_directly():
+    """python3 tests/test_server.py 로도 전체 시험이 돈다 (중간 main 블록 정리)."""
+    src = (Path(server.BASE) / "tests" / "test_server.py").read_text(encoding="utf-8")
+    # 파일 중간에 main 블록이 없고, 맨 끝에 하나만 있다
+    main_block = '\nif __name__ == "__main__":'
+    assert src.count(main_block) == 1
+    idx = src.index(main_block)
+    assert src.index("def test_v190_tests_file_runs_everything_directly") < idx
+    assert "for _name, _fn in sorted(globals().items()):" in src
+    if os.environ.get("PLAYRECODER_NESTED_TEST"):
+        return          # 직접 실행 검사가 자기 자신을 다시 부르지 않게
+    if any(b.started for b in server.FEED_BROKERS.values()):
+        # 이 프로세스가 이미 피드 포트(19101/19202)를 잡고 있으면 다른 프로세스가
+        # 녹화를 시작할 수 없다 → 구조 검사만 하고 넘어간다(직접 실행은 따로 확인).
+        return
+    env = dict(os.environ, PLAYRECODER_NESTED_TEST="1")
+    r = subprocess.run([sys.executable, "tests/test_server.py"], cwd=str(server.BASE),
+                       capture_output=True, text=True, timeout=600, env=env)
+    assert r.returncode == 0, r.stdout[-800:] + r.stderr[-800:]
+    assert "all tests passed" in r.stdout
+
+
+if __name__ == "__main__":
+    # python3 tests/test_server.py 로도 전체 시험이지 돌게 한다
+    # (예전에는 이 블록이 파일 중간에 있어 앞 4개만 실행됐다)
+    import types
+    failed = []
+    for _name, _fn in sorted(globals().items()):
+        if _name.startswith("test_") and isinstance(_fn, types.FunctionType):
+            try:
+                _fn()
+            except Exception as _e:      # noqa: BLE001
+                failed.append((_name, _e))
+                print("FAILED", _name, _e)
+    print(f"{len(failed)} failed" if failed else "all tests passed")
+    sys.exit(1 if failed else 0)

@@ -39,7 +39,7 @@ UPLOAD_DIR = BASE / "uploads"
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "1.8.4")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "1.9.0")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -291,6 +291,11 @@ def probe(path):
         "field_order": v.get("field_order", ""),
         "fps": v.get("r_frame_rate", ""),
         "audio": a.get("codec_name", ""),
+        # MXF는 모노 트랙 여러 개(1=L, 2=R)로 들어오는 경우가 있다
+        "audio_tracks": [{"index": t.get("index"),
+                          "channels": int(t.get("channels") or 0)}
+                         for t in data.get("streams", [])
+                         if t.get("codec_type") == "audio"],
         "size": int(fmt.get("size") or 0),
     }
 
@@ -660,6 +665,19 @@ CODEC_VIDEO_MBPS = {
     "xdcam": {"sd": 50.0, "hd": 50.0, "4k": 50.0},  # HD 규격, 해상도 무관
 }
 CODEC_AUDIO_MBPS = {"h264": 0.192, "h265": 0.192, "xdcam": 2.304}  # AAC 192k / PCM 24bit 스테레오
+
+
+NVENC_LIMIT_HINTS = (
+    "opencodesessionex failed", "no capable devices found",
+    "cannot load nvcuda", "out of memory", "too many concurrent sessions",
+    "session limit", "initialization failed", "device busy",
+)
+
+
+def encoder_limit_error(text):
+    """GPU 인코더 세션 한도(또는 GPU 초기화 실패)로 보이는 오류인지."""
+    low = (text or "").lower()
+    return any(hint in low for hint in NVENC_LIMIT_HINTS)
 
 
 DISK_BLOCK_BYTES = 200 * 1024 * 1024        # 이보다 적으면 녹화를 시작하지 않는다
@@ -1080,8 +1098,18 @@ class Recorder:
             self.exit_code = None
             self.disk_warning = ""
         try:
-            return self._start(device, codec, folder, name, resolution, gpu,
-                               source_kind, source_url, monitor_device)
+            ok, msg = self._start(device, codec, folder, name, resolution, gpu,
+                                  source_kind, source_url, monitor_device)
+            # GPU 인코더 세션 한도(NVENC 8개 등)로 실패하면 CPU로 한 번 더 시도한다
+            if not ok and gpu != "cpu" and encoder_limit_error(msg):
+                self._set_alert(f"채널 {self.channel} GPU 인코더 한도에 걸려 "
+                                "CPU 인코딩으로 다시 시작합니다.")
+                with self.lock:
+                    self.state = "starting"
+                ok, msg = self._start(device, codec, folder, name, resolution,
+                                      "cpu", source_kind, source_url,
+                                      monitor_device)
+            return ok, msg
         except Exception as e:      # 어떤 이유로든 '시작 중'에 갇히지 않게
             with self.lock:
                 self.state = "idle"
@@ -1181,7 +1209,11 @@ class Recorder:
                 "[v1]scale='min(1280,iw)':-2[vprev]")
         if monitor_feed:
             filt += ";[v2]scale='min(1920,iw)':-2[vmon]"
-        prev_enc, _u = h264_encoder_args(gpu, "8M", realtime=True)
+        # 브라우저 미리보기는 CPU(x264)로 인코딩한다. 소비자용 지포스는 동시
+        # NVENC 세션이 8개로 제한되는데, 녹화 1채널이 파일·미리보기·모니터로
+        # 3개를 쓰면 2채널에 유튜브·하이퍼덱까지 더해 한도에 닿는다.
+        prev_enc = ["-c:v", "libx264", "-preset", "ultrafast",
+                    "-tune", "zerolatency"]
         rec_target = str(outfile) if codec == "xdcam" else workfile
         cmd = [FFMPEG, "-hide_banner", "-y", *src,
                "-filter_complex", filt,
@@ -1853,6 +1885,30 @@ class StreamManager:
 STREAMER = StreamManager()
 
 
+AUDIO_TRACK_MODES = ("auto", "mono12", "downmix")
+
+
+def audio_filter_chain(info, mode="auto"):
+    """filter_complex에 넣을 오디오 사슬. (사슬, 오디오 있음) 반환.
+
+    방송용 MXF는 오디오가 모노 트랙 여러 개로 들어 있는 경우가 많다
+    (1번=왼쪽, 2번=오른쪽). 예전에는 첫 트랙만 매핑해 L/R에 같은 소리가 났다.
+    auto/mono12: 모노 트랙이 2개 이상이면 1·2번을 L/R로 합친다(amerge).
+    downmix: 첫 트랙만 스테레오로 내보낸다(예전 방식).
+    """
+    tracks = (info or {}).get("audio_tracks") or []
+    if not tracks:
+        return "", False
+    if mode not in AUDIO_TRACK_MODES:
+        mode = "auto"
+    mono12 = (mode != "downmix" and len(tracks) >= 2
+              and int(tracks[0].get("channels") or 0) == 1
+              and int(tracks[1].get("channels") or 0) == 1)
+    if mono12:
+        return "[0:a:0][0:a:1]amerge=inputs=2", True
+    return "[0:a:0]", True
+
+
 def stream_cmd(path, start, resolution="hd", gpu="auto", end=None):
     info = probe(path) or {}
     vf = []
@@ -1862,6 +1918,20 @@ def stream_cmd(path, start, resolution="hd", gpu="auto", end=None):
     vf.append(f"scale='min({maxw},iw)':-2")
     vf.append("setpts=PTS-STARTPTS")
     venc, _used = h264_encoder_args(gpu, "25M", realtime=True)
+    mode = load_settings().get("audio_tracks", "auto")
+    if info:
+        achain, has_audio = audio_filter_chain(info, mode)
+    else:
+        # 파일 정보를 못 읽었으면 소리가 있다고 보고 시도한다 (없으면 브라우저가
+        # 영상만 받는다 — 예전 동작과 같게)
+        achain, has_audio = "[0:a:0]", True
+    vchain = ",".join(vf)
+    if has_audio:
+        fcomplex = f"[0:v]{vchain}[v];{achain}aresample=48000,asetpts=PTS-STARTPTS[a]"
+        maps = ["-map", "[v]", "-map", "[a]"]
+    else:
+        fcomplex = f"[0:v]{vchain}[v]"
+        maps = ["-map", "[v]"]
     cmd = [FFMPEG, "-hide_banner", "-loglevel", "error"]
     if start > 0:
         cmd += ["-ss", f"{start:.3f}"]
@@ -1869,10 +1939,11 @@ def stream_cmd(path, start, resolution="hd", gpu="auto", end=None):
     if end is not None and end > start:
         # 구간 끝에서 정확히 멈추게 길이를 제한한다 (ended 발생 보장)
         cmd += ["-t", f"{end - start:.3f}"]
-    cmd += ["-vf", ",".join(vf), *venc,
-            "-g", "50", "-sc_threshold", "0",
-            "-af", "asetpts=PTS-STARTPTS",
-            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+    cmd += ["-filter_complex", fcomplex, *maps, *venc,
+            "-g", "50", "-sc_threshold", "0"]
+    if has_audio:
+        cmd += ["-ac", "2", "-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
+    cmd += [
             # 시간 이동(-ss) 뒤에도 출력 타임스탬프가 0부터 시작하게 고정하고,
             # 조각을 1초 단위로 내보내 이동 후 첫 화면이 빨리 뜨게 한다
             "-avoid_negative_ts", "make_zero",
@@ -1881,7 +1952,6 @@ def stream_cmd(path, start, resolution="hd", gpu="auto", end=None):
             "-frag_duration", "1000000",
             "pipe:1"]
     return cmd
-
 
 
 def clean_trim(start, end, duration):
@@ -2032,10 +2102,13 @@ class RawDecoder:
     같이 멈춘다 (일시정지 때 클립이 혼자 끝까지 흘러가지 않는다).
     """
 
-    def __init__(self, name, input_args, std, has_audio=True, buffer_max=2):
+    def __init__(self, name, input_args, std, has_audio=True, buffer_max=2,
+                 info=None, audio_mode=None):
         self.name = name
         self.input_args = list(input_args)
         self.std = std
+        self.info = info or {}
+        self.audio_mode = audio_mode or load_settings().get("audio_tracks", "auto")
         self.has_audio = has_audio
         self.buffer_max = buffer_max
         self.frame_bytes = program_frame_bytes(std)
@@ -2071,17 +2144,31 @@ class RawDecoder:
     deinterlace = False
 
     def build_cmd(self):
-        std = self.std
+        """영상은 rawvideo 파이프, 소리는 로컬 TCP로 내보내는 ffmpeg 명령.
+
+        MXF의 모노 트랙 1·2를 L/R로 합치는 경우(amerge)에는 -vf를 쓸 수 없어
+        영상·소리를 함께 filter_complex로 만든다.
+        """
         argv = [FFMPEG, "-hide_banner", "-loglevel", "error", *self.input_args]
         if not self.has_audio:
             argv += ["-f", "lavfi", "-i",
                      f"anullsrc=r={AUDIO_RATE}:cl=stereo"]
-        argv += ["-map", "0:v:0", "-vf", self.video_filter(),
-                 "-f", "rawvideo", "-pix_fmt", "uyvy422", "pipe:1"]
-        if self.has_audio:
-            argv += ["-map", "0:a:0", "-af", f"aresample={AUDIO_RATE}",
-                     "-ac", "2", "-f", "s16le", "-ar", str(AUDIO_RATE),
+        achain, _has = audio_filter_chain(self.info, self.audio_mode)
+        if not self.has_audio:
+            achain = ""
+        vchain = self.video_filter()
+        if achain:
+            fcomplex = (f"[0:v]{vchain}[v];"
+                        f"{achain}aresample={AUDIO_RATE},asetpts=PTS-STARTPTS[a]")
+            argv += ["-filter_complex", fcomplex,
+                     "-map", "[v]", "-f", "rawvideo", "-pix_fmt", "uyvy422",
+                     "pipe:1",
+                     "-map", "[a]", "-ac", "2", "-f", "s16le",
+                     "-ar", str(AUDIO_RATE),
                      f"tcp://127.0.0.1:{self.audio_port}"]
+        else:
+            argv += ["-map", "0:v:0", "-vf", vchain,
+                     "-f", "rawvideo", "-pix_fmt", "uyvy422", "pipe:1"]
         return argv
 
     def start(self):
@@ -2474,7 +2561,8 @@ class ProgramPlayer:
         info = probe(item.get("path", "")) or {}
         dec = RawDecoder(f"{slot}:{index}", clip_decoder_args(item["path"],
                                                              offset, end),
-                         self.std, has_audio=bool(info.get("audio")))
+                         self.std, has_audio=bool(info.get("audio")),
+                         info=info)
         dec.deinterlace = info.get("field_order") in ("tt", "bb", "tb", "bt")
         old = self.decoders.get(slot)
         if old is not None:
@@ -3705,6 +3793,30 @@ class Handler(BaseHTTPRequestHandler):
             ok, msg = False, f"프로그램 명령 실패: {e}"
         self._json({"ok": ok, "message": msg, "program": PROGRAM.status()})
 
+    def _origin_ok(self):
+        """이 요청이 우리 화면(127.0.0.1)에서 온 것인지 확인한다.
+
+        서버는 127.0.0.1에만 열려 있지만, 외부 웹페이지가
+        <form action="http://127.0.0.1:8090/api/record/stop"> 로 POST하면
+        녹화를 멈출 수 있다(CSRF). Host(도메인 고정 공격)와 Origin(교차 사이트)을
+        본다. OAuth 콜백(/oauth/callback)은 브라우저 주소 이동(GET)이라
+        Origin이 없고 Host는 127.0.0.1 이므로 그대로 통과한다.
+        """
+        allowed = {f"127.0.0.1:{PORT}", f"localhost:{PORT}", f"[::1]:{PORT}"}
+        host = (self.headers.get("Host") or "").strip().lower()
+        if host and host not in allowed:
+            return False
+        origin = (self.headers.get("Origin") or "").strip().lower()
+        if origin and origin != "null":
+            if origin not in {f"http://{h}" for h in allowed}:
+                return False
+        return True
+
+    def _reject_origin(self):
+        self._json({"ok": False,
+                    "message": "이 프로그램 화면(http://127.0.0.1:"
+                               f"{PORT})에서만 조작할 수 있습니다."}, 403)
+
     def _body_json(self):
         n = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(n) if n else b"{}"
@@ -3714,6 +3826,9 @@ class Handler(BaseHTTPRequestHandler):
             return {}
 
     def do_GET(self):
+        if not self._origin_ok():
+            self._reject_origin()
+            return
         u = urllib.parse.urlparse(self.path)
         q = urllib.parse.parse_qs(u.query)
         if u.path in ("/", "/index.html"):
@@ -3947,12 +4062,18 @@ class Handler(BaseHTTPRequestHandler):
                 pass
 
     def _preview_from_recorder(self, rec):
-        """녹화 중인 채널의 미리보기 스트림을 브라우저로 흘려보낸다."""
+        """녹화 중인 채널의 미리보기 스트림을 브라우저로 흘려보낸다.
+
+        녹화가 멈추면 응답이 끝나야 브라우저가 EOF를 알고 재생을 정리한다
+        (Content-Length·chunked가 없어 연결을 닫는 것으로 끝을 알린다).
+        """
         q, init = rec.subscribe_preview()
         try:
             self.send_response(200)
             self.send_header("Content-Type", "video/mp4")
             self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.close_connection = True
             self.end_headers()
             if not init:
                 rec._init_ready.wait(timeout=10)
@@ -4062,6 +4183,9 @@ class Handler(BaseHTTPRequestHandler):
                 pass
 
     def do_POST(self):
+        if not self._origin_ok():
+            self._reject_origin()
+            return
         u = urllib.parse.urlparse(self.path)
         if u.path.startswith("/api/program/"):
             self._program_post(u.path)
@@ -4620,6 +4744,7 @@ DEFAULT_SETTINGS = {
     "resolution": "hd",       # sd / hd / 4k
     "gpu": "auto",            # auto / nvenc / qsv / videotoolbox / cpu
     # 1번 SDI 프로그램 출력의 방송 표준 (필드 규격·프레임레이트)
+    "audio_tracks": "auto",   # auto(모노 1·2를 L/R) / mono12 / downmix
     "ffmpeg_path": "",        # 덱링크용으로 직접 빌드한 ffmpeg 경로 (폴더 또는 exe)
     "program_standard": "1080i59.94",
     "program_loop": "off",    # off / all / one
@@ -4882,6 +5007,39 @@ def parse_hyperdeck_host(value):
     return text, HYPERDECK_CONTROL_PORT
 
 
+# 하이퍼덱 응답 코드: 성공 200·201~299, 실패 100~199 (제조사 문서 기준).
+# 예전 코드는 "400 이상만 실패"로 봐서 1xx(구문 오류·원격 제어 꺼짐 등)를
+# 성공으로 오인했다.
+HYPERDECK_ERRORS = {
+    100: "명령 구문 오류",
+    101: "지원하지 않는 명령",
+    102: "잘못된 값",
+    103: "잘못된 매개변수",
+    104: "잘못된 매개변수 값",
+    105: "잘못된 매개변수 형식",
+    106: "잘못된 매개변수 이름",
+    110: "지금은 명령을 실행할 수 없음",
+    111: "덱의 원격 제어가 꺼져 있음(remote enable 필요)",
+    112: "지금 상태에서는 실행할 수 없음",
+    113: "지원하지 않는 파일 형식",
+    114: "잘못된 파일 이름",
+    115: "시간 정보가 맞지 않음",
+    120: "연결 실패(동시 접속 초과 또는 원격 제어 꺼짐)",
+    150: "장치 상태가 맞지 않음",
+}
+
+
+def hyperdeck_error_text(code, title=""):
+    """하이퍼덱 실패 응답(100~199)을 한국어 사유로 바꾼다."""
+    reason = HYPERDECK_ERRORS.get(code) or (title or "알 수 없는 오류")
+    return f"응답 {code} · {reason}"
+
+
+def hyperdeck_ok(code):
+    """성공은 200, 201~299. (500~599는 상태 알림이라 명령 응답이 아니다)"""
+    return code == 200 or 201 <= code <= 299
+
+
 def _parse_protocol_block(lines):
     """하이퍼덱 응답 블록을 (코드, 제목, {키: 값}, 원문 줄들)로 나눈다."""
     if not lines:
@@ -4944,7 +5102,14 @@ class HyperDeck:
                 self.rfile = self.sock.makefile("r", encoding="utf-8",
                                                 errors="replace", newline="\n")
                 # 접속하면 500 connection info 블록이 먼저 온다
-                code, _t, fields, _l = _parse_protocol_block(self._read_block_locked())
+                code, title, fields, _l = _parse_protocol_block(self._read_block_locked())
+                if not hyperdeck_ok(code) and code != 500:
+                    # 120 connection failed 등은 "연결됨"으로 보이면 안 된다
+                    self._close_locked()
+                    self.state = "연결 안 됨"
+                    self.error = ("하이퍼덱이 연결을 거부했습니다 ("
+                                  + hyperdeck_error_text(code, title) + ")")
+                    return False, self.error
                 self.model = fields.get("model", "")
                 self.connected = True
                 self.error = ""
@@ -5000,9 +5165,19 @@ class HyperDeck:
             return False, "조작은 녹화/재생/정지 중 하나입니다."
         with self.lock:
             try:
-                code, _t, _f, _l = self._command_locked(cmds[action])
-                if code >= 400:
-                    return False, f"하이퍼덱이 {labels[action]} 명령을 거부했습니다. (응답 {code})"
+                code, title, _f, _l = self._command_locked(cmds[action])
+                if code == 111:
+                    # 원격 제어가 꺼져 있으면 켜고 한 번 더 시도한다
+                    c2, t2, _f2, _l2 = self._command_locked("remote: enable: true")
+                    if hyperdeck_ok(c2) or c2 == 200:
+                        code, title, _f, _l = self._command_locked(cmds[action])
+                    else:
+                        return False, ("하이퍼덱의 원격 제어를 켤 수 없습니다 ("
+                                       + hyperdeck_error_text(c2, t2) + "). "
+                                       "덱 화면의 SETUP › Remote에서 켜 주세요.")
+                if not hyperdeck_ok(code):
+                    return False, (f"하이퍼덱이 {labels[action]} 명령을 거부했습니다. ("
+                                   + hyperdeck_error_text(code, title) + ")")
                 time.sleep(0.2)
                 self._refresh_locked()
                 return True, f"하이퍼덱 {self.index} {labels[action]}"
@@ -5015,7 +5190,7 @@ class HyperDeck:
     def _refresh_locked(self):
         """transport info + slot info로 상태·타임코드·남은 시간을 갱신한다."""
         code, _t, f, _l = self._command_locked("transport info")
-        if code < 400:
+        if hyperdeck_ok(code):
             raw = (f.get("status") or "").lower()
             self.raw_status = raw
             self.state = {"record": "녹화 중", "play": "재생 중",
@@ -5026,7 +5201,7 @@ class HyperDeck:
             self.clip_name = f.get("clip name", self.clip_name)
         try:
             code, _t, f, _l = self._command_locked("slot info")
-            if code < 400:
+            if hyperdeck_ok(code):
                 self.slot_status = f.get("status", self.slot_status)
                 self.volume = f.get("volume name", self.volume)
                 self.video_format = f.get("video format", self.video_format)
@@ -5285,8 +5460,17 @@ class HyperDeckManager:
     def _download_worker(self, deck, name, dest_dir, job):
         try:
             dest_dir.mkdir(parents=True, exist_ok=True)
+            # 이미 있는 파일은 덮어쓰지 않고 번호를 붙인다 (녹화 파일 보호)
+            stem, suffix = Path(name).stem, Path(name).suffix
             dest = dest_dir / name
-            self._update_job(job, phase="하이퍼덱에서 가져오는 중", progress=0)
+            counter = 2
+            while dest.exists():
+                dest = dest_dir / f"{stem} ({counter}){suffix}"
+                counter += 1
+            # 받는 도중 끊겨도 반쯤 받은 파일이 남지 않게 임시 이름으로 받는다
+            tmp = dest_dir / (".part_" + dest.name)
+            self._update_job(job, phase="하이퍼덱에서 가져오는 중", progress=0,
+                             name=dest.name)
             ftp = self._ftp(deck)
             try:
                 total = 0
@@ -5295,7 +5479,7 @@ class HyperDeckManager:
                 except Exception:
                     pass
                 got = [0]
-                with open(dest, "wb") as f:
+                with open(tmp, "wb") as f:
                     def _cb(chunk):
                         f.write(chunk)
                         got[0] += len(chunk)
@@ -5308,9 +5492,15 @@ class HyperDeckManager:
                     ftp.quit()
                 except Exception:
                     ftp.close()
+            os.replace(tmp, dest)     # 다 받은 뒤에야 최종 이름으로 바꾼다
             self._update_job(job, phase="가져오기 완료", progress=100,
                              state="완료", result=str(dest))
         except Exception as e:
+            try:
+                if 'tmp' in dir() and Path(tmp).exists():
+                    Path(tmp).unlink()
+            except OSError:
+                pass
             self._update_job(job, phase="실패", state="실패", error=str(e))
 
 
@@ -5674,11 +5864,14 @@ if ($rc -ge 8) {{
 $started = $false
 for ($try = 0; $try -lt 3 -and -not $started; $try++) {{
   if ({exe_check}) {{
+    # onefile 재실행 때 부모의 PyInstaller 환경변수를 물려받아 실패하는 문제 방지
+    $env:PYINSTALLER_RESET_ENVIRONMENT = '1'
     Start-Process -FilePath {q(cmd[0])} -WorkingDirectory $base
     Start-Sleep -Seconds 3
     if (Get-Process -Name 'Play-Recoder' -ErrorAction SilentlyContinue) {{ $started = $true }}
     else {{ Log "relaunch try=$try exited early" }}
   }} else {{
+    $env:PYINSTALLER_RESET_ENVIRONMENT = '1'
     Start-Process -FilePath {q(cmd[0])}{(" -ArgumentList @(" + ", ".join(q(c) for c in cmd[1:]) + ")") if len(cmd) > 1 else ""} -WorkingDirectory $base
     $started = $true
   }}

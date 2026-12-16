@@ -331,20 +331,26 @@
   .devreport .okbox{margin-top:10px;padding:10px 12px;border:1px solid #86efac;
     border-radius:10px;background:#f0fdf4;color:#166534;font-weight:700}
   /* v1.9.0: 서버가 송출하는 프로그램 화면 상태 띠 */
-  .onairbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 12px;
-            border:2px solid #cbd5e1;border-radius:12px;background:#f8fafc;margin-bottom:10px;
-            font-size:15px;font-weight:700;color:#334155}
+  .onairbar{display:flex;align-items:center;gap:6px;flex-wrap:nowrap;padding:5px 9px;
+            border:2px solid #cbd5e1;border-radius:10px;background:#f8fafc;margin-bottom:6px;
+            font-size:14px;font-weight:700;color:#334155;overflow:hidden;min-height:42px}
   .onairbar.on{border-color:#dc2626;background:#fef2f2;color:#991b1b}
   .onairbar .oastate{font-weight:900}
   .onairbar .oamode{padding:2px 10px;border-radius:999px;background:#e2e8f0;font-size:14px}
   .onairbar.on .oamode{background:#dc2626;color:#fff}
-  .onairbar .oaitem{flex:1 1 180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .onairbar .oastd{font-size:13px;color:#64748b}
-  .onairbar .oabtn{font-size:15px;font-weight:800;padding:8px 14px;border:0;border-radius:9px;
-                   background:#16a34a;color:#fff;cursor:pointer}
+  .onairbar .oaitem{flex:1 1 120px;min-width:0;overflow:hidden;text-overflow:ellipsis;
+                    white-space:nowrap}
+  .onairbar .oastd{font-size:12px;color:#64748b;flex:0 0 auto}
+  .onairbar .oanext{font-size:12px;color:#64748b;flex:0 1 auto;overflow:hidden;
+                    text-overflow:ellipsis;white-space:nowrap}
+  .onairbar .oatime{font-family:Consolas,monospace;font-size:13px;flex:0 0 auto}
+  .onairbar .oabtn{font-size:12.5px;font-weight:800;padding:6px 8px;border:0;border-radius:8px;
+                   background:#16a34a;color:#fff;cursor:pointer;white-space:nowrap;flex:0 0 auto}
+  .onairbar .oasel select{max-width:120px}
   .onairbar.on .oabtn{background:#475569}
-  .onairbar .oasel{display:flex;align-items:center;gap:6px;font-size:14px;font-weight:700}
-  .onairbar .oasel select{font-size:14px;padding:6px 8px}
+  .onairbar .oasel{display:flex;align-items:center;gap:5px;font-size:12.5px;font-weight:700;
+                   flex:0 0 auto;white-space:nowrap}
+  .onairbar .oasel select{font-size:12.5px;padding:5px 5px;max-width:96px}
   #playVideoBox .progprev{display:none}
   #playVideoBox.progmon .progprev{display:block;width:100%;height:100%;object-fit:contain;background:#000}
   #playVideoBox.progmon>video:not(.progprev){visibility:hidden}
@@ -1012,6 +1018,112 @@
   #pagePlay .explorer .drop{margin-top:8px}
   /* 안내 문구는 잘리지 않고 두세 줄로 다 보이게 (목록이 남는 높이를 차지한다) */
   #pagePlay .right .note,#pagePlay .explorer .note{max-height:none;overflow-y:visible;line-height:1.45}
+
+  /* ===== v1.9.0 화면 압축: 목록이 한 화면에 더 많이 보이게 ===== */
+  /* 녹화 탭: 화면 높이를 넘지 않게 고정하고, 왼쪽 채널 카드만 스크롤.
+     (오른쪽 큰 미리보기·모니터·유튜브 송출은 스크롤해도 그대로 보인다) */
+  #pageRec{max-height:calc(var(--refh) - var(--chrome) - 9px);overflow:hidden}
+  #pageRec .rec-layout{height:100%;max-height:100%;min-height:0}
+  #pageRec .rec-left{min-height:0;max-height:100%;overflow-y:auto;overflow-x:hidden}
+  #pageRec .rec-right{min-height:0;max-height:100%;overflow:hidden}
+  #pageRec .rec-channels{max-height:100%;overflow:hidden;display:flex;flex-direction:column}
+  #pageRec .rec-channels .chanpanels{min-height:0;overflow-y:auto}
+  /* 채널 카드 안 빈 안내줄은 자리 차지하지 않게 */
+  #pageRec .chanpanel .note:empty{display:none;margin:0}
+  #pageRec .chanpanel .together .note{display:none}
+  #pageRec .chanpanel .chfile:empty{display:none}
+  /* 미리보기 화면 높이를 묶어 두 채널이 한 화면에 들어오게 */
+  #pageRec .chanpanel .previewpane .videobox{max-height:118px}
+  #pageRec .chanpanel .previewpane video{max-height:118px}
+  #pageRec .rec-channels>.note{display:none}
+  #pageRec .chanpanel .bigrec button{min-height:46px;font-size:16px}
+  #pageRec .chanpanel .chfile{margin-top:2px;font-size:11.5px}
+  #pageRec .chanpanel .previewwrap{margin-top:2px}
+  #pageRec .chanpanel .bigrec button{min-height:56px;padding:8px 18px;font-size:17px}
+  #pageRec .chanpanel h3{font-size:14px;margin-bottom:3px}
+  #pageRec .chanpanel .previewpane{padding:6px}
+  #pageRec .chanpanel .previewpane>.row{margin-top:4px}
+  #pageRec .chanpanel .previewpane>.row button{min-height:34px;padding:5px 8px;font-size:13px}
+  #pageRec .chanpanel .srckinds{margin-top:4px;gap:4px}
+  #pageRec #btnDevices{min-height:30px;padding:4px 8px;font-size:12.5px;margin-top:3px}
+  #pageRec #deviceNote:empty{display:none}
+  /* 송출 상태 띠는 한 줄 고정 (글자가 세로로 쪼개지지 않게) */
+  .onairbar>*{white-space:nowrap}
+  .onairbar .oastate,.onairbar .oamode,.onairbar .oastd,.onairbar .oatime{flex:0 0 auto}
+  .onairbar .oaitem{flex:1 1 80px;min-width:40px}
+  .onairbar .oanext{flex:0 1 auto;min-width:0}
+  .onairbar .oabtn,.onairbar .oasel{flex:0 0 auto}
+  /* 행 안 버튼(연속/멈춤·✕)을 작게 → 행 높이가 확 줄어 더 많이 보인다 */
+  #list .modebtn,#list .del{min-height:24px;height:24px;padding:0 5px;font-size:11.5px;
+                            line-height:1;border-radius:6px}
+  #list .meta .sub{font-size:10px;line-height:1.05}
+  #list li{min-height:48px}
+  #list .trimline .trimstep{min-height:20px;min-width:34px}
+  #list .startcell{font-size:12px;line-height:1.1}
+  #list .st{font-size:11px;line-height:1.1}
+  #list .durcell{font-size:13px;line-height:1.1}
+  /* 규격 표시는 설정에 있으므로 띠에서는 숨긴다 (가로 넘침 방지) */
+  .onairbar .oastd{display:none}
+  /* 탐색기: 안내 상자·입력줄을 한 줄로 줄여 파일 목록에 자리를 준다 */
+  #pagePlay .explorer .drop{margin-top:6px;padding:6px 8px;font-size:12px;line-height:1.25}
+  #pagePlay .explorer #explorerSearch{margin-top:6px;padding:7px 9px;font-size:13px}
+  #pagePlay .explorer .pathrow input{padding:7px 9px;font-size:13px}
+  #pagePlay .explorer .exbar{margin-top:6px}
+  #explorerList li{padding:4px 8px}
+  #explorerList .name{font-size:13px}
+  #explorerList .sub{font-size:10.5px}
+  /* 요약·저장 줄도 조금 줄여 목록에 자리를 준다 */
+  #pagePlay .summary{padding:6px 10px;margin-top:6px;font-size:14px;gap:10px}
+  #pagePlay .playlist-title-row{min-height:46px}
+  #pagePlay .plhead{padding:6px 10px;font-size:13px;margin-top:6px}
+  /* 플레이리스트 행 높이·간격 줄이기 (같은 높이에서 더 많은 행) */
+  #list{height:calc(var(--refh) - 452px);max-height:none;min-height:330px}
+  #list li{min-height:54px;height:auto;padding-top:3px;padding-bottom:3px;gap:4px}
+  #list .thumb{width:44px;height:26px;border-radius:6px;font-size:15px}
+  #list .name{font-size:14px}
+  #list .sub{font-size:10.5px;line-height:1.15}
+  #list .trimline{gap:3px;margin-top:1px}
+  #list .trimline .tlbl{font-size:11px}
+  #list .trimline .tval{font-size:12px;min-width:38px}
+  #list .trimstep{min-width:36px;min-height:22px;padding:1px 5px;font-size:11px}
+  #list li.empty-slot{min-height:36px}
+  #list li.empty-slot .trimline,#list li.empty-slot .sub{display:none}
+  #list li.empty-slot .name{font-size:13px}
+  /* 일괄 적용·제외를 한 줄로 */
+  #pagePlay .bulkrow{margin-top:8px;gap:6px;flex-wrap:nowrap}
+  #pagePlay .bulkrow button{min-height:34px;padding:5px 6px;font-size:12.5px;flex:1 1 0}
+  /* 시간줄이 오른쪽에서 잘리지 않게 */
+  #pagePlay .timebar{overflow:visible;justify-content:space-between;gap:clamp(6px,1vw,16px)}
+  #pagePlay .timeitem{min-width:0}
+  #pagePlay .playclock{white-space:nowrap}
+  /* 탐색기 목록에 더 많은 파일이 보이게 */
+  #pagePlay #explorerList{height:calc(var(--refh) - 402px);min-height:250px}
+  #explorerList li{padding:5px 8px}
+  #explorerList .name{font-size:13.5px}
+  #explorerList .sub{font-size:11px}
+  #explorerList .icon{font-size:16px}
+  /* 탐색기 바로가기는 한 줄 (버튼 + 드롭다운) */
+  .explorer .toolrow{gap:6px;flex-wrap:nowrap;margin-top:6px}
+  .explorer .toolrow button{flex:0 0 auto;min-height:36px;padding:7px 10px;font-size:13px}
+  .explorer .toolrow .scselect{flex:1 1 auto;min-width:0;font-size:13px;padding:6px 8px;
+    border:1px solid #b9c4d8;border-radius:9px;background:#fff;color:#33415e;font-weight:700}
+  .explorer .toolrow.addrow button{flex:1 1 0;white-space:nowrap;font-size:13px;
+    min-height:36px;padding:7px 4px}
+  .explorer .pathrow button{min-height:38px;padding:8px 10px;font-size:13px}
+  /* 녹화 탭: 오른쪽 큰 미리보기·송출은 고정, 왼쪽 채널 카드만 스크롤 */
+  .rec-right{overflow:hidden}
+  .rec-channels{padding:10px}
+  .rec-left .chanpanels{gap:10px;margin-top:6px}
+  .rec-left .chanpanel{padding:8px}
+  #pageRec .chanpanel .bigrec{margin-bottom:2px}
+  #pageRec .chanpanel>label.f{margin-top:5px;font-size:13px}
+  #pageRec .chanpanel .srckinds button{padding:6px 4px;font-size:12.5px;min-height:32px}
+  #pageRec .chanpanel .srcfield{margin-top:4px}
+  #pageRec .chanpanel .srcfield select,#pageRec .chanpanel .srcfield input{padding:7px;font-size:14px}
+  #pageRec .chanpanel .together{margin-top:6px;padding:6px 8px}
+  #pageRec .chanpanel .together .note{font-size:11.5px;line-height:1.3}
+  #pageRec .rec-channels>h2{font-size:18px;margin-bottom:2px}
+  #pageRec .rec-channels>.note{font-size:12px;line-height:1.35}
 </style>
 </head>
 <body>
@@ -1053,7 +1165,7 @@
         <span class="oanext" id="oaNext"></span>
         <span class="oastd" id="oaStd">1080i59.94</span>
         <button class="oabtn" id="btnProgOn">1번 SDI 송출 켜기</button>
-        <label class="oasel">모니터 2번
+        <label class="oasel">모니터
           <select id="progMonitorSource">
             <option value="program">프로그램</option>
             <option value="ch1">CH1</option>
@@ -1112,18 +1224,12 @@
         <button id="btnStandby" class="standbybig" title="선택한 클립(없으면 지금 클립)의 첫 화면을 띄워 재생 준비 상태로 둡니다. 준비 중에는 빨간색이 됩니다.">⏸ 스탠바이</button></div>
       <div class="plhead"><span>번호</span><span>썸네일</span><span>파일명</span><span>길이</span><span title="지금 기준으로 이 클립이 시작되는 예정 시각">예정 시작</span><span>상태</span><span>방식</span><span></span></div><ul id="list"></ul>
       <div class="summary"><span class="nowclock" id="sumNow" title="현재 시각">현재 --:--:--</span><span id="sumCount">0개</span><span id="sumTotal">전체 0:00:00</span><span id="sumLeft">남은 목록 0:00:00</span><span id="sumEndClock" title="지금 시간 기준으로 목록이 끝나는 예정 시각">종료 예정 --:--:--</span></div>
-      <div class="bulkrow" aria-label="재생 방식 일괄 적용">
-        <span class="lbl">일괄 적용</span>
+      <div class="bulkrow excluderow" aria-label="재생 방식 일괄 적용과 선택 항목 제외">
         <button id="btnBulkContinuous" title="모든 항목을 연속 재생으로">전체 연속</button>
         <button id="btnBulkStop" title="모든 항목을 끝나면 멈춤으로">전체 멈춤</button>
         <button id="btnBulkLoop" title="모든 항목 연속 + 목록 전체 반복">전체 루프</button>
-      </div>
-      <div class="bulkrow excluderow" aria-label="선택 항목 재생 제외">
-        <span class="lbl">선택 항목</span>
         <button id="btnSelExclude" title="목록에서 고른 항목을 재생에서 제외하거나, 제외된 항목을 다시 재생에 넣습니다 (재생/다음 버튼과 따로 동작)">⏭ 제외 / 해제</button>
       </div>
-      <div class="note" title="탐색기에서 끌어다 넣기(재생 중에도 가능) · 끌어서 순서 변경 · 두 번 눌러 재생 · 항목을 한 번 선택하고 [제외/해제]를 누르면 그 항목만 재생에서 제외되고 다시 누르면 해제됩니다 · 다음·이전은 제외된 항목을 건너뛰기만 함 · 항목마다 연속(다음 파일 자동 재생) / 멈춤(끝 화면에서 일시정지) 선택 · 목록 행의 길이 -1초/+1초로 재생 길이 조절 · 예정 시작은 현재 시각 기준으로 각 클립이 시작되는 시각">탐색기에서 끌어다 넣기 · 끌어서 순서 변경 · 두 번 눌러 재생 · 한 번 선택하고 <b>제외 / 해제</b>로 그 항목만 재생에서 빼기 ·
-        <b>다음</b>·<b>이전</b>은 제외된 항목을 건너뛰기만 함 · 항목마다 <b>연속</b>/<b>멈춤</b> · 행의 <b>길이 -1초/+1초</b> · <b>예정 시작</b>은 현재 시각 기준</div>
       <label class="f">플레이리스트 저장 / 불러오기</label>
       <div class="row" style="flex-wrap:wrap">
         <input type="text" id="plName" placeholder="목록 이름" style="flex:1 1 120px">
@@ -1154,9 +1260,6 @@
         <button id="btnExplorerAddAll">폴더 파일 모두 추가</button>
         <button id="btnExplorerRefresh">새로고침</button>
       </div>
-      <div class="note" title="파일을 왼쪽 플레이리스트로 끌어다 놓으면 그 위치에 들어갑니다. 여러 파일은 Ctrl을 누른 채 골라 한 번에 끌 수 있습니다. 폴더는 눌러서 들어가고, 파일은 두 번 눌러 바로 추가합니다. 아래 바로가기 버튼으로 기본 폴더에 바로 갈 수 있고, 플레이리스트 안에서도 끌어서 순서를 바꿀 수 있습니다.">파일을 왼쪽 플레이리스트로 끌어다 놓으면 그 위치에 들어갑니다 ·
-        여러 파일은 Ctrl을 누른 채 골라 한 번에 끌기 ·
-        폴더는 눌러서 열고 파일은 두 번 눌러 추가</div>
       <div class="drop" id="drop">윈도우 탐색기에서 파일을 끌어다 플레이리스트나 여기에 놓아도 됩니다</div>
     </div>
   </aside>
@@ -1167,9 +1270,8 @@
       <div class="rec-left" aria-label="녹화 채널">
         <div class="card rec-channels">
           <h2>녹화 채널 (2채널 동시 녹화)</h2>
-          <div class="note">채널마다 소스(덱링크·NDI·인터넷 주소·테스트 신호)를 골라
-            따로 시작·정지합니다. 코덱·해상도·GPU·저장 폴더·유튜브 송출·포트 배정은
-            <b>⚙ 설정</b> 탭에 모아 두었습니다. 파일 이름 끝에 _CH1, _CH2가 붙어 구분됩니다.</div>
+          <div class="note">채널마다 소스를 골라 따로 시작·정지합니다. 코덱·GPU·저장 폴더·포트는
+            <b>⚙ 설정</b> 탭에 있습니다. 파일 이름 끝에 _CH1·_CH2가 붙습니다.</div>
           <div class="chanpanels">
         <div class="chanpanel" id="chanPanel1">
           <h3><span class="chbadge">CH1</span>채널 1</h3>
@@ -1218,8 +1320,7 @@
           <div class="together">
             <label><input type="checkbox" id="hyperTogether1">
               ⏺ 하이퍼덱 1도 같이 녹화</label>
-            <div class="note">채널 1 녹화를 시작하면 하이퍼덱 1도 같이 녹화하고,
-              정지하면 같이 정지합니다. 연결이 안 돼 있으면 저장된 IP로 자동 연결을 시도합니다.</div>
+            <div class="note">연결이 안 돼 있으면 저장된 IP로 자동 연결합니다.</div>
           </div>
           <div class="note" id="hyperState1"></div>
           <div class="note" id="diskWarn1"></div>
@@ -1272,8 +1373,7 @@
           <div class="together">
             <label><input type="checkbox" id="hyperTogether2">
               ⏺ 하이퍼덱 2도 같이 녹화</label>
-            <div class="note">채널 2 녹화를 시작하면 하이퍼덱 2도 같이 녹화하고,
-              정지하면 같이 정지합니다. 연결이 안 돼 있으면 저장된 IP로 자동 연결을 시도합니다.</div>
+            <div class="note">연결이 안 돼 있으면 저장된 IP로 자동 연결합니다.</div>
           </div>
           <div class="note" id="hyperState2"></div>
           <div class="note" id="diskWarn2"></div>
@@ -1414,6 +1514,14 @@
         </select>
         <div class="note">모든 클립을 이 규격(1920×1080i59.94 · uyvy422 · 48kHz)으로 맞춰
           내보냅니다. 바꾼 규격은 송출을 껐다 켜면 적용됩니다.</div>
+        <label class="f">MXF 오디오 트랙 처리</label>
+        <select id="audioTracks">
+          <option value="auto">자동 (모노 트랙 1·2를 L/R로)</option>
+          <option value="mono12">모노 트랙 1·2를 L/R로 (강제)</option>
+          <option value="downmix">첫 트랙만 스테레오로</option>
+        </select>
+        <div class="note">방송용 MXF는 오디오가 모노 트랙 여러 개(1=왼쪽, 2=오른쪽)로
+          들어 있는 경우가 많습니다. 예전에는 첫 트랙만 나가 L/R에 같은 소리가 났습니다.</div>
         <label class="f">모니터용 출력에 내보낼 화면</label>
         <select id="monitorSource">
           <option value="program">프로그램 (방송 화면)</option>
@@ -2914,14 +3022,31 @@ function renderExplorer(){
 }
 
 function renderExplorerShortcuts(list){
+  /* v1.9.0: 바로가기 버튼이 여러 줄을 차지해 목록이 밀리던 문제 → 한 줄로.
+     [녹화 폴더] 버튼 + 나머지(동영상·다운로드·바탕화면·드라이브…)는 드롭다운. */
   const row = $("explorerShortcuts"); row.innerHTML = "";
-  (list || []).forEach(sc => {
-    const b = document.createElement("button");
-    b.textContent = sc.name; b.title = sc.path;
-    if (explorerData.folder === sc.path) b.className = "primary";
-    b.onclick = () => explore(sc.path);
-    row.appendChild(b);
-  });
+  const items = list || [];
+  if (!items.length) return;
+  const rec = items.find(sc => /녹화|recordings/i.test(sc.name) || /recordings/i.test(sc.path))
+           || items[0];
+  const btn = document.createElement("button");
+  btn.textContent = "🎬 녹화 폴더"; btn.title = rec.path;
+  btn.className = "primary";
+  btn.onclick = () => explore(rec.path);
+  row.appendChild(btn);
+  const sel = document.createElement("select");
+  sel.className = "scselect";
+  sel.title = "바로가기 / 드라이브 선택";
+  const cur0 = items.findIndex(sc => sc.path === explorerData.folder);
+  sel.innerHTML = '<option value="">바로가기 / 드라이브 ▾</option>'
+    + items.map((sc, i) => '<option value="' + i + '">'
+        + escHtml(sc.name) + '</option>').join("");
+  if (cur0 >= 0) sel.value = String(cur0);
+  sel.onchange = () => {
+    const i = Number(sel.value);
+    if (items[i]) explore(items[i].path);
+  };
+  row.appendChild(sel);
 }
 async function explore(folder){
   const ul = $("explorerList");
@@ -3757,6 +3882,7 @@ async function loadPorts(){
   $("monitorSource").value = d.monitor_source || "program";
   if ($("progStandard")) $("progStandard").value = d.program_standard || "1080i59.94";
   if ($("ffmpegPath")) $("ffmpegPath").value = d.ffmpeg_path || "";
+  if ($("audioTracks")) $("audioTracks").value = d.audio_tracks || "auto";
   if (d.port_record_in) $("device1").value = d.port_record_in;
   if (d.port_record_in2) $("device2").value = d.port_record_in2;
 }
@@ -3769,7 +3895,8 @@ $("btnPortsSave").onclick = async () => {
       port_play_out:$("portPlayOut").value,
       port_monitor_out:$("portMonitorOut").value,
       monitor_source:$("monitorSource").value,
-      program_standard:($("progStandard") ? $("progStandard").value : "1080i59.94") }) });
+      program_standard:($("progStandard") ? $("progStandard").value : "1080i59.94"),
+      audio_tracks:($("audioTracks") ? $("audioTracks").value : "auto") }) });
   const d = await r.json();
   $("portMsg").innerHTML = d.ok
     ? "포트 배정을 저장했습니다."
