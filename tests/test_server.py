@@ -1,6 +1,7 @@
 """서버 핵심 기능 시험. 실행: python3 -m pytest tests/ 또는 python3 tests/test_server.py"""
 import json
 import os
+import queue
 import subprocess
 import sys
 import tempfile
@@ -1448,3 +1449,304 @@ def test_v190_record_status_reports_state_saving_and_hyperdeck():
     assert 'id="hyperState1"' in html and 'id="hyperState2"' in html
     assert 'id="diskWarn1"' in html
     assert "저장 중… (파일 마무리)" in html
+
+
+# ==========================================================================
+# v1.9.0 2단계: SDI 출력 재설계 (서버 재생 상태·상시 출력·무중단 전환)
+# ==========================================================================
+
+def _make_clip(folder, name, seconds, freq=440):
+    """시험용 클립을 만든다 (테스트 신호 → H.264/AAC)."""
+    path = Path(folder) / name
+    cmd = [server.FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
+           "-f", "lavfi", "-i", f"testsrc2=size=1280x720:rate=30000/1001",
+           "-f", "lavfi", "-i", f"sine=frequency={freq}:sample_rate=48000",
+           "-t", str(seconds), "-c:v", "libx264", "-preset", "ultrafast",
+           "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(path)]
+    subprocess.run(cmd, check=True)
+    return str(path)
+
+
+def _program_reset():
+    """프로그램 송출 전역 상태를 깨끗하게 되돌린다 (시험 사이 간섭 방지)."""
+    for stop in (lambda: server.PROGRAM_OUT.stop(), lambda: server.PROGRAM_FEED.stop(),
+                 lambda: server.MONITOR.stop(), lambda: server.PROGRAM.stop(),
+                 lambda: server.PROGRAM.stop_clock()):
+        try:
+            stop()
+        except Exception:
+            pass
+    server.PROGRAM.load([])
+    server.PROGRAM.mode = "stop"
+    server.PROGRAM.current = -1
+    server.PROGRAM.position = 0
+    server.PROGRAM.alert = {}
+    server.PROGRAM_OUT.was_running = False
+
+
+def test_v190_program_frame_spec_and_audio_samples():
+    """한 프레임 = 1920x1080 uyvy422(4,147,200바이트),
+    오디오는 프레임마다 1601/1602샘플이 번갈아 정확히 초당 48000개."""
+    std = server.program_standard()
+    assert server.program_frame_bytes(std) == 1920 * 1080 * 2 == 4147200
+    samples = [server.program_samples(std, n) for n in range(30000)]
+    assert set(samples) <= {1601, 1602}
+    assert sum(samples) == 48000 * 1001        # 1001초에 정확히 48,048,000샘플
+    black = server._black_frame(std)
+    assert len(black) == 4147200
+    assert set(black) == {16, 128}             # Y=16(블랙), U=V=128
+    assert len(server.silence(1601)) == 1601 * 4
+    # 설정에 저장된 방송 표준을 읽는다 (기본 1080i59.94 = 방송 표준)
+    assert server.PROGRAM_STANDARDS["1080i59.94"]["setfield"] == "tff"
+    assert server.DEFAULT_STANDARD == "1080i59.94"
+
+
+def test_v190_program_player_state_machine():
+    """재생·일시정지·스탠바이·정지·다음·이전·탐색·루프·구간·제외."""
+    _program_reset()
+    folder = _tmpdir()
+    try:
+        a = _make_clip(folder, "a.mp4", 3)
+        b = _make_clip(folder, "b.mp4", 2, 660)
+        assert server.PROGRAM.load([{"path": a}, {"path": b}]) == 2
+        ok, msg = server.PROGRAM.play()
+        assert ok, msg
+        time.sleep(0.8)
+        st = server.PROGRAM.status()
+        assert st["mode"] == "play" and st["item"] == "a.mp4"
+        assert st["position"] > 0.3
+        # 일시정지: 위치가 멈추고 소리는 무음
+        assert server.PROGRAM.pause()[0]
+        paused_at = server.PROGRAM.status()["position"]
+        time.sleep(0.5)
+        assert server.PROGRAM.status()["position"] == paused_at
+        _, frame, audio = server.PROGRAM.bus.peek()
+        assert audio == server.silence(server.program_samples(server.PROGRAM.std, 1)) \
+            or len(audio) == len(server.silence(1601))
+        # 재개
+        assert server.PROGRAM.play()[0]
+        time.sleep(0.3)
+        assert server.PROGRAM.status()["position"] > paused_at
+        # 다음 / 이전
+        assert server.PROGRAM.next()[0]
+        time.sleep(0.3)
+        assert server.PROGRAM.status()["item"] == "b.mp4"
+        assert server.PROGRAM.prev()[0]
+        time.sleep(0.3)
+        assert server.PROGRAM.status()["item"] == "a.mp4"
+        # 스탠바이: 첫 화면에서 멈춰 대기
+        assert server.PROGRAM.standby(1)[0]
+        st = server.PROGRAM.status()
+        assert st["mode"] == "standby" and st["item"] == "b.mp4" and st["position"] == 0
+        # 탐색
+        assert server.PROGRAM.goto(0, 2.0, play=False)[0]
+        st = server.PROGRAM.status()
+        assert st["mode"] == "standby" and 1.9 <= st["position"] <= 2.1
+        # 루프
+        assert server.PROGRAM.set_loop("all")[0]
+        assert server.PROGRAM.status()["loop"] == "all"
+        assert server.PROGRAM.set_loop("one")[0]
+        assert server.PROGRAM.set_loop("off")[0]
+        # 구간(트림) — 길이가 줄어든다
+        before = server.PROGRAM.item_frames(server.PROGRAM.items[0])
+        server.PROGRAM.trim(0, None, 1.5)
+        assert server.PROGRAM.item_frames(server.PROGRAM.items[0]) < before
+        # 제외한 항목은 다음으로 건너뛴다
+        server.PROGRAM.load([{"path": a}, {"path": b, "excluded": True}])
+        server.PROGRAM.goto(0, 0, play=True)
+        time.sleep(0.2)
+        assert server.PROGRAM.next() == (False, "다음 파일이 없습니다.")
+        # 정지 = 블랙 + 무음
+        assert server.PROGRAM.stop()[0]
+        st = server.PROGRAM.status()
+        assert st["mode"] == "stop"
+        _, frame, audio = server.PROGRAM.bus.peek()
+        assert frame == server._black_frame(server.PROGRAM.std)
+        assert audio.count(0) == len(audio)
+    finally:
+        _program_reset()
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_v190_program_out_keeps_signals_across_clip_change():
+    """클립을 바꿔도 출력 프로세스는 그대로 → 프레임이 끊기지 않는다.
+
+    파일 출력으로 실제 프레임 수를 세어 확인한다 (하드웨어 없이).
+    """
+    _program_reset()
+    folder = _tmpdir()
+    out = str(Path(folder) / "program.mp4")
+    try:
+        a = _make_clip(folder, "a.mp4", 2)
+        b = _make_clip(folder, "b.mp4", 2, 660)
+        ok, msg = server.PROGRAM_OUT.start("file:" + out)
+        assert ok, msg
+        t0 = time.time()
+        server.PROGRAM.load([{"path": a}, {"path": b}])
+        assert server.PROGRAM.play()[0]
+        time.sleep(3.4)          # a(2초) → b 로 넘어가는 구간을 포함
+        st = server.PROGRAM.status()
+        written = st["output"]["written"]
+        assert st["current"] == 1, "다음 클립으로 넘어가지 않았다"
+        assert st["output"]["running"] is True, "전환 중에 출력 프로세스가 죽었다"
+        assert written >= int(3.0 * 30000 / 1001), f"프레임이 끊겼다 (written={written})"
+        assert server.PROGRAM_OUT.stop()[0]
+        elapsed = time.time() - t0
+        server.PROGRAM.stop_clock()
+        r = subprocess.run([server.FFPROBE, "-v", "error", "-count_frames",
+                            "-select_streams", "v:0", "-show_entries",
+                            "stream=nb_read_frames,width,height", "-of", "json", out],
+                           capture_output=True, text=True)
+        data = json.loads(r.stdout or "{}")
+        streams = data.get("streams") or [{}]
+        frames = int(streams[0].get("nb_read_frames") or 0)
+        # 실제로 켜 있던 시간만큼 29.97fps로 정확히 나갔는지 (빠짐·중복 없음
+        # → 클립 전환 순간에 신호가 끊기지 않았다는 뜻)
+        expect = elapsed * 30000 / 1001
+        assert abs(frames - expect) <= 6, f"프레임 수가 맞지 않는다: {frames} vs {expect:.0f}"
+        assert (streams[0].get("width"), streams[0].get("height")) == (1920, 1080)
+    finally:
+        _program_reset()
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_v190_program_pause_holds_frame_and_stop_is_black():
+    """일시정지·스탠바이는 마지막(첫) 화면을 계속 내보내고 소리는 무음,
+    정지는 블랙 + 무음."""
+    _program_reset()
+    folder = _tmpdir()
+    try:
+        a = _make_clip(folder, "a.mp4", 3)
+        server.PROGRAM.load([{"path": a}])
+        assert server.PROGRAM.play()[0]
+        time.sleep(0.6)
+        assert server.PROGRAM.pause()[0]
+        time.sleep(0.2)
+        f1 = server.PROGRAM.bus.peek()[1]
+        time.sleep(0.4)
+        f2, audio = server.PROGRAM.bus.peek()[1], server.PROGRAM.bus.peek()[2]
+        assert f1 == f2, "일시정지인데 화면이 바뀌었다"
+        assert f1 != server._black_frame(server.PROGRAM.std), "일시정지가 블랙이면 안 된다"
+        assert audio.count(0) == len(audio), "일시정지 소리는 무음이어야 한다"
+        assert server.PROGRAM.stop()[0]
+        time.sleep(0.2)
+        frame, audio = server.PROGRAM.bus.peek()[1], server.PROGRAM.bus.peek()[2]
+        assert frame == server._black_frame(server.PROGRAM.std)
+        assert audio.count(0) == len(audio)
+    finally:
+        _program_reset()
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_v190_program_watchdog_restarts_output_and_alerts():
+    """출력 프로세스가 죽으면 워치독이 다시 켜고 화면에 알린다."""
+    _program_reset()
+    ok, msg = server.PROGRAM_OUT.start("__test__")
+    assert ok, msg
+    server.PROGRAM_OUT.was_running = True
+    server.PROGRAM_OUTPUTS.ensure_watchdog()
+    server.PROGRAM.start_clock()
+    before = server.PROGRAM.alert.get("id", 0)
+    server.PROGRAM_OUT.proc.kill()
+    end = time.time() + 8
+    while time.time() < end:
+        if server.PROGRAM_OUT.running and server.PROGRAM.alert.get("id", 0) > before:
+            break
+        time.sleep(0.2)
+    assert server.PROGRAM_OUT.running, "출력이 다시 켜지지 않았다"
+    assert server.PROGRAM.alert.get("id", 0) > before
+    assert "다시 켰" in server.PROGRAM.alert["text"] or "끊" in server.PROGRAM.alert["text"]
+    _program_reset()
+
+
+def test_v190_preview_client_does_not_affect_program_out():
+    """브라우저 미리보기가 붙었다 끊겨도 1번 SDI 송출 프레임은 계속 나간다."""
+    _program_reset()
+    folder = _tmpdir()
+    try:
+        a = _make_clip(folder, "a.mp4", 3)
+        assert server.PROGRAM_OUT.start("__test__")[0]
+        server.PROGRAM.load([{"path": a}])
+        assert server.PROGRAM.play()[0]
+        assert server.PROGRAM_FEED.start()[0]
+        q, init = server.PROGRAM_FEED.subscribe()
+        # 화면 핸들러(_program_preview)와 같은 방식으로 초기화 세그먼트를 기다린다
+        assert server.PROGRAM_FEED.init_ready.wait(6), "미리보기 초기화가 오지 않는다"
+        init = init or server.PROGRAM_FEED.init_seg
+        time.sleep(2.2)          # 조각(moof)은 1초에 한 번 나온다
+        got = 0
+        try:
+            while True:
+                q.get_nowait()
+                got += 1
+        except queue.Empty:
+            pass
+        assert init, "미리보기 초기화 세그먼트(ftyp+moov)가 없다"
+        assert got > 0, "미리보기 조각이 오지 않는다"
+        before = server.PROGRAM_OUT.status()["written"]
+        server.PROGRAM_FEED.unsubscribe(q)
+        time.sleep(0.8)
+        after = server.PROGRAM_OUT.status()["written"]
+        assert after > before + 10, "미리보기가 끊긴 뒤 송출 프레임이 멈췄다"
+    finally:
+        _program_reset()
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_v190_monitor_out_switches_source_without_restart():
+    """2번 모니터는 프로그램/CH1/CH2 를 프로세스 재시작 없이 바꾼다 (블링크 없음)."""
+    _program_reset()
+    folder = _tmpdir()
+    rec = server.RECORDERS[1]
+    try:
+        a = _make_clip(folder, "a.mp4", 3)
+        server.PROGRAM.load([{"path": a}])
+        server.PROGRAM.play()
+        ok, msg = server.MONITOR.start(None, "__test__")
+        assert ok, msg
+        proc = server.MONITOR.proc
+        time.sleep(0.6)
+        assert server.MONITOR.status()["source"] == "program"
+        assert server.MONITOR.status()["frames"] > 5
+        # 녹화를 켜고 CH1으로 전환
+        assert rec.start("__test__", "h264", folder, "mon", gpu="cpu")[0]
+        time.sleep(1.0)
+        assert server.MONITOR.set_source("ch1")[0], server.MONITOR.error
+        time.sleep(0.8)
+        st = server.MONITOR.status()
+        assert st["source"] == "ch1" and st["channel"] == 1
+        assert st["frames"] > 5
+        assert server.MONITOR.proc is proc, "소스 전환에 프로세스를 갈아끼웠다(블링크 발생)"
+        assert server.MONITOR.set_source("program")[0]
+        # 녹화 중이 아닌 채널로는 전환하지 않는다 (같은 입력을 두 번 열지 않음)
+        ok, msg = server.MONITOR.set_source("ch2")
+        assert not ok and "녹화 중이 아닙니다" in msg
+    finally:
+        rec.stop()
+        _program_reset()
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_v190_program_api_and_ui_wiring():
+    """브라우저는 /api/program/* 로 조작하고, 미리보기는 방송 화면을 받는다."""
+    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    for path in ('"/api/program/status"', '"/api/program/preview"',
+                 'self._program_post(u.path)'):
+        assert path in src, path
+    for action in ("load", "play", "pause", "stop", "standby", "next", "prev",
+                   "seek", "trim", "loop", "output", "monitor", "goto"):
+        assert f'action == "{action}"' in src, action
+    assert "def _program_preview(self):" in src
+    assert "self.send_header(\"Connection\", \"close\")" in src
+    html = _index_html()
+    assert 'id="onairBar"' in html and 'id="btnProgOn"' in html
+    assert 'id="progPreview"' in html and "/api/program/preview" in html
+    assert 'id="progMonitorSource"' in html and 'id="progStandard"' in html
+    for cmd in ('progCmd("goto"', 'progCmd("pause"', 'progCmd("stop"',
+                'progCmd("standby"', 'progCmd("loop"', 'progCmd("next"',
+                'progCmd("trim"', 'progCmd("load"'):
+        assert cmd in html, cmd
+    # 조작은 서버로도 가고 화면 상태는 서버에서 받아 표시한다
+    assert "async function pollProgram()" in html
+    assert "setInterval(pollProgram, 1000);" in html
+    assert "function startProgPreview()" in html

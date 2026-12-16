@@ -8,6 +8,7 @@ Python 표준 라이브러리만 사용한다. 재생/녹화는 ffmpeg가 담당
 - 녹화: ffmpeg decklink 입력 장치로 SDI를 받아 H.264 MP4 또는
   XDCAM HD422 MXF로 저장한다. 덱링크가 없으면 안내만 하고 죽지 않는다.
 """
+import collections
 import ftplib
 import hashlib
 import json
@@ -686,8 +687,10 @@ def pump_fmp4(stdout, on_init, on_box, on_ready=None):
     """
     buf = bytearray()
     init_done = False
+    reader = getattr(stdout, "read1", stdout.read)
     while True:
-        chunk = stdout.read(65536)
+        # read1은 지금 있는 만큼만 돌려준다 (read는 64KB가 모일 때까지 기다린다)
+        chunk = reader(65536)
         if not chunk:
             return
         buf += chunk
@@ -1386,191 +1389,7 @@ class FeedBroker:
 FEED_BROKERS = {1: FeedBroker(1), 2: FeedBroker(2)}
 
 
-class MonitorManager:
-    """덱링크 모니터 출력 1개를 관리한다.
 
-    포트 배정: 녹화 입력 CH1, 녹화 입력 CH2, 모니터 출력 1, 재생 출력 1.
-    미리보기 2개는 화면에서 둘 다 보이고, 모니터 출력으로는 선택한
-    채널(CH1/CH2 전환)의 신호만 나간다. 전환은 이 프로세스만 갈아끼우므로
-    녹화 중인 두 채널 모두 끊기지 않는다.
-    """
-
-    def __init__(self):
-        self.proc = None
-        self.channel = 0          # 지금 모니터로 나가는 채널 (0=없음)
-        self.selected = 1         # 사용자가 고른 채널
-        self.device = ""
-        self.error = ""
-        self.lock = threading.Lock()
-
-    def status(self):
-        with self.lock:
-            running = self.proc is not None and self.proc.poll() is None
-            return {"running": running,
-                    "channel": self.channel if running else 0,
-                    "selected": self.selected,
-                    "device": self.device if running else "",
-                    "error": self.error}
-
-    def _take_locked(self):
-        """프로세스를 떼어 내기만 한다 (기다리지 않는다)."""
-        proc, self.proc = self.proc, None
-        self.channel = 0
-        self.device = ""
-        return proc
-
-    @staticmethod
-    def _end(proc):
-        """떼어 낸 프로세스를 lock 없이 정리한다."""
-        if proc is None or proc.poll() is not None:
-            return
-        try:
-            proc.stdin.write(b"q")
-            proc.stdin.flush()
-            proc.wait(timeout=5)
-        except Exception:
-            try:
-                proc.kill()
-            except Exception:
-                pass
-
-    def _stop_locked(self):
-        self._end(self._take_locked())
-
-    def _stop(self):
-        with self.lock:
-            proc = self._take_locked()
-        self._end(proc)
-
-    def stop(self):
-        self._stop()
-        return True, "모니터 출력을 멈췄습니다."
-
-    def _check_locked(self, channel, device):
-        """시작해도 되는지 (사유 문구, 또는 빈 문자열)."""
-        self.selected = channel
-        rec = RECORDERS.get(channel)
-        if not device:
-            return "모니터 출력 포트가 배정되지 않았습니다."
-        if rec is None or not rec.status()["recording"]:
-            return f"채널 {channel}이 녹화 중이 아닙니다."
-        if not rec.monitor_feed:
-            return ("녹화 시작 때 모니터 출력이 배정돼 있지 않아 "
-                    "피드가 없습니다. 포트 배정 후 다시 녹화하세요.")
-        if device != "__test__" and rec.source_kind == "decklink" \
-                and device == rec.device:
-            return "모니터 출력 포트가 녹화 입력과 같습니다."
-        return ""
-
-    def start(self, channel, device):
-        """선택 채널의 피드를 받아 모니터 포트로 내보낸다.
-
-        lock을 잡은 채 기다리지 않는다(화면 멈춤·사유 확인 실패의 원인이었다).
-        """
-        with self.lock:
-            self.selected = channel
-            if not device:
-                self.error = "모니터 출력 포트가 배정되지 않았습니다."
-                skip = self.error
-            elif self.proc is not None and self.proc.poll() is None \
-                    and self.channel == channel and self.device == device:
-                return True, f"채널 {channel} 모니터 출력 중입니다."
-            else:
-                skip = ""
-        if skip:
-            self.stop()
-            return False, skip
-        if device != "__test__" and not decklink_output_available():
-            self.stop()
-            with self.lock:
-                self.error = ("이 ffmpeg에 decklink 출력이 없어 모니터 출력을 "
-                              "할 수 없습니다. 녹화와 미리보기는 계속됩니다.")
-                return False, self.error
-        with self.lock:
-            problem = self._check_locked(channel, device)
-        if problem:
-            self.stop()
-            with self.lock:
-                self.error = problem
-            return False, problem
-        self._stop()          # lock 없이 기다린다
-        src = ["-fflags", "nobuffer", "-flags", "low_delay",
-               "-probesize", "1000000", "-analyzeduration", "1000000",
-               "-i", f"tcp://127.0.0.1:{MONITOR_OUT_BASE + channel}"]
-        if device == "__test__":
-            # 하드웨어 없이 모니터 출력 경로를 확인하는 널 출력
-            cmd = [FFMPEG, "-hide_banner", "-loglevel", "error",
-                   *src, "-f", "null", "-"]
-        else:
-            cmd = [FFMPEG, "-hide_banner", "-loglevel", "error",
-                   *src, "-vf", "scale=1920:1080",
-                   "-c:v", "rawvideo", "-pix_fmt", "uyvy422",
-                   "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2",
-                   "-f", "decklink", device]
-        try:
-            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
-                                    stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.PIPE)
-        except Exception as e:
-            with self.lock:
-                self.error = f"ffmpeg 실행 실패: {e}"
-                return False, self.error
-        with self.lock:
-            self.proc = proc
-            self.channel = channel
-            self.device = device
-            self.error = ""
-        threading.Thread(target=self._watch, args=(proc,),
-                         daemon=True).start()
-        # lock 없이 바로 죽었는지 확인한다 (사유를 읽을 시간이 필요하다)
-        end = time.time() + 0.9
-        while time.time() < end and proc.poll() is None:
-            time.sleep(0.05)
-        if proc.poll() is not None:
-            with self.lock:
-                err = self.error.strip().splitlines()
-            self._stop()
-            with self.lock:
-                self.error = ("모니터 출력 시작 실패: "
-                              + (err[-1] if err else "장치를 확인하세요."))
-            return False, self.error
-        return True, f"채널 {channel} 신호를 모니터 출력({device})으로 보냅니다."
-
-    def _watch(self, proc):
-        tail = []
-        try:
-            for line in proc.stderr:
-                tail.append(line.decode("utf-8", "replace").rstrip())
-                tail = tail[-10:]
-        except Exception:
-            pass
-        with self.lock:
-            if tail and self.proc is proc:
-                self.error = "\n".join(tail)
-
-    def on_record_start(self, channel, device):
-        """녹화 시작 시 모니터 출력 자동 시작.
-
-        모니터가 이미 다른 채널을 내보내는 중이면 그대로 두고,
-        아니면 지금 시작한 채널로 맞춰 내보낸다.
-        """
-        st = self.status()
-        if st["running"]:
-            return True, f"모니터 출력은 채널 {st['channel']} 유지 중입니다."
-        return self.start(channel, device)
-
-    def on_record_stop(self, channel, device):
-        """모니터로 나가던 채널이 멈추면 다른 녹화 채널로 넘기고, 없으면 정지."""
-        st = self.status()
-        if st["running"] and st["channel"] != channel:
-            return True, "모니터 출력 유지 중입니다."
-        for ch, rec in RECORDERS.items():
-            if ch != channel and rec.status()["recording"] and rec.monitor_feed:
-                return self.start(ch, device)
-        return self.stop()
-
-
-MONITOR = MonitorManager()
 
 
 def load_saved_stream_key():
@@ -1938,6 +1757,1744 @@ def clean_trim(start, end, duration):
         end = None
     return start, end
 
+# ==========================================================================
+# 2단계: SDI 출력 재설계 — 서버가 재생 상태를 소유하고, 덱링크 프로세스는
+#        세션 내내 살아 있게 해서 클립을 바꿔도 신호가 끊기지 않게 한다.
+#
+#   ProgramPlayer (타임라인·시계) → ProgramBus (프레임 배포)
+#        ├→ ProgramOut  : 상시 ffmpeg → 1번 SDI (프로그램)
+#        ├→ ProgramFeed : H.264 960x540(CPU) → 브라우저 미리보기
+#        └→ MonitorOut  : 상시 ffmpeg → 2번 SDI (프로그램/CH1/CH2 전환)
+#   클립 디코더 A/B 는 다음 클립을 미리 받아 두어 전환 때 검은 화면이 없다.
+# ==========================================================================
+
+AUDIO_RATE = 48000
+# 방송 표준: 해상도·프레임레이트·필드 순서를 한 곳에서 정한다.
+PROGRAM_STANDARDS = {
+    "1080i59.94": {"w": 1920, "h": 1080, "num": 30000, "den": 1001,
+                   "setfield": "tff", "label": "1080i59.94 (방송 표준)"},
+    "1080p29.97": {"w": 1920, "h": 1080, "num": 30000, "den": 1001,
+                   "setfield": "prog", "label": "1080p29.97"},
+    "720p59.94": {"w": 1280, "h": 720, "num": 60000, "den": 1001,
+                  "setfield": "prog", "label": "720p59.94"},
+}
+DEFAULT_STANDARD = "1080i59.94"
+PROGRAM_PREVIEW_W, PROGRAM_PREVIEW_H = 960, 540
+BLACK_YUV = 16
+
+
+def program_standard(name=None):
+    """설정에 저장된 방송 표준(없으면 1080i59.94)."""
+    if name is None:
+        try:
+            name = load_settings().get("program_standard")
+        except Exception:
+            name = None
+    return PROGRAM_STANDARDS.get(name, PROGRAM_STANDARDS[DEFAULT_STANDARD])
+
+
+def program_frame_bytes(std):
+    return std["w"] * std["h"] * 2          # uyvy422 = 픽셀당 2바이트
+
+
+def program_samples(std, n):
+    """n번째 프레임에 넣을 오디오 샘플 수.
+
+    48000 / 29.97 = 1601.6 이라 프레임마다 1601·1602개를 번갈아 넣어야
+    누적 오차가 없다 (초당 정확히 48000개).
+    """
+    num, den = std["num"], std["den"]
+    return (AUDIO_RATE * (n + 1) * den) // num - (AUDIO_RATE * n * den) // num
+
+
+def silence(samples):
+    return b"\x00\x00\x00\x00" * max(0, samples)
+
+
+def _black_frame(std):
+    """정지(블랙) 화면 한 장. 매 프레임 새로 만들지 않고 재사용한다."""
+    return bytes([BLACK_YUV, 128]) * (std["w"] * std["h"])
+
+
+def _close_conn(obj):
+    """소켓을 확실히 닫는다 (FIN을 먼저 보낸다).
+
+    close()만 하면 다른 스레드가 recv로 붙잡고 있어 커널이 FIN을 보내지 않고,
+    ffmpeg는 입력이 끝난 것을 몰라 스스로 종료하지 못한다(그래서 강제 종료되고
+    파일이 마감되지 않았다). shutdown으로 먼저 끊어야 EOF가 전달된다.
+    """
+    if obj is None:
+        return
+    try:
+        obj.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+    try:
+        obj.close()
+    except OSError:
+        pass
+
+
+def _listen_local():
+    """127.0.0.1 전용 임시 포트. (소켓, 포트) 반환 — 포트 충돌이 없다."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind(("127.0.0.1", 0))
+    s.listen(1)
+    s.settimeout(10)
+    return s, s.getsockname()[1]
+
+
+class ProgramBus:
+    """만들어진 프레임 한 장을 여러 소비자(덱링크·미리보기·모니터)에게 나눈다.
+
+    소비자가 느리면 지난 프레임은 버리고 최신 프레임을 쓰게 해서,
+    한 곳이 느려도 다른 곳의 송출이 밀리지 않는다.
+    """
+
+    def __init__(self):
+        self.cond = threading.Condition()
+        self.pack = (0, b"", b"")
+        self.seq = 0
+
+    def publish(self, frame, audio):
+        with self.cond:
+            self.seq += 1
+            self.pack = (self.seq, frame, audio)
+            self.cond.notify_all()
+
+    def wait_next(self, last_seq, timeout=0.5):
+        with self.cond:
+            if self.seq == last_seq:
+                self.cond.wait(timeout)
+            return self.pack
+
+    def peek(self):
+        with self.cond:
+            return self.pack
+
+
+class RawDecoder:
+    """ffmpeg 하나로 영상(uyvy422 원본 프레임)과 소리(48kHz s16le)를 만든다.
+
+    영상은 stdout 파이프에서 프레임 단위(4,147,200바이트)로 읽고 소리는
+    로컬 TCP로 받는다 (윈도우에서 파이프 두 개를 물릴 수 없기 때문).
+    프레임 버퍼를 2장으로 묶어 두어, 소비가 멈추면 파이프가 차서 디코더도
+    같이 멈춘다 (일시정지 때 클립이 혼자 끝까지 흘러가지 않는다).
+    """
+
+    def __init__(self, name, input_args, std, has_audio=True, buffer_max=2):
+        self.name = name
+        self.input_args = list(input_args)
+        self.std = std
+        self.has_audio = has_audio
+        self.buffer_max = buffer_max
+        self.frame_bytes = program_frame_bytes(std)
+        self.proc = None
+        self.eof = False
+        self.error = ""
+        self.stderr_tail = []
+        self.audio_port = 0
+        self.frames = collections.deque()
+        self.audio_buf = bytearray()
+        self.cond = threading.Condition()
+        self.lock = threading.Lock()
+        self._srv = None
+        self._conn = None
+        self._audio_conns = []
+        self._run = False
+        self._threads = []
+        self.started_at = 0.0
+
+    def video_filter(self):
+        std = self.std
+        parts = []
+        if self.deinterlace:
+            parts.append("yadif=0:-1:0")
+        parts.append(f"fps={std['num']}/{std['den']}")
+        parts.append(f"scale={std['w']}:{std['h']}:"
+                     "force_original_aspect_ratio=decrease")
+        parts.append(f"pad={std['w']}:{std['h']}:(ow-iw)/2:(oh-ih)/2")
+        parts.append("setsar=1")
+        parts.append("format=uyvy422")
+        return ",".join(parts)
+
+    deinterlace = False
+
+    def build_cmd(self):
+        std = self.std
+        argv = [FFMPEG, "-hide_banner", "-loglevel", "error", *self.input_args]
+        if not self.has_audio:
+            argv += ["-f", "lavfi", "-i",
+                     f"anullsrc=r={AUDIO_RATE}:cl=stereo"]
+        argv += ["-map", "0:v:0", "-vf", self.video_filter(),
+                 "-f", "rawvideo", "-pix_fmt", "uyvy422", "pipe:1"]
+        if self.has_audio:
+            argv += ["-map", "0:a:0", "-af", f"aresample={AUDIO_RATE}",
+                     "-ac", "2", "-f", "s16le", "-ar", str(AUDIO_RATE),
+                     f"tcp://127.0.0.1:{self.audio_port}"]
+        return argv
+
+    def start(self):
+        self._run = True
+        self.eof = False
+        self.audio_port = 0
+        if self.has_audio:
+            try:
+                self._srv, port = _listen_local()
+                self.audio_port = port
+            except OSError as e:
+                return False, f"소리 포트를 열 수 없습니다: {e}"
+        cmd = self.build_cmd()
+        try:
+            self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
+                                        stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE)
+        except Exception as e:
+            self._close_socket()
+            return False, f"ffmpeg 실행 실패: {e}"
+        self.started_at = time.time()
+        for target in (self._read_video, self._watch, ):
+            t = threading.Thread(target=target, daemon=True)
+            t.start()
+            self._threads.append(t)
+        if self.has_audio:
+            t = threading.Thread(target=self._accept_audio, daemon=True)
+            t.start()
+            self._threads.append(t)
+        return True, ""
+
+    # --- 읽기 -------------------------------------------------------------
+    def _read_video(self):
+        try:
+            while self._run:
+                buf = self.proc.stdout.read(self.frame_bytes)
+                if not buf or len(buf) < self.frame_bytes:
+                    break
+                with self.cond:
+                    while len(self.frames) >= self.buffer_max and self._run:
+                        self.cond.wait(0.2)
+                    self.frames.append(buf)
+                    self.cond.notify_all()
+        except Exception:
+            pass
+        finally:
+            with self.cond:
+                self.eof = True
+                self.cond.notify_all()
+
+    def _accept_audio(self):
+        try:
+            conn, _ = self._srv.accept()
+            conn.settimeout(5)
+            self._conn = conn
+            self._audio_conns.append(conn)
+            limit = AUDIO_RATE * 4 * 4       # 4초치까지만 쌓는다
+            while self._run:
+                data = conn.recv(65536)
+                if not data:
+                    break
+                with self.cond:
+                    self.audio_buf += data
+                    if len(self.audio_buf) > limit:
+                        del self.audio_buf[:len(self.audio_buf) - limit]
+                    self.cond.notify_all()
+        except Exception:
+            pass
+        finally:
+            try:
+                if self._conn:
+                    self._conn.close()
+            except OSError:
+                pass
+
+    def _watch(self):
+        tail = []
+        try:
+            for line in self.proc.stderr:
+                line = line.decode("utf-8", "replace").rstrip()
+                if not line:
+                    continue
+                tail.append(line)
+                tail = tail[-20:]
+        except Exception:
+            pass
+        with self.lock:
+            self.stderr_tail = tail
+            self.error = tail[-1] if tail else ""
+
+    # --- 소비 -------------------------------------------------------------
+    def take_frame(self, timeout=0.02):
+        with self.cond:
+            if not self.frames and not self.eof:
+                self.cond.wait(timeout)
+            if self.frames:
+                frame = self.frames.popleft()
+                self.cond.notify_all()
+                return frame
+        return None
+
+    def take_audio(self, samples):
+        need = samples * 4               # 스테레오 s16 = 4바이트/샘플
+        with self.cond:
+            data = bytes(self.audio_buf[:need])
+            del self.audio_buf[:need]
+        if len(data) < need:
+            data += b"\x00" * (need - len(data))
+        return data
+
+    def clear_audio(self):
+        with self.cond:
+            self.audio_buf = bytearray()
+
+    @property
+    def alive(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def _close_socket(self):
+        for obj in (self._conn, self._srv):
+            _close_conn(obj)
+        self._conn = self._srv = None
+
+    def stop(self):
+        self._run = False
+        proc, self.proc = self.proc, None
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.kill()
+                proc.wait(timeout=5)
+            except Exception:
+                pass
+        self._close_socket()
+        with self.cond:
+            self.frames.clear()
+            self.eof = True
+            self.cond.notify_all()
+
+
+def clip_decoder_args(path, start=0.0, end=None):
+    """클립을 프레임 단위로 읽는 ffmpeg 입력 인자 (구간 시작·끝 반영)."""
+    args = []
+    if start and start > 0.02:
+        args += ["-ss", f"{start:.3f}"]
+    args += ["-i", str(path)]
+    if end is not None and end > start:
+        args += ["-t", f"{max(0.04, end - start):.3f}"]
+    return args
+
+
+class ProgramPlayer:
+    """서버가 재생 상태(타임라인)를 소유한다.
+
+    브라우저는 조작기일 뿐이라 브라우저를 닫아도 송출은 계속되고, 다시 열면
+    현재 상태를 그대로 받아 간다. 프레임은 29.97fps 시계로 만들어
+    ProgramBus에 올리고, 덱링크·미리보기·모니터가 각자 가져간다.
+    """
+
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.items = []
+        self.current = -1
+        self.mode = "stop"      # stop / standby / play / pause / end-hold
+        self.position = 0       # 현재 클립 시작 기준 프레임
+        self.loop = "off"       # off / all / one
+        self.alert = {}
+        self._alert_seq = 0
+        self.std = program_standard()
+        self.bus = ProgramBus()
+        self.decoders = {"A": None, "B": None}
+        self.active = "A"
+        self.preload_idx = -1
+        self.hold = None
+        self.frames_out = 0
+        self.dropped = 0
+        self._clock_run = False
+        self._clock_thread = None
+        self._tick_n = 0
+        self._start_time = 0.0
+        self._preview_clients = 0
+
+    # --- 상태 -------------------------------------------------------------
+    def current_item(self):
+        with self.lock:
+            if 0 <= self.current < len(self.items):
+                return self.items[self.current]
+            return None
+
+    def item_frames(self, item):
+        if not item:
+            return 1
+        std = self.std
+        start, end = self._trim(item)
+        dur = max(0.04, end - start) if end else 0.0
+        return max(1, int(round(dur * std["num"] / std["den"])))
+
+    def _trim(self, item):
+        start = max(0.0, float(item.get("trimStart") or 0))
+        end = item.get("trimEnd")
+        try:
+            end = float(end) if end not in (None, "") else None
+        except (TypeError, ValueError):
+            end = None
+        dur = float(item.get("duration") or 0)
+        if end is None and dur:
+            end = dur
+        if end is not None and end <= start + 0.05:
+            end = None
+        return start, end
+
+    def _playable(self, i):
+        if not (0 <= i < len(self.items)):
+            return False
+        return not self.items[i].get("excluded")
+
+    def next_playable(self, frm):
+        for i in range(frm + 1, len(self.items)):
+            if self._playable(i):
+                return i
+        return None
+
+    def prev_playable(self, frm):
+        for i in range(min(frm - 1, len(self.items) - 1), -1, -1):
+            if self._playable(i):
+                return i
+        return None
+
+    def first_playable(self):
+        for i in range(len(self.items)):
+            if self._playable(i):
+                return i
+        return None
+
+    def status(self):
+        with self.lock:
+            item = self.current_item()
+            nxt = None
+            idx = self.next_playable(self.current)
+            if idx is not None:
+                nxt = self.items[idx]
+            std = self.std
+            remain = 0.0
+            total = 0.0
+            if item:
+                total = self.item_frames(item) * std["den"] / std["num"]
+                remain = max(0.0, total - self.position * std["den"] / std["num"])
+            return {
+                "mode": self.mode,
+                "current": self.current,
+                "item": item.get("name") if item else "",
+                "path": item.get("path") if item else "",
+                "position": round(self.position * std["den"] / std["num"], 3),
+                "duration": round(total, 3),
+                "remain": round(remain, 3),
+                "next": nxt.get("name") if nxt else "",
+                "loop": self.loop,
+                "standard": load_settings().get("program_standard",
+                                                DEFAULT_STANDARD),
+                "standard_label": std.get("label", ""),
+                "onair": PROGRAM_OUT.running,
+                "alert": dict(self.alert) if self.alert else {},
+                "frames_out": self.frames_out,
+                "dropped": self.dropped,
+                "preview_clients": self._preview_clients,
+                "output": PROGRAM_OUT.status(),
+                "monitor": MONITOR.status(),
+                "total_items": len(self.items),
+            }
+
+    def _set_alert(self, text):
+        if not text:
+            return
+        with self.lock:
+            self._alert_seq += 1
+            self.alert = {"id": self._alert_seq, "text": text}
+        log_event("program", "경고: " + text)
+
+    # --- 시계 -------------------------------------------------------------
+    def start_clock(self):
+        with self.lock:
+            if self._clock_run:
+                return
+            self._clock_run = True
+            self._tick_n = 0
+            self._start_time = time.monotonic()
+        self._clock_thread = threading.Thread(target=self._clock_loop,
+                                              daemon=True)
+        self._clock_thread.start()
+
+    def stop_clock(self):
+        with self.lock:
+            self._clock_run = False
+
+    @property
+    def clock_running(self):
+        with self.lock:
+            return self._clock_run
+
+    def _clock_loop(self):
+        while True:
+            with self.lock:
+                if not self._clock_run:
+                    return
+                self._tick_n += 1
+                n = self._tick_n
+                std = self.std
+            try:
+                self._tick(n)
+            except Exception as e:
+                self._set_alert(f"재생 처리 오류: {e}")
+            target = self._start_time + n * std["den"] / std["num"]
+            delay = target - time.monotonic()
+            if delay > 0:
+                time.sleep(min(delay, 0.1))
+            else:
+                with self.lock:
+                    self.dropped += 1
+
+    # --- 한 프레임 만들기 --------------------------------------------------
+    def _tick(self, n):
+        with self.lock:
+            std = self.std
+            mode = self.mode
+            item = self.current_item()
+            active = self.active
+        samples = program_samples(std, n)
+        frame = None
+        audio = None
+        advance = False
+        if mode == "play" and item:
+            dec = self.decoders.get(active)
+            if dec is None:
+                dec = self._open_decoder(self.current, self.position,
+                                         self.active)
+            if dec is not None:
+                frame = dec.take_frame(0.02)
+                if frame is None:
+                    if dec.eof:
+                        advance = True
+                    else:
+                        frame = self._hold_or_black()
+                else:
+                    audio = dec.take_audio(samples)
+                    with self.lock:
+                        self.position += 1
+                        self.hold = frame
+                    self._maybe_preload()
+            else:
+                frame = self._hold_or_black()
+            if not advance and frame is not None:
+                with self.lock:
+                    done = self.position >= self.item_frames(item)
+                if done:
+                    advance = True
+        elif mode == "standby":
+            frame = self._hold_or_black()
+        elif mode == "pause" or mode == "end-hold":
+            frame = self._hold_or_black()
+        else:
+            frame = None
+        if frame is None:
+            frame = PROGRAM_BLACK.get(id(std)) or _black_frame(std)
+            PROGRAM_BLACK[id(std)] = frame
+        if audio is None:
+            audio = silence(samples)
+        self.bus.publish(frame, audio)
+        with self.lock:
+            self.frames_out += 1
+        if advance:
+            self._advance()
+
+    def _hold_or_black(self):
+        with self.lock:
+            if self.hold:
+                return self.hold
+            std = self.std
+        PROGRAM_BLACK.setdefault(id(std), _black_frame(std))
+        return PROGRAM_BLACK[id(std)]
+
+    # --- 디코더 -----------------------------------------------------------
+    def _open_decoder(self, index, position, slot, prewarm=False):
+        """클립 하나를 디코딩하는 ffmpeg를 (슬롯 A/B에) 띄운다."""
+        if not (0 <= index < len(self.items)):
+            return None
+        item = self.items[index]
+        start, end = self._trim(item)
+        offset = start + position * self.std["den"] / self.std["num"]
+        if end is not None and offset >= end:
+            offset = max(start, end - 0.1)
+        info = probe(item.get("path", "")) or {}
+        dec = RawDecoder(f"{slot}:{index}", clip_decoder_args(item["path"],
+                                                             offset, end),
+                         self.std, has_audio=bool(info.get("audio")))
+        dec.deinterlace = info.get("field_order") in ("tt", "bb", "tb", "bt")
+        old = self.decoders.get(slot)
+        if old is not None:
+            old.stop()
+        ok, err = dec.start()
+        if not ok:
+            self._set_alert(f"{item.get('name', '')} 디코더 실패: {err}")
+            self.decoders[slot] = None
+            return None
+        self.decoders[slot] = dec
+        with self.lock:
+            self.active = slot
+        return dec
+
+    def _maybe_preload(self):
+        """지금 클립이 끝나기 2초 전에 다음 클립 디코더를 반대 슬롯에 띄운다."""
+        with self.lock:
+            item = self.current_item()
+            if not item or self.mode != "play":
+                return
+            remain = self.item_frames(item) - self.position
+            if remain > 60:
+                return
+            nxt = self.next_playable(self.current)
+        if nxt is None:
+            return
+        if self.preload_idx == nxt:
+            return
+        other = "B" if self.active == "A" else "A"
+        if self.decoders.get(other) is not None:
+            return
+        with self.lock:
+            self.preload_idx = nxt
+            slot = other
+        self._open_decoder(nxt, 0, slot, prewarm=True)
+
+    def _stop_decoders(self):
+        for slot, dec in list(self.decoders.items()):
+            if dec is not None:
+                dec.stop()
+            self.decoders[slot] = None
+        with self.lock:
+            self.preload_idx = -1
+
+    # --- 조작 -------------------------------------------------------------
+    def load(self, items):
+        """플레이리스트를 서버에 올린다 (경로·구간·멈춤·제외)."""
+        clean = []
+        for it in items or []:
+            path = str(it.get("path") or "")
+            if not path:
+                continue
+            entry = {"path": path, "name": it.get("name") or Path(path).name,
+                     "duration": float(it.get("duration") or 0),
+                     "trimStart": float(it.get("trimStart") or 0),
+                     "trimEnd": it.get("trimEnd"),
+                     "stopAfter": bool(it.get("stopAfter")),
+                     "excluded": bool(it.get("excluded"))}
+            if entry["trimEnd"] in ("", None):
+                entry["trimEnd"] = None
+            elif entry["trimEnd"] is not None:
+                entry["trimEnd"] = float(entry["trimEnd"])
+            if not entry["duration"]:
+                info = probe(path) or {}
+                entry["duration"] = float(info.get("duration") or 0)
+            clean.append(entry)
+        with self.lock:
+            keep = self.current
+            old_path = (self.items[keep]["path"]
+                        if 0 <= keep < len(self.items) else None)
+            self.items = clean
+            changed = not (0 <= keep < len(clean)) \
+                or clean[keep]["path"] != old_path
+            if not (0 <= keep < len(clean)):
+                self.current = -1
+                self.position = 0
+                self.mode = "stop"
+            elif changed and self.mode in ("play", "pause", "standby"):
+                self.mode = "stop"
+                self.position = 0
+        if changed:
+            self._stop_decoders()
+        return len(clean)
+
+    def play(self):
+        with self.lock:
+            if self.mode == "play":
+                return True, "이미 재생 중입니다."
+            idx = self.current
+            same = 0 <= idx and self._playable(idx)
+            if not same:
+                idx = self.next_playable(self.current if self.current >= 0 else -1)
+                if idx is None:
+                    idx = self.first_playable()
+            if idx is None:
+                return False, "재생할 항목이 없습니다. 재생에서 제외를 해제해 주세요."
+            resume_at = self.position if same else 0
+            self.current = idx
+            self.position = resume_at
+            self.mode = "play"
+            item = self.items[idx]
+            dec = self.decoders.get(self.active)
+        if dec is None or not same:
+            self._open_decoder(idx, resume_at, self.active)
+        else:
+            dec.clear_audio()
+        self.start_clock()
+        return True, f"재생: {item['name']}"
+
+    def pause(self):
+        with self.lock:
+            if self.mode != "play":
+                return False, "재생 중이 아닙니다."
+            self.mode = "pause"
+            item = self.current_item()
+        return True, f"일시정지: {(item or {}).get('name', '')} (소리는 무음)"
+
+    def stop(self):
+        with self.lock:
+            self.mode = "stop"
+            self.position = 0
+            self.hold = None
+        self._stop_decoders()
+        self.bus.publish(PROGRAM_BLACK.setdefault(id(self.std), _black_frame(self.std)),
+                         silence(program_samples(self.std, max(1, self._tick_n))))
+        return True, "정지했습니다 (블랙 + 무음)."
+
+    def standby(self, index=None):
+        with self.lock:
+            idx = self.current if index is None else int(index)
+            if not self._playable(idx):
+                idx = self.next_playable(self.current)
+            if idx is None:
+                return False, "스탠바이할 클립이 없습니다."
+            self.current = idx
+            self.position = 0
+            self.mode = "standby"
+            self.hold = None
+            item = self.items[idx]
+        self._stop_decoders()
+        dec = self._open_decoder(idx, 0, self.active)
+        first = dec.take_frame(1.5) if dec else None
+        if first is not None:
+            with self.lock:
+                self.hold = first
+        if dec is not None:
+            dec.clear_audio()
+        self.start_clock()
+        return True, f"재생 준비중: {item['name']} 첫 화면에서 대기합니다."
+
+    def next(self):
+        with self.lock:
+            cur = self.current
+        nxt = self.next_playable(cur)
+        if nxt is None:
+            first = self.first_playable()
+            if self.loop == "all" and first is not None:
+                nxt = first
+        if nxt is None:
+            return False, "다음 파일이 없습니다."
+        return self._goto(nxt, play=True)
+
+    def prev(self):
+        with self.lock:
+            cur = self.current
+        nxt = self.prev_playable(cur)
+        if nxt is None:
+            return False, "이전 파일이 없습니다."
+        return self._goto(nxt, play=True)
+
+    def _goto(self, index, play=True):
+        with self.lock:
+            self.current = index
+            self.position = 0
+            self.mode = "play" if play else "standby"
+            item = self.items[index]
+        self._stop_decoders()
+        self._open_decoder(index, 0, self.active)
+        self.start_clock()
+        return True, f"{index + 1}번 {item['name']}"
+
+    def goto(self, index, seconds=0.0, play=True):
+        """지정한 항목의 지정 지점으로 바로 간다 (브라우저 조작을 그대로 반영)."""
+        with self.lock:
+            if not (0 <= index < len(self.items)):
+                return False, "항목을 찾을 수 없습니다."
+            std = self.std
+            item = self.items[index]
+            frame = int(round(float(seconds or 0) * std["num"] / std["den"]))
+            frame = max(0, min(frame, self.item_frames(item) - 1))
+            self.current = index
+            self.position = frame
+            self.mode = "play" if play else "standby"
+            name = item["name"]
+        self._stop_decoders()
+        self._open_decoder(index, frame, self.active)
+        self.start_clock()
+        return True, f"{index + 1}번 {name}" + ("" if play else " 준비")
+
+    def seek(self, seconds):
+        with self.lock:
+            item = self.current_item()
+            if item is None:
+                return False, "재생 중인 파일이 없습니다."
+            std = self.std
+            start, end = self._trim(item)
+            total = self.item_frames(item)
+            frame = int(round(float(seconds) * std["num"] / std["den"]))
+            frame = max(0, min(frame, total - 1))
+            self.position = frame
+            keep_mode = self.mode
+            if keep_mode == "stop":
+                keep_mode = "standby"
+            self.mode = keep_mode
+            idx = self.current
+        self._stop_decoders()
+        self._open_decoder(idx, frame, self.active)
+        self.start_clock()
+        return True, f"{fmt_seconds(frame * self.std['den'] / self.std['num'])}로 이동"
+
+    def trim(self, index, trim_start=None, trim_end=None):
+        with self.lock:
+            if not (0 <= index < len(self.items)):
+                return False, "항목을 찾을 수 없습니다."
+            item = self.items[index]
+            if trim_start is not None:
+                item["trimStart"] = float(trim_start)
+            if trim_end is not None:
+                item["trimEnd"] = None if trim_end == "" else float(trim_end)
+            if index == self.current:
+                self.position = 0
+                self.mode = "standby" if self.mode in ("stop",) else self.mode
+                name = item["name"]
+                idx = index
+                restart = True
+            else:
+                name = item["name"]
+                restart = False
+        if restart:
+            self._stop_decoders()
+            self._open_decoder(idx, 0, self.active)
+            self.start_clock()
+        return True, f"{name} 구간을 바꿨습니다."
+
+    def set_loop(self, mode):
+        if mode not in ("off", "all", "one"):
+            return False, "루프 모드는 off/all/one 중 하나입니다."
+        with self.lock:
+            self.loop = mode
+        return True, {"off": "루프를 껐습니다.",
+                      "all": "전체 반복으로 바꿨습니다.",
+                      "one": "한 파일 반복으로 바꿨습니다."}[mode]
+
+    def _advance(self):
+        """클립이 끝났을 때: 한 파일 반복 → 다음 클립(프리로드 우선)."""
+        with self.lock:
+            cur = self.current
+            item = self.current_item()
+            loop = self.loop
+            stop_after = bool(item and item.get("stopAfter"))
+        if loop == "one":
+            self._swap_to(cur, 0, "play")
+            return
+        nxt = self.next_playable(cur)
+        if nxt is None:
+            first = self.first_playable()
+            if loop == "all" and first is not None:
+                self._swap_to(first, 0, "play")
+                return
+            with self.lock:
+                self.mode = "stop"
+                self.position = 0
+            self._stop_decoders()
+            return
+        self._swap_to(nxt, 0, "standby" if stop_after else "play")
+
+    def _swap_to(self, index, position, mode):
+        """미리 받아 둔 다음 클립이 있으면 그 슬롯으로 바꿔 끼운다 (검은 화면 없음)."""
+        with self.lock:
+            pre = self.preload_idx == index
+            other = "B" if self.active == "A" else "A"
+            item = self.items[index] if 0 <= index < len(self.items) else None
+        if pre and self.decoders.get(other) is not None:
+            old_slot = self.active
+            with self.lock:
+                self.active = other
+                self.current = index
+                self.position = 0
+                self.mode = mode
+                self.preload_idx = -1
+            dec = self.decoders.get(other)
+            if mode == "standby":
+                first = dec.take_frame(1.0)
+                if first is not None:
+                    with self.lock:
+                        self.hold = first
+            dec.clear_audio()
+            old = self.decoders.get(old_slot)
+            if old is not None:
+                old.stop()
+            self.decoders[old_slot] = None
+            return
+        with self.lock:
+            self.current = index
+            self.position = position
+            self.mode = mode
+        self._stop_decoders()
+        dec = self._open_decoder(index, position, self.active)
+        if mode == "standby" and dec is not None:
+            first = dec.take_frame(1.0)
+            if first is not None:
+                with self.lock:
+                    self.hold = first
+            dec.clear_audio()
+
+    def note_preview(self, delta):
+        with self.lock:
+            self._preview_clients += delta
+
+
+PROGRAM_BLACK = {}
+
+
+def fmt_seconds(value):
+    value = max(0, int(round(float(value or 0))))
+    return f"{value // 3600}:{(value % 3600) // 60:02d}:{value % 60:02d}"
+
+
+class ProgramOut:
+    """1번 SDI 프로그램 출력. 세션 내내 살아 있는 ffmpeg 하나.
+
+    영상은 stdin 파이프(uyvy422 4,147,200바이트/프레임), 소리는 로컬 TCP로
+    받는다. 클립 전환은 프레임을 만드는 쪽만 바꾸는 일이라 이 프로세스는
+    건드리지 않는다 → 전환 때 신호가 끊기지 않는다.
+    """
+
+    def __init__(self):
+        self.proc = None
+        self.device = ""
+        self.error = ""
+        self.written = 0
+        self.dropped = 0
+        self.started_at = 0.0
+        self.std = program_standard()
+        self.lock = threading.Lock()
+        self._audio_q = queue.Queue(maxsize=400)
+        self._audio_srv = None
+        self._audio_conn = None
+        self._audio_conns = []
+        self.audio_port = 0
+        self._run = False
+        self.feed_thread = None
+
+    # --- 명령 -------------------------------------------------------------
+    def build_cmd(self, device):
+        std = self.std
+        argv = [FFMPEG, "-hide_banner", "-loglevel", "error",
+                "-f", "rawvideo", "-pix_fmt", "uyvy422",
+                "-s", f"{std['w']}x{std['h']}",
+                "-r", f"{std['num']}/{std['den']}", "-i", "pipe:0",
+                "-f", "s16le", "-ar", str(AUDIO_RATE), "-ac", "2",
+                "-i", f"tcp://127.0.0.1:{self.audio_port}"]
+        vf = ["-vf", f"setfield={std['setfield']}"] if std.get("setfield") else []
+        maps = ["-map", "0:v:0", "-map", "1:a:0"]
+        if not device or device == "__test__":
+            # 하드웨어 없이 전체 경로를 확인하는 널 출력
+            return argv + maps + vf + ["-f", "null", "-"]
+        if device.startswith("file:"):
+            # 프로그램 화면을 파일로 남긴다 (시험·확인용)
+            return argv + maps + vf + [
+                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                "-g", "30", "-c:a", "aac", "-b:a", "128k",
+                # 조각 MP4: 정지가 늦어도 파일이 그대로 재생된다 (시험·확인용)
+                "-movflags", "frag_keyframe+empty_moov+default_base_moof",
+                "-f", "mp4", "-y", device[5:]]
+        return argv + maps + vf + [
+            "-c:v", "rawvideo", "-pix_fmt", "uyvy422",
+            "-c:a", "pcm_s16le", "-f", "decklink", device]
+
+    def start(self, device=None, std=None):
+        self.stop()
+        if device is None:
+            device = load_settings().get("port_play_out", "")
+        self.device = device or "__test__"
+        if std is not None:
+            self.std = std
+        else:
+            self.std = program_standard()
+        try:
+            self._audio_srv, self.audio_port = _listen_local()
+        except OSError as e:
+            self.error = f"프로그램 소리 포트를 열 수 없습니다: {e}"
+            return False, self.error
+        cmd = self.build_cmd(self.device)
+        try:
+            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
+                                    stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.PIPE)
+        except Exception as e:
+            self._close_socket()
+            self.error = f"ffmpeg 실행 실패: {e}"
+            return False, self.error
+        with self.lock:
+            self.proc = proc
+            self.error = ""
+            self.written = 0
+            self.dropped = 0
+            self.started_at = time.time()
+            self._run = True
+        log_event("program", f"ProgramOut 시작: device={self.device} "
+                             f"std={self.std.get('label')}")
+        threading.Thread(target=self._watch, args=(proc,), daemon=True).start()
+        threading.Thread(target=self._accept_audio, daemon=True).start()
+        threading.Thread(target=self._audio_writer, daemon=True).start()
+        self.feed_thread = threading.Thread(target=self._feed, daemon=True)
+        self.feed_thread.start()
+        # lock 없이 바로 죽었는지 확인한다 (decklink 장치가 없으면 여기서 걸린다)
+        end = time.time() + 0.8
+        while time.time() < end and proc.poll() is None:
+            time.sleep(0.05)
+        if proc.poll() is not None:
+            reason = (self.error or "").strip().splitlines()
+            self.stop()
+            self.error = ("1번 SDI 출력 시작 실패: "
+                          + (reason[-1] if reason else "장치를 확인하세요."))
+            return False, self.error
+        PROGRAM.start_clock()
+        return True, f"1번 SDI 프로그램 출력을 켰습니다 ({self.device})."
+
+    def _watch(self, proc):
+        tail = []
+        try:
+            for line in proc.stderr:
+                line = line.decode("utf-8", "replace").rstrip()
+                if not line:
+                    continue
+                tail.append(line)
+                tail = tail[-10:]
+                with self.lock:
+                    self.error = "\n".join(tail)
+        except Exception:
+            pass
+        if tail:
+            log_event("program", "\n".join(tail[-3:]))
+
+    def _accept_audio(self):
+        try:
+            conn, _ = self._audio_srv.accept()
+            conn.settimeout(10)
+            self._audio_conn = conn
+            self._audio_conns.append(conn)
+            while self._run:
+                if not conn.recv(65536):      # ffmpeg가 닫으면 끝
+                    break
+        except Exception:
+            pass
+
+    def _audio_writer(self):
+        """소리를 영상과 따로 보낸다.
+
+        ffmpeg는 입력 두 개를 번갈아 읽는다. 영상 write가 파이프가 차서 막힌
+        상태에서 소리까지 같은 스레드로 보내면 서로 기다리다 멈춘다(교착).
+        그래서 소리는 이 스레드가 계속 흘려보내고, 보낼 것이 없으면 무음을 채운다.
+        """
+        while True:
+            with self.lock:
+                if not self._run:
+                    return
+                conn = self._audio_conn
+            try:
+                chunk = self._audio_q.get(timeout=0.05)
+            except queue.Empty:
+                chunk = silence(1601)
+            if conn is None:
+                continue
+            try:
+                conn.sendall(chunk)
+            except Exception:
+                return
+
+    def _feed(self):
+        """ProgramBus의 새 프레임을 덱링크 프로세스로 보낸다 (29.97fps 시계)."""
+        last = 0
+        while True:
+            with self.lock:
+                if not self._run:
+                    return
+                proc = self.proc
+            seq, frame, audio = PROGRAM.bus.wait_next(last, 0.5)
+            if seq == last:
+                continue
+            last = seq
+            if proc is None or proc.poll() is not None:
+                continue
+            try:
+                try:
+                    self._audio_q.put_nowait(audio)
+                except queue.Full:
+                    pass
+                proc.stdin.write(frame)
+                with self.lock:
+                    self.written += 1
+            except Exception as e:
+                with self.lock:
+                    if self._run:
+                        self.error = f"프레임 전송 실패: {e}"
+                return
+
+    @property
+    def running(self):
+        with self.lock:
+            return self.proc is not None and self.proc.poll() is None
+
+    def status(self):
+        with self.lock:
+            return {"running": self.proc is not None and self.proc.poll() is None,
+                    "device": self.device,
+                    "written": self.written,
+                    "error": self.error,
+                    "elapsed": (time.time() - self.started_at)
+                    if self.proc is not None else 0}
+
+    def _close_socket(self):
+        conns = list(self._audio_conns)
+        self._audio_conns = []
+        for obj in [self._audio_conn, self._audio_srv, *conns]:
+            _close_conn(obj)
+        self._audio_conn = self._audio_srv = None
+
+    def stop(self):
+        with self.lock:
+            self._run = False
+            proc, self.proc = self.proc, None
+            feeder = self.feed_thread
+        # 프레임을 보내던 스레드가 stdin에 쓰는 중이면 먼저 끝나기를 기다린다.
+        # (다른 스레드가 쓰는 중에 close하면 fd가 닫히지 않아 ffmpeg가 스스로
+        #  끝나지 못하고, 결국 강제 종료되어 파일이 마감되지 않는다)
+        if feeder is not None and feeder.is_alive() \
+                and feeder is not threading.current_thread():
+            feeder.join(timeout=1.5)
+        # 소리 연결을 먼저 닫아야 ffmpeg의 오디오 입력이 EOF로 끝나고,
+        # 그 다음 stdin(영상)을 닫으면 파일이 정상 마감된다.
+        self._close_socket()
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.stdin.close()
+            except Exception:
+                pass
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+        return True, "1번 SDI 프로그램 출력을 멈췄습니다."
+
+
+class ProgramFeed:
+    """프로그램 화면을 960x540 H.264(fMP4)로 인코딩해 브라우저에 보여 준다.
+
+    CPU(x264)로 인코딩해 NVENC 세션(소비자용 8개 한도)을 쓰지 않는다.
+    브라우저가 끊겨도 이 프로세스만 영향을 받고 ProgramOut은 그대로다.
+    """
+
+    def __init__(self):
+        self.proc = None
+        self.error = ""
+        self.subs = []
+        self.lock = threading.Lock()
+        self.init_seg = b""
+        self.init_ready = threading.Event()
+        self._run = False
+        self._audio_q = queue.Queue(maxsize=400)
+        self._audio_srv = None
+        self._audio_conn = None
+        self._audio_conns = []
+        self.audio_port = 0
+        self.frames = 0
+        self.feed_thread = None
+        self.std = program_standard()
+
+    def start(self):
+        if self.proc is not None and self.proc.poll() is None:
+            return True, ""
+        self.stop()
+        std = program_standard()
+        self.std = std
+        try:
+            self._audio_srv, self.audio_port = _listen_local()
+        except OSError as e:
+            self.error = f"미리보기 소리 포트를 열 수 없습니다: {e}"
+            return False, self.error
+        w = min(PROGRAM_PREVIEW_W, std["w"])
+        h = int(round(std["h"] * w / std["w"] / 2)) * 2
+        cmd = [FFMPEG, "-hide_banner", "-loglevel", "error",
+               "-f", "rawvideo", "-pix_fmt", "uyvy422",
+               "-s", f"{std['w']}x{std['h']}",
+               "-r", f"{std['num']}/{std['den']}", "-i", "pipe:0",
+               "-f", "s16le", "-ar", str(AUDIO_RATE), "-ac", "2",
+               "-i", f"tcp://127.0.0.1:{self.audio_port}",
+               "-map", "0:v:0", "-map", "1:a:0",
+               "-vf", f"scale={w}:{h},setsar=1,format=yuv420p",
+               "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
+               "-b:v", "2500k", "-g", "30", "-sc_threshold", "0",
+               "-c:a", "aac", "-b:a", "128k", "-ar", str(AUDIO_RATE), "-ac", "2",
+               "-f", "mp4",
+               "-movflags", "frag_keyframe+empty_moov+default_base_moof",
+               "pipe:1"]
+        with self.lock:
+            self.init_seg = b""
+        self.init_ready.clear()
+        try:
+            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
+                                    stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE)
+        except Exception as e:
+            self.error = f"미리보기 ffmpeg 실행 실패: {e}"
+            return False, self.error
+        with self.lock:
+            self.proc = proc
+            self.error = ""
+            self._run = True
+        threading.Thread(target=self._respond, daemon=True).start()
+        threading.Thread(target=self._accept_audio, daemon=True).start()
+        threading.Thread(target=self._audio_writer, daemon=True).start()
+        self.feed_thread = threading.Thread(target=self._feed, daemon=True)
+        self.feed_thread.start()
+        threading.Thread(target=self._watch, args=(proc,), daemon=True).start()
+        return True, ""
+
+    def _watch(self, proc):
+        tail = []
+        try:
+            for line in proc.stderr:
+                line = line.decode("utf-8", "replace").rstrip()
+                if not line:
+                    continue
+                tail.append(line)
+                tail = tail[-10:]
+                with self.lock:
+                    self.error = "\n".join(tail)
+        except Exception:
+            pass
+
+    def _accept_audio(self):
+        try:
+            conn, _ = self._audio_srv.accept()
+            conn.settimeout(10)
+            self._audio_conn = conn
+            self._audio_conns.append(conn)
+            while self._run:
+                if not conn.recv(65536):
+                    break
+        except Exception:
+            pass
+
+    def _audio_writer(self):
+        """소리를 영상과 따로 보낸다.
+
+        ffmpeg는 입력 두 개를 번갈아 읽는다. 영상 write가 파이프가 차서 막힌
+        상태에서 소리까지 같은 스레드로 보내면 서로 기다리다 멈춘다(교착).
+        그래서 소리는 이 스레드가 계속 흘려보내고, 보낼 것이 없으면 무음을 채운다.
+        """
+        while True:
+            with self.lock:
+                if not self._run:
+                    return
+                conn = self._audio_conn
+            try:
+                chunk = self._audio_q.get(timeout=0.05)
+            except queue.Empty:
+                chunk = silence(1601)
+            if conn is None:
+                continue
+            try:
+                conn.sendall(chunk)
+            except Exception:
+                return
+
+    def _feed(self):
+        last = 0
+        while True:
+            with self.lock:
+                if not self._run:
+                    return
+                proc = self.proc
+            seq, frame, audio = PROGRAM.bus.wait_next(last, 0.5)
+            if seq == last:
+                continue
+            last = seq
+            if proc is None or proc.poll() is not None:
+                continue
+            try:
+                try:
+                    self._audio_q.put_nowait(audio)
+                except queue.Full:
+                    pass
+                proc.stdin.write(frame)
+                with self.lock:
+                    self.frames += 1
+            except Exception:
+                return
+
+    def _respond(self):
+        """fMP4를 박스 경계로 잘라 구독자에게 나눠 준다."""
+        def _init(box):
+            with self.lock:
+                self.init_seg += box
+
+        def _box(chunk):
+            self._broadcast(chunk)
+
+        try:
+            pump_fmp4(self.proc.stdout, _init, _box, self.init_ready.set)
+        except Exception:
+            pass
+        finally:
+            self.init_ready.set()
+            self._broadcast(None)
+
+    def _broadcast(self, chunk):
+        with self.lock:
+            subs = list(self.subs)
+        for q in subs:
+            try:
+                q.put_nowait(chunk)
+            except queue.Full:
+                try:
+                    q.get_nowait()
+                    q.put_nowait(chunk)
+                except Exception:
+                    pass
+
+    def subscribe(self):
+        q = queue.Queue(maxsize=300)
+        with self.lock:
+            self.subs.append(q)
+            init = self.init_seg
+        PROGRAM.note_preview(1)
+        return q, init
+
+    def unsubscribe(self, q):
+        with self.lock:
+            if q in self.subs:
+                self.subs.remove(q)
+        PROGRAM.note_preview(-1)
+
+    def _close_socket(self):
+        conns = list(self._audio_conns)
+        self._audio_conns = []
+        for obj in [self._audio_conn, self._audio_srv, *conns]:
+            _close_conn(obj)
+        self._audio_conn = self._audio_srv = None
+
+    def status(self):
+        with self.lock:
+            return {"running": self.proc is not None and self.proc.poll() is None,
+                    "clients": len(self.subs), "frames": self.frames,
+                    "error": self.error}
+
+    def stop(self):
+        with self.lock:
+            self._run = False
+            proc, self.proc = self.proc, None
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.kill()
+                proc.wait(timeout=3)
+            except Exception:
+                pass
+        self._close_socket()
+        self._broadcast(None)
+        return True, ""
+
+
+class MonitorOut:
+    """2번 SDI 모니터 출력. 프로세스는 하나로 유지하고 프레임 소스만 바꾼다.
+
+    소스: program(프로그램 화면) / ch1 / ch2(녹화 채널 신호).
+    소스를 바꿔도 덱링크 프로세스는 그대로라 모니터에 블링크가 없다.
+    같은 입력 포트를 두 번 열지 않는다: CH1/CH2는 녹화 파이프라인의 로컬
+    피드(FeedBroker)에서 받는다.
+    """
+
+    SOURCES = ("program", "ch1", "ch2")
+
+    def __init__(self):
+        self.proc = None
+        self.device = ""
+        self.source = "program"
+        self.selected = 1
+        self.error = ""
+        self.lock = threading.Lock()
+        self._run = False
+        self._thread = None
+        self._hold = None
+        self._audio_q = queue.Queue(maxsize=400)
+        self._audio_srv = None
+        self._audio_conn = None
+        self._audio_conns = []
+        self.audio_port = 0
+        self._ch_dec = {1: None, 2: None}
+        self.frames = 0
+        self.dropped = 0
+
+    def build_cmd(self, device):
+        std = program_standard()
+        self.std = std
+        argv = [FFMPEG, "-hide_banner", "-loglevel", "error",
+                "-f", "rawvideo", "-pix_fmt", "uyvy422",
+                "-s", f"{std['w']}x{std['h']}",
+                "-r", f"{std['num']}/{std['den']}", "-i", "pipe:0",
+                "-f", "s16le", "-ar", str(AUDIO_RATE), "-ac", "2",
+                "-i", f"tcp://127.0.0.1:{self.audio_port}"]
+        vf = ["-vf", f"setfield={std['setfield']}"] if std.get("setfield") else []
+        maps = ["-map", "0:v:0", "-map", "1:a:0"]
+        if not device or device == "__test__":
+            return argv + maps + vf + ["-f", "null", "-"]
+        return argv + maps + vf + [
+            "-c:v", "rawvideo", "-pix_fmt", "uyvy422",
+            "-c:a", "pcm_s16le", "-f", "decklink", device]
+
+    def start(self, channel=None, device=None):
+        """channel: 1/2(녹화 채널) 또는 "program"/None(프로그램)."""
+        if channel is not None:
+            src = f"ch{channel}" if channel in (1, 2) else "program"
+            if src.startswith("ch"):
+                with self.lock:
+                    self.selected = channel
+                ok, msg = self._check_channel(channel)
+                if not ok:
+                    self.stop()
+                    self.error = msg
+                    return False, msg
+            self.source = src
+        if device is None:
+            device = load_settings().get("port_monitor_out", "")
+        with self.lock:
+            same = (self.proc is not None and self.proc.poll() is None
+                    and self.device == (device or "__test__"))
+        if same:
+            return True, f"모니터 출력 중입니다 ({self.source})."
+        self.stop()
+        self.device = device or "__test__"
+        try:
+            self._audio_srv, self.audio_port = _listen_local()
+        except OSError as e:
+            self.error = f"모니터 소리 포트를 열 수 없습니다: {e}"
+            return False, self.error
+        cmd = self.build_cmd(self.device)
+        try:
+            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
+                                    stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.PIPE)
+        except Exception as e:
+            self._close_socket()
+            self.error = f"ffmpeg 실행 실패: {e}"
+            return False, self.error
+        with self.lock:
+            self.proc = proc
+            self.error = ""
+            self._run = True
+        threading.Thread(target=self._watch, args=(proc,), daemon=True).start()
+        threading.Thread(target=self._accept_audio, daemon=True).start()
+        threading.Thread(target=self._audio_writer, daemon=True).start()
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+        end = time.time() + 0.7
+        while time.time() < end and proc.poll() is None:
+            time.sleep(0.05)
+        if proc.poll() is not None:
+            reason = (self.error or "").strip().splitlines()
+            self.stop()
+            self.error = ("모니터 출력 시작 실패: "
+                          + (reason[-1] if reason else "장치를 확인하세요."))
+            return False, self.error
+        return True, f"모니터 출력: {self.source} → {self.device}"
+
+    def _check_channel(self, channel):
+        rec = RECORDERS.get(channel)
+        if rec is None or not rec.status()["recording"]:
+            return False, f"채널 {channel}이 녹화 중이 아닙니다."
+        if not rec.monitor_feed:
+            return False, ("녹화 시작 때 모니터 피드가 없었습니다. "
+                           "녹화를 다시 시작해 주세요.")
+        return True, ""
+
+    def set_source(self, source):
+        """소스만 바꾼다 → 덱링크 프로세스는 그대로라 블링크가 없다."""
+        if source not in self.SOURCES:
+            return False, "모니터 소스는 program/ch1/ch2 중 하나입니다."
+        if source.startswith("ch"):
+            ch = int(source[2])
+            ok, msg = self._check_channel(ch)
+            if not ok:
+                return False, msg
+            with self.lock:
+                self.selected = ch
+        with self.lock:
+            self.source = source
+            self._hold = None
+            if source != "program":
+                self._stop_ch_decoders(keep=int(source[2]))
+        return True, f"모니터 소스: {source}"
+
+    def _accept_audio(self):
+        try:
+            conn, _ = self._audio_srv.accept()
+            conn.settimeout(10)
+            self._audio_conn = conn
+            self._audio_conns.append(conn)
+            while self._run:
+                if not conn.recv(65536):
+                    break
+        except Exception:
+            pass
+
+    def _channel_decoder(self, ch):
+        dec = self._ch_dec.get(ch)
+        if dec is not None and dec.alive and not dec.eof:
+            return dec
+        if dec is not None:
+            dec.stop()
+        std = program_standard()
+        info = {}
+        args = ["-fflags", "nobuffer", "-flags", "low_delay",
+                "-probesize", "1000000", "-analyzeduration", "1000000",
+                "-i", f"tcp://127.0.0.1:{MONITOR_OUT_BASE + ch}"]
+        dec = RawDecoder(f"mon{ch}", args, std, has_audio=True, buffer_max=6)
+        ok, _err = dec.start()
+        if not ok:
+            return None
+        self._ch_dec[ch] = dec
+        return dec
+
+    def _stop_ch_decoders(self, keep=None):
+        for ch, dec in list(self._ch_dec.items()):
+            if keep is not None and ch == keep:
+                continue
+            if dec is not None:
+                dec.stop()
+            self._ch_dec[ch] = None
+
+    def _audio_writer(self):
+        """소리를 영상과 따로 보낸다.
+
+        ffmpeg는 입력 두 개를 번갈아 읽는다. 영상 write가 파이프가 차서 막힌
+        상태에서 소리까지 같은 스레드로 보내면 서로 기다리다 멈춘다(교착).
+        그래서 소리는 이 스레드가 계속 흘려보내고, 보낼 것이 없으면 무음을 채운다.
+        """
+        while True:
+            with self.lock:
+                if not self._run:
+                    return
+                conn = self._audio_conn
+            try:
+                chunk = self._audio_q.get(timeout=0.05)
+            except queue.Empty:
+                chunk = silence(1601)
+            if conn is None:
+                continue
+            try:
+                conn.sendall(chunk)
+            except Exception:
+                return
+
+    def _loop(self):
+        std = program_standard()
+        start = time.monotonic()
+        n = 0
+        while True:
+            with self.lock:
+                if not self._run:
+                    return
+                proc = self.proc
+                source = self.source
+            n += 1
+            samples = program_samples(std, n)
+            frame, audio = self._next_pack(source, samples, std)
+            if proc is None or proc.poll() is not None:
+                return
+            try:
+                try:
+                    self._audio_q.put_nowait(audio)
+                except queue.Full:
+                    pass
+                proc.stdin.write(frame)
+                with self.lock:
+                    self.frames += 1
+            except Exception as e:
+                with self.lock:
+                    if self._run:
+                        self.error = f"모니터 프레임 전송 실패: {e}"
+                return
+            target = start + n * std["den"] / std["num"]
+            delay = target - time.monotonic()
+            if delay > 0:
+                time.sleep(min(delay, 0.1))
+            else:
+                with self.lock:
+                    self.dropped += 1
+
+    def _next_pack(self, source, samples, std):
+        seq, frame, audio = PROGRAM.bus.peek()
+        if source == "program":
+            if frame:
+                with self.lock:
+                    self._hold = frame
+                body = audio if audio else silence(samples)
+            else:
+                body = silence(samples)
+            return (self._hold or PROGRAM_BLACK.setdefault(
+                id(std), _black_frame(std))), body
+        ch = int(source[2])
+        dec = self._channel_decoder(ch)
+        frame = dec.take_frame(0) if dec is not None else None
+        if frame is not None:
+            with self.lock:
+                self._hold = frame
+            return frame, dec.take_audio(samples)
+        return (self._hold or PROGRAM_BLACK.setdefault(
+            id(std), _black_frame(std))), silence(samples)
+
+    def _watch(self, proc):
+        tail = []
+        try:
+            for line in proc.stderr:
+                line = line.decode("utf-8", "replace").rstrip()
+                if not line:
+                    continue
+                tail.append(line)
+                tail = tail[-10:]
+                with self.lock:
+                    self.error = "\n".join(tail)
+        except Exception:
+            pass
+
+    def status(self):
+        with self.lock:
+            running = self.proc is not None and self.proc.poll() is None
+            return {"running": running,
+                    "channel": self.selected if running and
+                    self.source.startswith("ch") else 0,
+                    "source": self.source if running else "",
+                    "selected": self.selected,
+                    "device": self.device if running else "",
+                    "frames": self.frames,
+                    "error": self.error}
+
+    def _close_socket(self):
+        conns = list(self._audio_conns)
+        self._audio_conns = []
+        for obj in [self._audio_conn, self._audio_srv, *conns]:
+            _close_conn(obj)
+        self._audio_conn = self._audio_srv = None
+
+    def stop(self):
+        with self.lock:
+            self._run = False
+            proc, self.proc = self.proc, None
+            feeder = self._thread
+        if feeder is not None and feeder.is_alive() \
+                and feeder is not threading.current_thread():
+            feeder.join(timeout=1.0)
+        self._close_socket()      # 소리 입력을 먼저 끝내야 ffmpeg가 정상 종료한다
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.stdin.close()
+            except Exception:
+                pass
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+        self._stop_ch_decoders()
+        return True, "모니터 출력을 멈췄습니다."
+
+    # 예전 코드 호환 (녹화 탭의 모니터 자동 시작·전환)
+    def on_record_start(self, channel, device):
+        if self.status()["running"]:
+            return True, f"모니터 출력은 {self.source} 유지 중입니다."
+        return self.start(channel, device)
+
+    def on_record_stop(self, channel, device):
+        st = self.status()
+        if not st["running"]:
+            return True, ""
+        if st["source"] == f"ch{channel}":
+            for ch in (1, 2):
+                if ch != channel and RECORDERS[ch].status()["recording"]:
+                    return self.set_source(f"ch{ch}")
+            return self.set_source("program")
+        return True, "모니터 출력 유지 중입니다."
+
+
+class ProgramOutputs:
+    """프로그램 송출(1번)·미리보기·모니터(2번)를 한 곳에서 관리한다."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self._watchdog = None
+
+    def ensure_watchdog(self):
+        with self.lock:
+            if self._watchdog is not None:
+                return
+            self._watchdog = threading.Thread(target=self._watch_loop,
+                                              daemon=True)
+            self._watchdog.start()
+
+    def _watch_loop(self):
+        """ProgramOut이 죽으면 0.5초 안에 다시 켜고 화면에 알린다."""
+        restarts = 0
+        while True:
+            time.sleep(0.3)
+            try:
+                if not PROGRAM_OUT.running and PROGRAM_OUT.device \
+                        and PROGRAM_OUT.was_running:
+                    if restarts < 5:
+                        restarts += 1
+                        ok, msg = PROGRAM_OUT.start(PROGRAM_OUT.device)
+                        if not ok:
+                            PROGRAM._set_alert("1번 SDI 출력이 끊겨 다시 켜지 못했습니다: "
+                                               + msg)
+                        else:
+                            PROGRAM._set_alert("1번 SDI 출력이 끊겨 다시 켰습니다 "
+                                               f"({restarts}번째).")
+                    else:
+                        PROGRAM_OUT.was_running = False
+                        PROGRAM._set_alert("1번 SDI 출력이 반복해서 끊깁니다. "
+                                           "장치·케이블을 확인하세요.")
+                else:
+                    restarts = 0
+            except Exception:
+                pass
+
+    def status(self):
+        return {"program": PROGRAM.status(), "out": PROGRAM_OUT.status(),
+                "feed": PROGRAM_FEED.status(), "monitor": MONITOR.status()}
+
+
+PROGRAM = ProgramPlayer()
+PROGRAM_OUT = ProgramOut()
+PROGRAM_OUT.was_running = False
+PROGRAM_FEED = ProgramFeed()
+MONITOR = MonitorOut()
+PROGRAM_OUTPUTS = ProgramOutputs()
+
+
+def program_onair(on=True):
+    """1번 SDI 프로그램 출력을 켜고 끈다."""
+    if on:
+        PROGRAM_OUTPUTS.ensure_watchdog()
+        ok, msg = PROGRAM_OUT.start(load_settings().get("port_play_out", ""))
+        if ok:
+            PROGRAM_OUT.was_running = True
+            PROGRAM.start_clock()
+            PROGRAM_FEED.start()
+        return ok, msg
+    PROGRAM_OUT.was_running = False
+    ok, msg = PROGRAM_OUT.stop()
+    PROGRAM.stop()
+    return ok, msg
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -1951,6 +3508,53 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def _program_post(self, path):
+        """프로그램 재생 조작 API (브라우저는 조작기, 상태는 서버가 갖는다)."""
+        d = self._body_json()
+        action = path.rsplit("/", 1)[-1]
+        try:
+            if action == "load":
+                n = PROGRAM.load(d.get("items") or [])
+                ok, msg = True, f"재생 목록 {n}개를 서버에 올렸습니다."
+            elif action == "play":
+                ok, msg = PROGRAM.play()
+            elif action == "pause":
+                ok, msg = PROGRAM.pause()
+            elif action == "stop":
+                ok, msg = PROGRAM.stop()
+            elif action == "standby":
+                ok, msg = PROGRAM.standby(d.get("index"))
+            elif action == "next":
+                ok, msg = PROGRAM.next()
+            elif action == "prev":
+                ok, msg = PROGRAM.prev()
+            elif action == "goto":
+                ok, msg = PROGRAM.goto(int(d.get("index", -1)),
+                                       d.get("t") or 0,
+                                       bool(d.get("play", True)))
+            elif action == "seek":
+                ok, msg = PROGRAM.seek(d.get("t") or 0)
+            elif action == "trim":
+                ok, msg = PROGRAM.trim(int(d.get("index", -1)),
+                                       d.get("trimStart"), d.get("trimEnd"))
+            elif action == "loop":
+                ok, msg = PROGRAM.set_loop(d.get("mode") or "off")
+                save_settings({"program_loop": d.get("mode") or "off"})
+            elif action == "output":
+                ok, msg = program_onair(bool(d.get("on")))
+            elif action == "monitor":
+                src = d.get("source") or "program"
+                ok, msg = MONITOR.set_source(src)
+                if ok and not MONITOR.status()["running"]:
+                    ok, msg = MONITOR.start(None, load_settings().get(
+                        "port_monitor_out", ""))
+                save_settings({"monitor_source": src})
+            else:
+                ok, msg = False, "알 수 없는 프로그램 명령입니다."
+        except Exception as e:
+            ok, msg = False, f"프로그램 명령 실패: {e}"
+        self._json({"ok": ok, "message": msg, "program": PROGRAM.status()})
 
     def _body_json(self):
         n = int(self.headers.get("Content-Length") or 0)
@@ -2040,6 +3644,10 @@ class Handler(BaseHTTPRequestHandler):
                 "monitor": MONITOR.status(),
                 "stream": STREAMER.status(),
             })
+        elif u.path == "/api/program/status":
+            self._json(PROGRAM.status())
+        elif u.path == "/api/program/preview":
+            self._program_preview()
         elif u.path == "/api/logs":
             self._json({"files": [str(LOG_FILE)], "lines": log_tail(120)})
         elif u.path == "/api/settings":
@@ -2086,11 +3694,11 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path == "/api/output/status":
             status = OUTPUTTER.status()
             mon = MONITOR.status()
-            if mon["running"]:
-                status["monitor"] = {
-                    "running": True, "device": mon["device"],
-                    "source": f"record{mon['channel']}",
-                    "channel": mon["channel"], "error": mon["error"]}
+            status["monitor"] = {
+                "running": mon["running"], "device": mon["device"],
+                "source": mon["source"], "channel": mon["channel"],
+                "error": mon["error"]}
+            status["program"] = PROGRAM_OUT.status()
             self._json(status)
         elif u.path == "/api/upload/status":
             self._json({"jobs": UPLOADER.status(),
@@ -2215,6 +3823,45 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             rec.unsubscribe_preview(q)
 
+    def _program_preview(self):
+        """방송에 나가는 화면 그대로를 브라우저에 보여 준다 (fMP4).
+
+        미리보기는 ProgramFeed를 거치므로, 브라우저가 끊겨도 1번 SDI 송출은
+        영향을 받지 않는다.
+        """
+        ok, err = PROGRAM_FEED.start()
+        if not ok:
+            self._json({"error": err}, 500)
+            return
+        PROGRAM.start_clock()
+        q, init = PROGRAM_FEED.subscribe()
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.close_connection = True
+            self.end_headers()
+            if not init:
+                PROGRAM_FEED.init_ready.wait(timeout=10)
+                init = PROGRAM_FEED.init_seg
+            if init:
+                self.wfile.write(init)
+            while True:
+                try:
+                    chunk = q.get(timeout=5)
+                except queue.Empty:
+                    if not PROGRAM_FEED.status()["running"]:
+                        break
+                    continue
+                if chunk is None:
+                    break
+                self.wfile.write(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            PROGRAM_FEED.unsubscribe(q)
+
     def _preview(self, q):
         device = q.get("device", ["__test__"])[0]
         kind = q.get("kind", ["decklink"])[0]
@@ -2264,7 +3911,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         u = urllib.parse.urlparse(self.path)
-        if u.path == "/api/record/start":
+        if u.path.startswith("/api/program/"):
+            self._program_post(u.path)
+        elif u.path == "/api/record/start":
             d = self._body_json()
             st = load_settings()
             ch = d.get("channel", 1)
@@ -2441,25 +4090,22 @@ class Handler(BaseHTTPRequestHandler):
                 mon = MONITOR.status()
                 if mon["running"]:
                     self._json({"ok": True, "message":
-                                f"채널 {mon['channel']} 녹화 신호가 모니터 출력 "
+                                f"{mon['source']} 신호가 모니터 출력 "
                                 f"({mon['device']})으로 나가고 있습니다. "
-                                "채널 전환은 녹화 탭에서 하세요."})
+                                "소스 전환은 재생 탭에서 하세요."})
                     return
-            if kind == "play":
-                device = settings["port_play_out"]
-                source = "play"
-            else:
-                device = settings["port_monitor_out"]
-                source = settings["monitor_source"]
-            ok, msg = OUTPUTTER.start(
-                kind, device, source, d.get("path", ""),
-                float(d.get("t") or 0), settings["port_record_in"])
+                ok, msg = MONITOR.start(None, settings["port_monitor_out"])
+                self._json({"ok": ok, "message": msg})
+                return
+            # 1번 포트(재생 출력)는 ProgramOut이 단독으로 맡는다
+            ok, msg = program_onair(True)
             self._json({"ok": ok, "message": msg})
         elif u.path == "/api/output/stop":
             d = self._body_json()
             if d.get("kind", "play") == "monitor":
-                MONITOR.stop()
-            ok, msg = OUTPUTTER.stop(d.get("kind", "play"))
+                ok, msg = MONITOR.stop()
+            else:
+                ok, msg = program_onair(False)
             self._json({"ok": ok, "message": msg})
         elif u.path == "/api/hyperdeck/connect":
             d = self._body_json()
@@ -2810,6 +4456,9 @@ DEFAULT_SETTINGS = {
     "monitor_channel": 1,     # 모니터 출력으로 내보낼 녹화 채널 (1/2 전환)
     "resolution": "hd",       # sd / hd / 4k
     "gpu": "auto",            # auto / nvenc / qsv / videotoolbox / cpu
+    # 1번 SDI 프로그램 출력의 방송 표준 (필드 규격·프레임레이트)
+    "program_standard": "1080i59.94",
+    "program_loop": "off",    # off / all / one
     # 채널별 입력 소스 (OBS식 소스 선택: decklink/ndi/url/test)
     "source1_kind": "decklink", "source1_ndi": "", "source1_url": "",
     "source2_kind": "decklink", "source2_ndi": "", "source2_url": "",
