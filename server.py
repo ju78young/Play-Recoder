@@ -39,7 +39,7 @@ UPLOAD_DIR = BASE / "uploads"
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "1.9.2")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "1.9.3")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -2530,8 +2530,19 @@ class ProgramPlayer:
         else:
             frame = None
         if frame is None:
-            frame = PROGRAM_BLACK.get(id(std)) or _black_frame(std)
-            PROGRAM_BLACK[id(std)] = frame
+            # 멈춤 항목의 마지막 프레임에서는 블랙으로 떨어지지 않고 마지막 화면을 이어 낸다
+            # (다음 틱부터는 end-hold 상태가 같은 hold 화면을 계속 내보낸다).
+            last = None
+            if advance:
+                with self.lock:
+                    cur_item = self.current_item()
+                    if cur_item and cur_item.get("stopAfter") and self.hold:
+                        last = self.hold
+            if last is not None:
+                frame = last
+            else:
+                frame = PROGRAM_BLACK.get(id(std)) or _black_frame(std)
+                PROGRAM_BLACK[id(std)] = frame
         if audio is None:
             audio = silence(samples)
         self.bus.publish(frame, audio)
@@ -2608,8 +2619,13 @@ class ProgramPlayer:
             self.preload_idx = -1
 
     # --- 조작 -------------------------------------------------------------
-    def load(self, items):
-        """플레이리스트를 서버에 올린다 (경로·구간·멈춤·제외)."""
+    def load(self, items, current=None):
+        """플레이리스트를 서버에 올린다 (경로·구간·멈춤·제외).
+
+        current: 조작기(브라우저)가 알려 준 지금 재생 항목의 새 자리 번호.
+        재생 중에 앞쪽에 파일을 끼워 넣으면 지금 항목의 번호가 밀리는데,
+        그때 같은 파일이면 번호만 따라 옮기고 재생·송출을 끊지 않는다.
+        """
         clean = []
         for it in items or []:
             path = str(it.get("path") or "")
@@ -2620,6 +2636,7 @@ class ProgramPlayer:
                      "trimStart": float(it.get("trimStart") or 0),
                      "trimEnd": it.get("trimEnd"),
                      "stopAfter": bool(it.get("stopAfter")),
+                     "loop": bool(it.get("loop")),
                      "excluded": bool(it.get("excluded"))}
             if entry["trimEnd"] in ("", None):
                 entry["trimEnd"] = None
@@ -2636,11 +2653,22 @@ class ProgramPlayer:
             self.items = clean
             changed = not (0 <= keep < len(clean)) \
                 or clean[keep]["path"] != old_path
+            if changed and old_path is not None \
+                    and self.mode in ("play", "pause", "standby", "end-hold"):
+                # 앞쪽에 파일을 끼워 넣어 지금 항목의 자리 번호가 밀렸는지 확인:
+                # 조작기가 알려 준 새 자리의 파일이 같은 파일이면 그 자리로 따라간다.
+                try:
+                    nc = int(current) if current is not None else -1
+                except (TypeError, ValueError):
+                    nc = -1
+                if 0 <= nc < len(clean) and clean[nc]["path"] == old_path:
+                    self.current = keep = nc
+                    changed = False
             if not (0 <= keep < len(clean)):
                 self.current = -1
                 self.position = 0
                 self.mode = "stop"
-            elif changed and self.mode in ("play", "pause", "standby"):
+            elif changed and self.mode in ("play", "pause", "standby", "end-hold"):
                 self.mode = "stop"
                 self.position = 0
         if changed:
@@ -2651,19 +2679,36 @@ class ProgramPlayer:
         with self.lock:
             if self.mode == "play":
                 return True, "이미 재생 중입니다."
-            idx = self.current
-            same = 0 <= idx and self._playable(idx)
-            if not same:
-                idx = self.next_playable(self.current if self.current >= 0 else -1)
-                if idx is None:
+            if self.mode == "end-hold":
+                # 멈춤 항목이 마지막 화면에서 멈춰 있으면 다음 항목부터 시작한다
+                # (다음이 없으면 목록 처음(전체 반복 때) 또는 지금 항목을 처음부터).
+                idx = self.next_playable(self.current)
+                if idx is None and self.loop == "all":
                     idx = self.first_playable()
-            if idx is None:
-                return False, "재생할 항목이 없습니다. 재생에서 제외를 해제해 주세요."
-            resume_at = self.position if same else 0
-            self.current = idx
-            self.position = resume_at
-            self.mode = "play"
-            item = self.items[idx]
+                if idx is None:
+                    idx = self.current if self._playable(self.current) \
+                        else self.first_playable()
+                if idx is None:
+                    return False, "재생할 항목이 없습니다. 재생에서 제외를 해제해 주세요."
+                self.current = idx
+                self.position = 0
+                self.mode = "play"
+                item = self.items[idx]
+                resume_at, same = 0, False
+            else:
+                idx = self.current
+                same = 0 <= idx and self._playable(idx)
+                if not same:
+                    idx = self.next_playable(self.current if self.current >= 0 else -1)
+                    if idx is None:
+                        idx = self.first_playable()
+                if idx is None:
+                    return False, "재생할 항목이 없습니다. 재생에서 제외를 해제해 주세요."
+                resume_at = self.position if same else 0
+                self.current = idx
+                self.position = resume_at
+                self.mode = "play"
+                item = self.items[idx]
             dec = self.decoders.get(self.active)
         if dec is None or not same:
             self._open_decoder(idx, resume_at, self.active)
@@ -2817,14 +2862,22 @@ class ProgramPlayer:
                       "one": "한 파일 반복으로 바꿨습니다."}[mode]
 
     def _advance(self):
-        """클립이 끝났을 때: 한 파일 반복 → 다음 클립(프리로드 우선)."""
+        """클립이 끝났을 때: 반복 → 멈춤(마지막 화면 유지) → 다음 클립(프리로드 우선)."""
         with self.lock:
             cur = self.current
             item = self.current_item()
             loop = self.loop
             stop_after = bool(item and item.get("stopAfter"))
-        if loop == "one":
+            item_loop = bool(item and item.get("loop"))
+        if loop == "one" or item_loop:
             self._swap_to(cur, 0, "play")
+            return
+        if stop_after:
+            # v1.9.3: 멈춤 항목은 끝에서 블랙/다음 화면으로 넘어가지 않고
+            # 마지막 화면을 그대로 잡고 소리만 끊는다 (pause와 같은 동작).
+            with self.lock:
+                self.mode = "end-hold"
+            self._stop_decoders()
             return
         nxt = self.next_playable(cur)
         if nxt is None:
@@ -2837,7 +2890,7 @@ class ProgramPlayer:
                 self.position = 0
             self._stop_decoders()
             return
-        self._swap_to(nxt, 0, "standby" if stop_after else "play")
+        self._swap_to(nxt, 0, "play")
 
     def _swap_to(self, index, position, mode):
         """미리 받아 둔 다음 클립이 있으면 그 슬롯으로 바꿔 끼운다 (검은 화면 없음)."""
@@ -3717,17 +3770,36 @@ PROGRAM_OUTPUTS = ProgramOutputs()
 
 
 def program_onair(on=True):
-    """1번 SDI 프로그램 출력을 켜고 끈다."""
+    """1번 SDI 프로그램 출력을 켜고 끈다.
+
+    v1.9.3: 1번 SDI를 켜면 2번 출력(MonitorOut)도 같은 프로그램 SDI를
+    동시에 내보낸다 (메인 + 예비/분배). 2번 출력의 소스는 기본 'program'이며,
+    녹화 채널(CH1/CH2)을 모니터링하려고 골라 둔 경우에는 그 선택을 그대로 둔다.
+    """
     if on:
         PROGRAM_OUTPUTS.ensure_watchdog()
-        ok, msg = PROGRAM_OUT.start(load_settings().get("port_play_out", ""))
+        settings = load_settings()
+        ok, msg = PROGRAM_OUT.start(settings.get("port_play_out", ""))
         if ok:
             PROGRAM_OUT.was_running = True
             PROGRAM.start_clock()
             PROGRAM_FEED.start()
+            mon_port = settings.get("port_monitor_out", "")
+            if mon_port and not MONITOR.status()["running"]:
+                if MONITOR.source != "program":
+                    MONITOR.set_source("program")
+                mok, mmsg = MONITOR.start(None, mon_port)
+                if mok:
+                    msg += " · 2번 SDI도 같은 프로그램 화면을 동시에 내보냅니다."
+                else:
+                    msg += " · 2번 SDI 동시 출력은 시작하지 못했습니다: " + mmsg
         return ok, msg
     PROGRAM_OUT.was_running = False
     ok, msg = PROGRAM_OUT.stop()
+    st = MONITOR.status()
+    if st["running"] and st["source"] == "program":
+        MONITOR.stop()
+        msg += " · 2번 모니터 출력(프로그램)도 멈췄습니다."
     PROGRAM.stop()
     return ok, msg
 
@@ -3752,7 +3824,7 @@ class Handler(BaseHTTPRequestHandler):
         action = path.rsplit("/", 1)[-1]
         try:
             if action == "load":
-                n = PROGRAM.load(d.get("items") or [])
+                n = PROGRAM.load(d.get("items") or [], d.get("current"))
                 ok, msg = True, f"재생 목록 {n}개를 서버에 올렸습니다."
             elif action == "play":
                 ok, msg = PROGRAM.play()
@@ -3993,6 +4065,8 @@ class Handler(BaseHTTPRequestHandler):
                 if info:
                     info["stopAfter"] = bool(
                         e.get("stopAfter")) if isinstance(e, dict) else False
+                    info["loop"] = bool(
+                        e.get("loop")) if isinstance(e, dict) else False
                     info["excluded"] = bool(
                         e.get("excluded")) if isinstance(e, dict) else False
                     if isinstance(e, dict):
@@ -4739,7 +4813,7 @@ DEFAULT_SETTINGS = {
     "port_record_in2": "",    # 녹화 입력 2 (채널 2)
     "port_play_out": "",      # 재생 출력 1
     "port_monitor_out": "",   # 모니터 출력 1
-    "monitor_source": "play",  # play=재생 화면, record=녹화 입력
+    "monitor_source": "program",  # program=프로그램 동시 출력(기본), ch1/ch2=녹화 채널
     "monitor_channel": 1,     # 모니터 출력으로 내보낼 녹화 채널 (1/2 전환)
     "resolution": "hd",       # sd / hd / 4k
     "gpu": "auto",            # auto / nvenc / qsv / videotoolbox / cpu

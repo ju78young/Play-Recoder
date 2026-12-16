@@ -1209,6 +1209,153 @@
   #pagePlay .progress{margin:6px 0 2px;height:14px}
   #pagePlay #msg{min-height:0;margin-top:4px;font-size:13px;line-height:1.3;
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+  /* ===================== v1.9.3: 2단 레이아웃 시안 ===================== */
+  /* 좌우 바깥 여백 없이 16:9 화면(1920×1080·2560×1440)을 꽉 채운다 */
+  header{padding-left:12px;padding-right:12px}
+  .tabs{width:100%;max-width:none;margin:0;padding:8px 12px 0}
+  main{width:100%;max-width:none;margin:0;padding:8px 12px 10px}
+
+  /* 재생 탭 2단: 왼쪽(.right = 플레이리스트 58%) | 오른쪽(.left = 미리보기·조작 42%) */
+  #pagePlay.on{display:grid;grid-template-columns:minmax(430px,var(--col1,58%)) 14px minmax(400px,1fr);
+    grid-template-rows:minmax(0,1fr);gap:0 6px;align-items:stretch;
+    height:calc(var(--refh) - var(--chrome) - 10px);min-height:560px;
+    width:100%;max-width:none;margin:0;padding:8px 12px 10px}
+  #pagePlay .right{order:1;grid-column:1;min-width:0;min-height:0;width:auto}
+  #pagePlay .splitter1{order:2;grid-column:2;display:flex}
+  #pagePlay .left{order:3;grid-column:3;min-width:0;min-height:0;position:relative;width:auto}
+
+  /* 왼쪽: 플레이리스트만 — 큰 16:9 썸네일(88×50)·긴 한글 파일명이 잘 보이게 */
+  #pagePlay .right>.card{height:100%;display:flex;flex-direction:column;overflow:hidden;padding:10px 12px 10px}
+  #pagePlay .right>.card>*{flex:0 0 auto}
+  #pagePlay .right .playlist-title-row{min-height:42px;margin:-2px -2px 8px;padding:5px 10px;gap:8px}
+  #pagePlay .right .playlist-title-row h2{font-size:19px}
+  #pagePlay .right #btnStandby{min-height:36px;font-size:15px;padding:0 11px}
+  #pagePlay .plhead,#pagePlay #list li{grid-template-columns:26px 88px minmax(0,1fr) 54px 86px 70px 48px 24px;gap:2px}
+  #pagePlay .plhead{padding:6px 26px 6px 11px;font-size:13px;margin-top:0}
+  #pagePlay .plhead span:first-child{font-size:12px;text-align:center;letter-spacing:-.3px}
+  #pagePlay #list{flex:1 1 auto;height:auto;max-height:none;min-height:140px;margin-top:0}
+  #pagePlay #list li{min-height:64px;padding:3px 10px;align-items:center}
+  #pagePlay #list .thumb{width:88px;height:50px;border-radius:7px;font-size:22px;grid-column:2;grid-row:1 / span 2;align-self:center}
+  #pagePlay #list .meta{min-width:0}
+  #pagePlay #list .name{font-size:15.5px;font-weight:800;letter-spacing:-.3px;line-height:1.2;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #pagePlay #list .meta .sub{display:flex;align-items:center;gap:5px;font-size:12.5px;line-height:1.25;margin-top:1px;color:#4a5d7c}
+  #pagePlay #list .meta .sub .dims{color:#33475f;font-weight:700}
+  #pagePlay #list .meta .sub .codecmeta{font-size:12.5px}
+  #pagePlay #list .durcell{font-size:15px;letter-spacing:0}
+  #pagePlay #list .startcell{font-size:13px;padding:5px 2px}
+  #pagePlay #list .st{font-size:12px;padding:5px 2px}
+  /* 방식 아이콘: 연속 ↓ / 멈춤 ■ / 반복 ↻ — 한눈에 알아보게 크고 굵게 */
+  #pagePlay #list .modebtn{min-width:44px;min-height:36px;height:36px;padding:0 2px;
+    font-size:20px;font-weight:800;line-height:1;border-radius:8px;display:inline-flex;
+    align-items:center;justify-content:center}
+  #pagePlay #list .modebtn.stop{font-size:21px}
+  #pagePlay #list .modebtn.loop{border-color:#6d28d9;background:#f5f3ff;color:#5b21b6;font-size:22px}
+  #pagePlay #list .del{min-height:28px;height:28px;font-size:14px;border-radius:7px;background:#eef2f7}
+  #pagePlay #list .trimline{gap:4px;margin-top:0}
+  #pagePlay #list .trimline .tlbl{font-size:12px}
+  #pagePlay #list .trimline .tval{font-size:13px;min-width:42px}
+  #pagePlay #list .trimstep{min-width:36px;min-height:22px;padding:1px 5px;font-size:11.5px}
+  #pagePlay #list .trimline .lenfull{font-size:11px}
+  #pagePlay #list li.empty-slot{min-height:28px;padding:2px 10px;gap:3px}
+  #pagePlay #list li.empty-slot .thumb.empty{width:40px;height:22px;grid-column:2;grid-row:auto;font-size:14px}
+  #pagePlay #list li.empty-slot .meta .sub{display:none}
+  #pagePlay #list li.empty-slot .name{font-size:12px;line-height:1.1;font-weight:600}
+  #pagePlay .right .summary{padding:6px 10px;margin-top:6px;font-size:14px;gap:10px}
+  #pagePlay .right .bulkrow{margin-top:6px;gap:6px}
+  #pagePlay .right .bulkrow button{min-height:34px;font-size:13px}
+
+  /* 오른쪽 카드: 송출 띠 한 줄 → 미리보기 → 시간 → VCR → 파일/목록 도구 */
+  #pagePlay .left>.card{height:100%;display:flex;flex-direction:column;overflow:hidden;padding:6px 12px 8px}
+  #pagePlay .left>.card>*{flex:0 0 auto}
+  #pagePlay .left>.card>.previewwrap{flex:0 0 auto;min-height:0;margin-top:0}
+  #pagePlay .videobox{width:100%;max-width:100%;flex:0 1 auto}
+  /* 송출 상태 띠: 한 줄 초박형 (상태·모드·항목·시각·SDI 버튼·모니터) */
+  #pagePlay .onairbar{display:flex;flex-wrap:nowrap;align-items:center;gap:5px;
+    padding:3px 8px;min-height:28px;max-height:30px;margin-bottom:4px;
+    font-size:12px;line-height:1.2;border-width:1.5px;border-radius:8px;overflow:hidden}
+  #pagePlay .onairbar>*{flex:0 0 auto;min-width:0}
+  #pagePlay .onairbar>.oastate{font-size:12px}
+  #pagePlay .onairbar>.oamode{font-size:11px;padding:1px 7px}
+  #pagePlay .onairbar>.oaitem{flex:1 1 auto;min-width:30px;font-size:11.5px;color:#475569}
+  #pagePlay .onairbar>.oatime{font-size:11px}
+  #pagePlay .onairbar>.oanext,#pagePlay .onairbar>.oastd{display:none}
+  #pagePlay .onairbar>.oabtn{font-size:11.5px;padding:4px 8px;border-radius:7px}
+  #pagePlay .onairbar>.oasel{font-size:11px;gap:3px}
+  #pagePlay .onairbar .oasel select{font-size:11.5px;padding:3px 4px;max-width:142px}
+  /* 미리보기 소리 켜기/끄기 — PC 모니터링만 (1번 SDI 송출 소리와 무관) */
+  #pagePlay .videobox .prevMuteBtn{position:absolute;right:8px;bottom:8px;z-index:8;display:inline-flex;
+    align-items:center;gap:4px;min-height:30px;padding:4px 10px;border-radius:8px;
+    border:1.5px solid rgba(255,255,255,.6);background:rgba(13,60,107,.82);color:#fff;
+    font-size:13px;font-weight:800;line-height:1.15;white-space:nowrap;cursor:pointer;
+    box-shadow:0 2px 8px rgba(0,0,0,.35)}
+  #pagePlay .videobox .prevMuteBtn:hover{background:rgba(13,60,107,.96)}
+  #pagePlay .videobox .prevMuteBtn.muted{background:rgba(180,83,9,.94);border-color:#fcd34d}
+
+  #pagePlay .now{font-size:16.5px;line-height:1.22;margin:4px 2px 0}
+  #pagePlay .timebar{margin-top:4px;gap:3px 6px}
+  #pagePlay .timelbl{font-size:11.5px}
+  #pagePlay .timebar .counter,#pagePlay .timebar .remain,#pagePlay .timebar .playclock{font-size:18px;padding:2px 4px}
+  #pagePlay .nextbox{margin-top:4px;padding:4px 9px;font-size:12.5px;line-height:1.3}
+  #pagePlay .progress{margin:5px 0 1px;height:13px}
+  #pagePlay .vcr{padding:7px 8px;gap:5px;margin-top:6px}
+  #pagePlay .vcr .lbl{font-size:11.5px}
+  #pagePlay #msg{margin-top:3px;font-size:12.5px}
+
+  /* 아래쪽 빈 공간: 파일 고르기·탐색기·녹화 폴더 + 플레이리스트 저장/불러오기 */
+  #pagePlay .playtools{display:flex;flex-direction:column;gap:5px;margin-top:6px;padding:6px 8px 7px;
+    border:1px solid #c7d2e0;border-radius:10px;background:#f6f9fd}
+  #pagePlay .playtools .pickrow{display:grid;grid-template-columns:1.15fr 1.15fr .82fr;gap:6px}
+  #pagePlay .playtools .pickrow button{height:38px;min-height:38px;padding:0 4px;border-radius:9px;
+    border:1.5px solid #b9c9dc;background:#fff;color:#0d3c6b;font-size:13.5px;font-weight:800;
+    display:flex;align-items:center;justify-content:center;gap:4px;white-space:nowrap;cursor:pointer;letter-spacing:-.2px}
+  #pagePlay .playtools .pickrow button:hover{background:#e3ecf7}
+  #pagePlay .playtools .pickrow button.primary{background:#1565c0;border-color:#1565c0;color:#fff}
+  #pagePlay .playtools .pickrow button.primary:hover{background:#0d47a1}
+  #pagePlay .playtools .plsave .f{display:block;margin:0 0 3px;font-size:12px;font-weight:800;color:#33475f}
+  #pagePlay .playtools .plsrow{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr) auto;gap:6px;align-items:center}
+  #pagePlay .playtools .plsrow input[type=text]{width:100%;min-width:0;height:38px;font-size:13.5px;padding:6px 9px;border:1px solid #b9c8dc;border-radius:8px}
+  #pagePlay .playtools .plsrow select{width:100%;min-width:0;height:38px;font-size:13px;font-weight:700;padding:4px 6px;border:1px solid #b9c8dc;border-radius:8px;background:#fff;color:#0d3c6b}
+  #pagePlay .playtools .plsrow button{height:38px;min-height:38px;padding:0 13px;border:0;border-radius:8px;background:#1565c0;color:#fff;font-size:13.5px;font-weight:800;white-space:nowrap;cursor:pointer}
+  #pagePlay .playtools .plsrow button:hover{background:#0d47a1}
+
+  /* 파일 탐색기는 오른쪽 패널 위로 열리는 드로어 (왼쪽 플레이리스트는 그대로 보여 끌어다 놓기 가능) */
+  #pagePlay .exdrawer{position:absolute;inset:0;z-index:30;display:none}
+  #pagePlay .exdrawer.on{display:block}
+  #pagePlay .exdrawer>.explorer{height:100%;display:flex;flex-direction:column;min-height:0;order:0;width:auto}
+  #pagePlay .exdrawer>.explorer>.card{flex:1 1 auto;min-height:0;height:auto;display:flex;flex-direction:column;overflow:hidden;
+    padding:10px 12px 10px;border-color:#8fb2d9;box-shadow:0 12px 36px rgba(13,60,107,.34)}
+  #pagePlay .exdrawer>.explorer>.card>h2{min-height:46px;margin:-2px -2px 6px;padding:5px 8px 5px 12px}
+  #pagePlay .exdrawer .exclose{margin-left:auto;flex:0 0 auto;height:34px;min-height:34px;padding:0 12px;
+    border:1.5px solid #b9c9dc;border-radius:8px;background:#fff;color:#0d3c6b;font-size:13px;font-weight:800;cursor:pointer;white-space:nowrap}
+  #pagePlay .exdrawer .exclose:hover{background:#dbeafe}
+  #pagePlay .exdrawer #explorerList{flex:1 1 0;height:auto;min-height:120px;margin-top:0}
+  #pagePlay .exdrawer #explorerList li{padding:6px 8px}
+  #pagePlay .exdrawer #explorerList .name{font-size:14px}
+  #pagePlay .exdrawer #explorerList .sub{font-size:11.5px}
+  #pagePlay .exdrawer .exbar{margin-top:0}
+  #pagePlay .exdrawer .pathrow{margin-top:8px}
+  #pagePlay .exdrawer .toolrow{margin-top:6px}
+  #pagePlay .exdrawer .drop{margin-top:6px}
+
+  @media (max-width:1024px){
+    #pagePlay.on{grid-template-columns:minmax(380px,var(--col1,58%)) 14px minmax(320px,1fr);height:calc(var(--refh) - var(--chrome) - 10px)}
+    #pagePlay .right{width:auto}
+    #pagePlay .left{grid-column:3;margin-top:0}
+    #pagePlay #list{height:auto;flex:1 1 auto}
+  }
+  @media (max-width:900px){
+    #pagePlay.on{display:flex;flex-direction:column;height:auto;gap:10px;padding:8px 10px 12px}
+    #pagePlay .right,#pagePlay .left{width:100%;height:auto;flex:none}
+    #pagePlay .right{order:1}
+    #pagePlay .left{order:2}
+    #pagePlay .splitter1{display:none}
+    #pagePlay .left>.card{height:auto}
+    #pagePlay .exdrawer{position:fixed;inset:8px;z-index:220}
+    #pagePlay .exdrawer>.explorer>.card{box-shadow:0 12px 40px rgba(13,60,107,.5)}
+    #pagePlay .playtools .pickrow{grid-template-columns:1fr}
+  }
 </style>
 </head>
 <body>
@@ -1251,16 +1398,16 @@
         <span class="oastd" id="oaStd">1080i59.94</span>
         <button class="oabtn" id="btnProgOn">1번 SDI 송출 켜기</button>
         <label class="oasel">모니터
-          <select id="progMonitorSource">
-            <option value="program">프로그램</option>
-            <option value="ch1">CH1</option>
-            <option value="ch2">CH2</option>
+          <select id="progMonitorSource" title="2번 SDI 모니터 출력으로 내보낼 화면 — 기본은 1번과 같은 프로그램 동시 출력">
+            <option value="program">프로그램 (동시 출력)</option>
+            <option value="ch1">CH1 (녹화 신호)</option>
+            <option value="ch2">CH2 (녹화 신호)</option>
           </select>
         </label>
       </div>
       <div class="previewwrap videorow">
         <div class="sidemeter" title="오디오 레벨 L"><div class="meter"><div id="meterL"></div></div><span>L</span></div>
-        <div class="videobox" id="playVideoBox"><video id="progPreview" class="progprev" playsinline></video><video id="video" playsinline></video><video id="videoB" playsinline></video><div class="onairtag" id="onairTag">ON AIR</div><div class="remainoverlay" id="remainOverlay">남은 시간 <b id="remainBig">0:00:00</b></div><div class="standbytag" id="standbyTag"></div></div>
+        <div class="videobox" id="playVideoBox"><video id="progPreview" class="progprev" playsinline></video><video id="video" playsinline></video><video id="videoB" playsinline></video><div class="onairtag" id="onairTag">ON AIR</div><div class="remainoverlay" id="remainOverlay">남은 시간 <b id="remainBig">0:00:00</b></div><div class="standbytag" id="standbyTag"></div><button type="button" class="prevMuteBtn" id="btnPreviewMute" aria-pressed="false" title="미리보기 소리를 끕니다 (PC 모니터링만 · 1번 SDI 송출 소리는 그대로)">🔊 소리</button></div>
         <div class="sidemeter" title="오디오 레벨 R"><div class="meter"><div id="meterR"></div></div><span>R</span></div>
       </div>
       <div class="now" id="nowTitle">재생할 파일을 목록에서 고르세요</div>
@@ -1294,13 +1441,53 @@
         </div>
       </div>
       <div id="msg"></div>
+      <div class="playtools" id="playTools" aria-label="파일과 플레이리스트">
+        <div class="pickrow">
+          <button type="button" class="primary" id="btnPickFiles" title="이 PC에서 영상 파일을 골라 플레이리스트에 추가합니다">📂 PC에서 파일 고르기</button>
+          <button type="button" id="btnOpenExplorer" title="앱 안 폴더·드라이브 탐색기에서 영상을 고릅니다">🗂 파일 탐색기 열기</button>
+          <button type="button" id="btnRecFolder" title="녹화 폴더를 파일 탐색기로 엽니다">🎬 녹화 폴더</button>
+        </div>
+        <div class="plsave">
+          <label class="f" for="plName">플레이리스트 저장 / 불러오기</label>
+          <div class="row plsrow">
+            <input type="text" id="plName" placeholder="목록 이름">
+            <button id="btnPlSave">저장</button>
+            <select id="plList" aria-label="저장된 플레이리스트"></select>
+            <button id="btnPlLoad">불러오기</button>
+          </div>
+        </div>
+        <input type="file" id="plFilePick" multiple hidden
+               accept="video/*,.mp4,.mov,.mkv,.ts,.m2ts,.mxf,.avi,.wmv,.mpg,.mpeg,.m4v,.webm">
+      </div>
+    </div>
+    <div class="exdrawer" id="exDrawer" aria-hidden="true">
+      <aside class="explorer">
+        <div class="card">
+          <h2>📁 파일 탐색기 <button type="button" class="exclose" id="btnExplorerClose" title="닫기 (Esc)">✕ 닫기</button></h2>
+          <div class="exbar" id="exBar" title="지금 보고 있는 폴더">
+            <span class="exfolder" id="exFolder">폴더를 고르세요</span>
+            <span class="excount" id="exCount"></span>
+          </div>
+          <ul id="explorerList" aria-label="폴더 안 파일 목록"></ul>
+          <div class="pathrow">
+            <button id="btnExplorerUp" title="상위 폴더">⬆ 상위</button>
+            <input type="text" id="folder" placeholder="폴더 경로 예: D:\영상" aria-label="탐색기 폴더 경로">
+            <button id="btnScan">이동</button>
+          </div>
+          <div class="toolrow" id="explorerShortcuts" aria-label="기본 폴더 바로가기"></div>
+          <input type="text" id="explorerSearch" placeholder="파일 이름 찾기" aria-label="파일 이름 찾기">
+          <div class="toolrow addrow">
+            <button class="primary" id="btnExplorerAdd">➕ 선택 파일 추가</button>
+            <button id="btnExplorerAddAll">폴더 파일 모두 추가</button>
+            <button id="btnExplorerRefresh">새로고침</button>
+          </div>
+          <div class="drop" id="drop">윈도우 탐색기에서 파일을 끌어다 왼쪽 플레이리스트나 여기에 놓아도 됩니다</div>
+        </div>
+      </aside>
     </div>
   </section>
   <div class="splitter splitter1" data-col="1" role="separator" aria-orientation="vertical" tabindex="0"
        title="끌어서 플레이리스트 너비 조절 (두 번 누르면 기본 너비)"></div>
-  <div class="splitter splitter2" data-col="2" role="separator" aria-orientation="vertical" tabindex="0"
-       title="끌어서 탐색기 너비 조절 (두 번 누르면 기본 너비)"></div>
-
   <aside class="right">
     <div class="card">
       <div class="playlist-title-row"><h2>플레이리스트 (1채널 재생 송출)</h2>
@@ -1315,37 +1502,6 @@
         <button id="btnBulkLoop" title="모든 항목 연속 + 목록 전체 반복">전체 루프</button>
         <button id="btnSelExclude" title="목록에서 고른 항목을 재생에서 제외하거나, 제외된 항목을 다시 재생에 넣습니다 (재생/다음 버튼과 따로 동작)">⏭ 제외 / 해제</button>
       </div>
-      <label class="f">플레이리스트 저장 / 불러오기</label>
-      <div class="row" style="flex-wrap:wrap">
-        <input type="text" id="plName" placeholder="목록 이름" style="flex:1 1 120px">
-        <button id="btnPlSave">저장</button>
-        <select id="plList" style="flex:1 1 120px"></select>
-        <button id="btnPlLoad">불러오기</button>
-      </div>
-    </div>
-
-  </aside>
-  <aside class="explorer">
-    <div class="card">
-      <h2>📁 파일 탐색기</h2>
-      <div class="exbar" id="exBar" title="지금 보고 있는 폴더">
-        <span class="exfolder" id="exFolder">폴더를 고르세요</span>
-        <span class="excount" id="exCount"></span>
-      </div>
-      <ul id="explorerList" aria-label="폴더 안 파일 목록"></ul>
-      <div class="pathrow">
-        <button id="btnExplorerUp" title="상위 폴더">⬆ 상위</button>
-        <input type="text" id="folder" placeholder="폴더 경로 예: D:\영상" aria-label="탐색기 폴더 경로">
-        <button id="btnScan">이동</button>
-      </div>
-      <div class="toolrow" id="explorerShortcuts" aria-label="기본 폴더 바로가기"></div>
-      <input type="text" id="explorerSearch" placeholder="파일 이름 찾기" aria-label="파일 이름 찾기">
-      <div class="toolrow addrow">
-        <button class="primary" id="btnExplorerAdd">➕ 선택 파일 추가</button>
-        <button id="btnExplorerAddAll">폴더 파일 모두 추가</button>
-        <button id="btnExplorerRefresh">새로고침</button>
-      </div>
-      <div class="drop" id="drop">윈도우 탐색기에서 파일을 끌어다 플레이리스트나 여기에 놓아도 됩니다</div>
     </div>
   </aside>
 </main>
@@ -1609,7 +1765,7 @@
           들어 있는 경우가 많습니다. 예전에는 첫 트랙만 나가 L/R에 같은 소리가 났습니다.</div>
         <label class="f">모니터용 출력에 내보낼 화면</label>
         <select id="monitorSource">
-          <option value="program">프로그램 (방송 화면)</option>
+          <option value="program">프로그램 (동시 출력)</option>
           <option value="ch1">CH1 (녹화 신호)</option>
           <option value="ch2">CH2 (녹화 신호)</option>
         </select>
@@ -1622,7 +1778,9 @@
         </div>
         <div class="note"><b>SDI 실제 출력</b>은 재생 탭에서 재생 중인 화면을,
           <b>모니터용 출력</b>은 위에서 고른 화면(재생/녹화 입력)을 SDI로 내보냅니다.
-          다시 누르면 꺼집니다. 녹화를 시작하면 모니터용 출력은 자동으로 켜지고,
+          기본값은 <b>프로그램 (동시 출력)</b>이라 1번 SDI 송출을 켜면 2번 SDI도 같은
+          프로그램 화면이 함께 나갑니다(메인 + 예비/분배). 다시 누르면 꺼집니다.
+          녹화를 시작하면 모니터용 출력은 자동으로 켜지고,
           큰 미리보기 아래 CH1/CH2 버튼으로 내보낼 채널을 전환할 수 있습니다.</div>
       </div>
       <div class="card">
@@ -1823,6 +1981,21 @@ function fitChrome(){
   /* 탐색기 폴더 줄·목록이 플레이리스트 열 제목줄(plhead)과 같은 높이에서 시작하게 맞춘다 */
   const ph = document.querySelector("#pagePlay .plhead"), eb = $("exBar");
   if (ph && eb && ph.offsetHeight > 0) eb.style.minHeight = ph.offsetHeight + "px";
+  alignPlheadCols();
+}
+/* v1.9.3: 플레이리스트 열 제목줄(plhead)의 열 위치를 행(#list li)과 픽셀까지 맞춘다.
+   스크롤바 너비는 화면 배율(zoom)마다 달라서(15 → 12 → 10px) 실제 값으로 계산한다. */
+function alignPlheadCols(){
+  const head = document.querySelector("#pagePlay .plhead"), list = $("list");
+  if (!head || !list) return;
+  const li = list.querySelector("li");
+  const cs = li ? getComputedStyle(li) : null;
+  const bd = cs ? (parseFloat(cs.borderLeftWidth) || 0) : 1;
+  const pl = cs ? (parseFloat(cs.paddingLeft) || 0) : 10;
+  const pr = cs ? (parseFloat(cs.paddingRight) || 0) : 10;
+  const sb = list.offsetWidth - list.clientWidth;   // 스크롤바(거터) 너비
+  head.style.paddingLeft = (bd + pl) + "px";
+  head.style.paddingRight = (sb + bd + pr) + "px";
 }
 function fitUi(){
   const canZoom = !!(window.CSS && CSS.supports && CSS.supports("zoom", "1.2"));
@@ -1847,6 +2020,26 @@ const videoA = $("video");
 const videoB = $("videoB");
 let video = videoA;              // 지금 화면에 보이는(활성) 영상 요소
 function idleVideo(){ return video === videoA ? videoB : videoA; }
+/* v1.9.3: 미리보기 소리(PC 모니터링)만 켜고 끈다. 서버 1번 SDI 송출 소리와는 무관하다. */
+let previewMuted = false;
+function setPreviewMuted(on){
+  previewMuted = !!on;
+  if (video) video.muted = previewMuted;
+  const pp = $("progPreview"); if (pp) pp.muted = previewMuted;
+  const b = $("btnPreviewMute");
+  if (b) {
+    b.classList.toggle("muted", previewMuted);
+    b.setAttribute("aria-pressed", previewMuted ? "true" : "false");
+    b.textContent = previewMuted ? "🔇 음소거" : "🔊 소리";
+    b.title = previewMuted
+      ? "미리보기 소리를 켭니다 (PC 모니터링만 · 1번 SDI 송출 소리는 그대로)"
+      : "미리보기 소리를 끕니다 (PC 모니터링만 · 1번 SDI 송출 소리는 그대로)";
+  }
+}
+if ($("btnPreviewMute")) $("btnPreviewMute").onclick = e => {
+  e.preventDefault();
+  setPreviewMuted(!previewMuted);
+};
 let items = [];        // {path,name,duration,codec,width,height,excluded}
 let current = -1;
 let selected = -1;     // 목록에서 한 번 눌러 선택한 항목 (스킵하면 재생 제외)
@@ -1874,7 +2067,31 @@ function beginSeekGuard(){
   seekTimer = setTimeout(()=>{ seeking = false; }, 15000);  // 안전장치
 }
 function endSeekGuard(){ seeking = false; clearTimeout(seekTimer); }
-/* 재생 방식은 항목마다 선택: it.stopAfter=false 연속(기본), true 멈춤 */
+/* 재생 방식(방식 열): 버튼을 누르면 연속(↓) → 멈춤(■) → 반복(↻) → 연속 순으로 바뀐다.
+   it.stopAfter=true 멈춤(끝에서 마지막 화면 정지), it.loop=true 반복(이 항목만 처음부터 다시). */
+const ITEM_MODE_ICON = { cont: "↓", stop: "■", loop: "↻" };
+const ITEM_MODE_TITLE = {
+  cont: "연속 (다음 항목으로)",
+  stop: "이 항목 끝에서 멈춤 (마지막 화면 정지)",
+  loop: "반복"
+};
+function itemMode(it){
+  return it && it.loop ? "loop" : (it && it.stopAfter ? "stop" : "cont");
+}
+function cycleItemMode(i){
+  const it = items[i];
+  if (!it) return;
+  const m = itemMode(it);
+  const nxt = m === "cont" ? "stop" : m === "stop" ? "loop" : "cont";
+  it.stopAfter = nxt === "stop";
+  it.loop = nxt === "loop";
+  msg((i + 1) + "번 " + it.name + " : " + {
+    cont: "끝나면 다음 파일 연속 재생",
+    stop: "끝나면 마지막 화면에서 멈춤",
+    loop: "끝나면 이 항목을 처음부터 반복"
+  }[nxt]);
+  render();
+}
 
 function channelOf(it){
   if (it.channel) return it.channel;
@@ -2021,7 +2238,7 @@ function scheduledStarts(){
                      title: "이 클립이 시작된 시각 (현재 위치 기준)" };
     t = now + Math.max(0, segDur(cur()) - elapsed) / speed * 1000;
     startIdx = current + 1;
-    blocked = !!cur().stopAfter;
+    blocked = !!(cur().stopAfter || cur().loop);
     for (let i = 0; i < current; i++)
       out[i] = isExcluded(items[i])
         ? { text: "제외", blocked: true, title: "스킵으로 재생에서 제외된 항목" }
@@ -2040,7 +2257,7 @@ function scheduledStarts(){
     }
     out[i] = { text: fmtClock(t), title: "예정 시작 시각 (현재 시각 기준)" };
     t += segDur(items[i]) / speed * 1000;
-    if (items[i].stopAfter) blocked = true;
+    if (items[i].stopAfter || items[i].loop) blocked = true;
   }
   return out;
 }
@@ -2077,11 +2294,8 @@ function showCtxMenu(i, x, y){
   add(i === current ? "⏭ 스킵 (다음 파일로)"
       : excluded ? "⏭ 스킵 해제" : "⏭ 스킵 (재생에서 제외)",
       () => skipItem(i));
-  add(it.stopAfter ? "연속으로 바꾸기" : "멈춤으로 바꾸기", () => {
-    it.stopAfter = !it.stopAfter; render();
-    msg((i + 1) + "번 " + it.name + " : " +
-      (it.stopAfter ? "끝나면 다음 항목 스탠바이" : "끝나면 다음 파일 연속 재생"));
-  }, excluded);
+  add({ cont: "멈춤으로 바꾸기", stop: "반복으로 바꾸기", loop: "연속으로 바꾸기" }[itemMode(it)],
+      () => cycleItemMode(i), excluded);
   add("목록에서 빼기", () => {
     items.splice(i, 1);
     if (current > i) current--; else if (current === i) current = -1;
@@ -2129,9 +2343,9 @@ function render(){
       <div class="meta"><div class="name"></div>
       <div class="sub">${channelOf(it) ? '<span class="listch">CH'+channelOf(it)+'</span>' : ""}${it.width ? '<span class="dims">'+it.width+"×"+it.height+'</span>' : ""}${codecText ? (it.width ? '<span class="sep">·</span>' : "") + '<span class="codecmeta">' + codecText + '</span>' : ""}</div></div>
       <span class="durcell" title="${hasTrim(it) ? "구간 길이 (전체 " + fmt(it.duration) + ")" : ""}">${fmt(segDur(it))}</span><span class="startcell${starts[i] && starts[i].blocked ? " blocked" : ""}" title="${starts[i] ? starts[i].title : ""}">${starts[i] ? starts[i].text : "--:--:--"}</span>${st}
-      <button class="modebtn${it.stopAfter ? " stop" : ""}"
-        aria-pressed="${!!it.stopAfter}" ${isExcluded(it) ? "disabled" : ""}
-        title="${isExcluded(it) ? "재생에서 제외된 항목" : "누르면 연속/멈춤 전환"}">${it.stopAfter ? "멈춤" : "연속"}</button>
+      <button class="modebtn ${itemMode(it)}"
+        aria-pressed="${itemMode(it) !== "cont"}" aria-label="${ITEM_MODE_TITLE[itemMode(it)]}" ${isExcluded(it) ? "disabled" : ""}
+        title="${isExcluded(it) ? "재생에서 제외된 항목" : ITEM_MODE_TITLE[itemMode(it)] + " · 누르면 연속 → 멈춤 → 반복"}">${ITEM_MODE_ICON[itemMode(it)]}</button>
       <button class="del" title="목록에서 빼기">✕</button>
       <div class="trimline" title="재생 길이를 1초 단위로 조절 (누르면 바로 적용)">
         <span class="tlbl">길이</span>
@@ -2178,10 +2392,7 @@ function render(){
     modeBtn.addEventListener("click", e => {
       e.stopPropagation();
       li.draggable = true;
-      it.stopAfter = !it.stopAfter;
-      msg((i + 1) + "번 " + it.name + " : " +
-        (it.stopAfter ? "끝나면 다음 항목 첫 화면 스탠바이" : "끝나면 다음 파일 연속 재생"));
-      render();
+      cycleItemMode(i);
     });
     li.querySelectorAll(".trimstep").forEach(b => {
       guardButton(b);
@@ -2241,7 +2452,7 @@ function render(){
     ul.appendChild(li);
   });
   // 파일이 적거나 없어도 기본 칸이 채워져 보이게 빈 행을 채운다.
-  const MIN_PLAYLIST_ROWS = 8;
+  const MIN_PLAYLIST_ROWS = 10;
   for (let i = items.length; i < MIN_PLAYLIST_ROWS; i++) {
     const li = document.createElement("li");
     li.className = "empty-slot";
@@ -2292,10 +2503,13 @@ function render(){
   renderStandbyTag();
   $("nextBox").textContent = (standbyIdx >= 0 && standbyIdx === current && cur())
     ? "⏸ 재생 준비중: " + cur().name + " 첫 화면 대기 중 · 재생을 누르면 시작"
+    : (cur() && cur().loop)
+    ? "이 파일 끝나면 반복" + (nextItem ? " · 다음 파일: " + nextItem.name : "")
     : (cur() && cur().stopAfter)
-    ? "이 파일 끝나면 멈춤" + (nextItem ? " · 다음 파일: " + nextItem.name : "")
+    ? "이 파일 끝나면 마지막 화면에서 멈춤" + (nextItem ? " · 다음 파일: " + nextItem.name : "")
     : "다음 파일: " + (nextItem ? nextItem.name : "없음");
   $("nextBox").title = $("nextBox").textContent;
+  if (typeof alignPlheadCols === "function") alignPlheadCols();
 }
 
 /* 스트림 주소: 같은 주소를 브라우저가 캐시에서 재사용하면 처음부터 재생되는
@@ -2328,7 +2542,7 @@ function play(i, startAt, keepPaused){
   streamBase = 0;
   video._base = 0;
   streamEnd = it.trimEnd != null ? trimEnd(it) : null;
-  video.muted = false;
+  video.muted = previewMuted;
   video.classList.add("live");
   video.src = streamUrl(it, offset, (++streamSeq) + "-" + Date.now());
   video.playbackRate = Number($("speed").value);
@@ -2397,7 +2611,7 @@ function swapPlayback(i){
   streamBase = next._base || 0;
   $("nowTitle").textContent = it.name;
   $("nowTitle").title = it.name;
-  next.muted = false;
+  next.muted = previewMuted;
   next.playbackRate = Number($("speed").value) || 1;
   next.classList.add("live");     /* 새 화면을 위로 올린다 */
   video = next;                   /* 이후 상태·조작은 새 요소 기준 */
@@ -2534,6 +2748,17 @@ $("btnPlay").onclick = () => {
   }
   if (!video.src) play(current, offset);
   else if (!video.paused && !video.ended) { video.pause(); progCmd("pause"); }
+  else if (cur().stopAfter && (video.ended || atEndScreen())) {
+    /* 멈춤 항목이 마지막 화면에서 멈춘 뒤 ▶ 재생을 누르면 다음 항목부터 (없으면 처음부터) */
+    const nxt = nextPlayable(current);
+    if (nxt >= 0) { advanceTo(nxt); msg("다음 파일로: " + (nxt + 1) + "번 " + items[nxt].name); }
+    else if (loopMode === "all") {
+      const first = playableFrom(0, 1);
+      if (first >= 0) play(first);
+      else play(current);
+    } else play(current);
+    render();
+  }
   else { standbyIdx = -1; video.play(); progCmd("play"); render(); }
 };
 function stopPlayback(){
@@ -2571,24 +2796,28 @@ $("btnStandby").onclick = () => {
   cueStandby(i);
   progCmd("standby", { index: i });
 };
-/* 멈춤 항목은 스킵해도 다음 파일을 바로 재생하지 않고 끝 화면에서 멈춘다.
-   끝 화면에서 한 번 더 스킵하면 그때 다음 파일로 넘어간다 (수동 진행). */
+/* 멈춤 항목은 스킵해도 다음 파일을 바로 재생하지 않고 마지막 화면에서 멈춘다.
+   (v1.9.3: 다음 항목 첫 화면을 띄우던 것을 이 항목의 마지막 화면 프리즈로 바꿨다.)
+   마지막 화면에서 한 번 더 스킵하면 그때 다음 파일로 넘어간다 (수동 진행). */
 function pauseAtEndScreen(){
   const it = cur(); if (!it) return;
-  /* 끝 화면(블랙처럼 보임) 대신 다음 항목 첫 화면을 스탠바이로 띄운다 */
-  const nxtStandby = nextPlayable(current);
-  if (nxtStandby >= 0) { cueStandby(nxtStandby, "멈춤 항목이라"); return; }
   const end = trimEnd(it) != null ? trimEnd(it) : it.duration;
+  if (atEndScreen()) {
+    video.pause();
+    msg("멈춤 항목이라 마지막 화면에서 멈췄습니다. 다음 파일로 가려면 다음(⏭)을 누르세요.");
+    render();
+    return;
+  }
   if (!video.src || !end) {
     video.pause();
-    msg("멈춤 항목이라 끝 화면에서 멈췄습니다.");
+    msg("멈춤 항목이라 마지막 화면에서 멈췄습니다.");
     render();
     return;
   }
   play(current, Math.max(trimStart(it), end - 0.1));
   video.addEventListener("canplay", () => {
     video.pause();
-    msg("멈춤 항목이라 끝 화면에서 멈췄습니다. 다음 파일로 가려면 스킵을 한 번 더 누르세요.");
+    msg("멈춤 항목이라 마지막 화면에서 멈췄습니다. 다음 파일로 가려면 다음(⏭)을 누르세요.");
     render();
   }, { once:true });
 }
@@ -2602,11 +2831,12 @@ function atEndScreen(){
    (제외/해제는 플레이리스트의 '제외 / 해제' 버튼과 우클릭 메뉴에서만).
    단, 지금 항목이 멈춤이면 끝 화면에서 멈추고 바로 재생하지 않는다. */
 function nextItem(){
-  progCmd("next");   /* 서버(1번 SDI)도 다음 클립으로 */
   if (cur() && cur().stopAfter && video.src && !atEndScreen()) {
+    /* 멈춤 항목은 먼저 마지막 화면에서 멈추고, 한 번 더 누를 때 서버도 다음으로 간다 */
     pauseAtEndScreen();
     return;
   }
+  progCmd("next");   /* 서버(1번 SDI)도 다음 클립으로 */
   const nxt = nextPlayable(current);
   if (nxt >= 0) {
     const from = current;
@@ -2673,10 +2903,10 @@ renderLoopBtn();
 function bulkApply(mode){
   if (!items.length) { msg("플레이리스트에 파일이 없습니다."); return; }
   if (mode === "stop") {
-    items.forEach(it => it.stopAfter = true);
-    msg("전체 " + items.length + "개 항목을 멈춤으로 바꿨습니다. 각 파일이 끝나면 끝 화면에서 멈춥니다.");
+    items.forEach(it => { it.stopAfter = true; it.loop = false; });
+    msg("전체 " + items.length + "개 항목을 멈춤으로 바꿨습니다. 각 파일이 끝나면 마지막 화면에서 멈춥니다.");
   } else {
-    items.forEach(it => it.stopAfter = false);
+    items.forEach(it => { it.stopAfter = false; it.loop = false; });
     if (mode === "loop") {
       loopMode = "all";
       try { localStorage.setItem("playRecoderLoopMode", loopMode); } catch(e) {}
@@ -2783,7 +3013,7 @@ function bindPlayVideo(el){
   el.addEventListener("playing", () => {
     if (el !== video) return;
     endSeekGuard();
-    if (el.muted) el.muted = false;
+    el.muted = previewMuted;
   });
   el.addEventListener("seeked", () => { if (el === video) endSeekGuard(); });
   el.addEventListener("play", () => {
@@ -2801,19 +3031,19 @@ function bindPlayVideo(el){
     if (el !== video) return;
     if (seeking) return;
     if (cur() && cur().stopAfter) {
-      /* 블랙/끝 화면 대신 다음 항목 첫 화면을 재생 준비 상태로 미리 보여준다 */
-      const nxtStandby = nextPlayable(current);
-      if (nxtStandby >= 0) { releasePreload(); cueStandby(nxtStandby, "재생이 끝나"); return; }
+      /* v1.9.3: 다음 항목 첫 화면으로 넘기거나 블랙으로 떨어지지 않고,
+         이 항목의 마지막 화면을 그대로 잡고 멈춘다 (서버 ProgramPlayer는 end-hold) */
+      standbyIdx = -1;
       el.pause();
       $("pillPlay").textContent = "일시정지";
       $("pillPlay").classList.remove("onair");
       $("onairTag").classList.remove("on");
-      msg("재생이 끝나 멈췄습니다. 다음 파일이 없습니다.");
+      msg("멈춤 항목이라 마지막 화면에서 멈췄습니다. 다음 파일로 가려면 다음(⏭)을 누르세요.");
       render();
       return;
     }
-    if (loopMode === "one" && cur() && !isExcluded(cur())) {
-      play(current);   // 한 파일 반복: 구간 처음부터 다시
+    if ((loopMode === "one" || (cur() && cur().loop)) && cur() && !isExcluded(cur())) {
+      play(current);   // 한 파일 반복 / 이 항목 반복: 구간 처음부터 다시
       return;
     }
     const nxt = nextPlayable(current);
@@ -3487,7 +3717,7 @@ function progSyncSoon(){
     progCmd("load", { items: items.map(it => ({
       path: it.path, name: it.name, duration: it.duration || 0,
       trimStart: it.trimStart || 0, trimEnd: it.trimEnd == null ? null : it.trimEnd,
-      stopAfter: !!it.stopAfter, excluded: !!it.excluded })) });
+      stopAfter: !!it.stopAfter, loop: !!it.loop, excluded: !!it.excluded })), current });
   }, 400);
 }
 function fmtProgTime(v){ return fmt(Number(v) || 0); }
@@ -3502,6 +3732,7 @@ function renderProgState(st){
   $("oaState").textContent = st.onair ? "● ON AIR" : "● 송출 꺼짐";
   $("oaMode").textContent = modeName;
   $("oaItem").textContent = st.item ? ("CH1 " + st.item) : "재생 준비";
+  $("oaItem").title = st.item || "";
   $("oaTime").textContent = fmtProgTime(st.position) + " / " + fmtProgTime(st.duration)
     + (st.duration ? (" · 남은 " + fmtProgTime(st.remain)) : "");
   $("oaNext").textContent = st.next ? ("다음 " + st.next) : "";
@@ -3526,6 +3757,7 @@ function startProgPreview(){
   if (!el) return;
   progPreviewing = true;
   $("playVideoBox").classList.add("progmon");
+  el.muted = previewMuted;    /* 미리보기 소리 토글 상태를 그대로 따른다 (송출과 무관) */
   el.src = "/api/program/preview?t=" + Date.now();
   el.play().catch(()=>{});
   msg("미리보기는 1번 SDI로 나가는 방송 화면입니다 (지연 약 0.2초).");
@@ -3876,6 +4108,11 @@ async function refreshPlaylists(){
   const r = await fetch("/api/playlist/list");
   const d = await r.json();
   const sel = $("plList"); sel.innerHTML = "";
+  if (!d.playlists.length) {
+    const none = document.createElement("option");
+    none.value = ""; none.textContent = "(저장된 목록 없음)";
+    sel.appendChild(none);
+  }
   d.playlists.forEach(n => {
     const o = document.createElement("option");
     o.value = n; o.textContent = n; sel.appendChild(o);
@@ -3887,7 +4124,7 @@ $("btnPlSave").onclick = async () => {
   const r = await fetch("/api/playlist/save", { method:"POST",
     headers:{"Content-Type":"application/json"},
     body:JSON.stringify({ name, paths:items.map(x=>x.path),
-      items:items.map(x=>({ path:x.path, stopAfter:!!x.stopAfter, excluded:!!x.excluded, trimStart:trimStart(x), trimEnd:(x.trimEnd != null ? x.trimEnd : null) })) }) });
+      items:items.map(x=>({ path:x.path, stopAfter:!!x.stopAfter, loop:!!x.loop, excluded:!!x.excluded, trimStart:trimStart(x), trimEnd:(x.trimEnd != null ? x.trimEnd : null) })) }) });
   const d = await r.json(); msg(d.message); refreshPlaylists();
 };
 $("btnPlLoad").onclick = async () => {
@@ -4250,79 +4487,95 @@ function stopPreview(ch){
   };
 });
 
-/* 재생 탭 3단 너비 조절: 경계 2곳을 끌어서 플레이리스트·탐색기 너비 변경,
-   미리보기는 나머지. 너비는 %로 저장되고, 두 번 누르면 기본 너비로 돌아간다. */
+/* 재생 탭 2단 너비 조절: 경계를 끌어서 왼쪽 플레이리스트 너비를 바꾼다 (오른쪽 미리보기·조작은 나머지).
+   너비는 %로 저장되고, 두 번 누르면 기본 너비(58%)로 돌아간다. */
 (function(){
-  const KEY = "playRecoderColWidths";
-  const DEF = { c1:36, c2:24 };
-  const LIM = { c1:[24,48], c2:[16,36] };
-  const MAX_SUM = 66;                 // 미리보기 최소 너비 확보
-  let w = { ...DEF };
+  const KEY = "playRecoderColWidths";   /* v1.9.2까지의 3단 값({c1,c2})은 버리고 2단 값({pl})만 쓴다 */
+  const DEF = 58, MIN = 42, MAX = 70;
+  let pl = DEF;
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) || "null");
-    if (saved) w = { c1:Number(saved.c1), c2:Number(saved.c2) };
-    else {                            // 옛 플레이리스트 비율 이어받기
-      const old = parseFloat(localStorage.getItem("playRecoderListRatio"));
-      if (old >= LIM.c1[0] && old <= LIM.c1[1]) w.c1 = old;
-    }
+    if (saved && Number(saved.pl) >= MIN && Number(saved.pl) <= MAX) pl = Number(saved.pl);
   } catch(e) {}
-  function clamp(){
-    for (const k of ["c1","c2"]) {
-      if (!(w[k] >= LIM[k][0] && w[k] <= LIM[k][1])) w[k] = DEF[k];
-    }
-    if (w.c1 + w.c2 > MAX_SUM) w.c2 = Math.max(LIM.c2[0], MAX_SUM - w.c1);
-  }
+  const sp = document.querySelector("#pagePlay .splitter1");
   function apply(save){
-    clamp();
-    document.documentElement.style.setProperty("--col1", w.c1 + "%");
-    document.documentElement.style.setProperty("--col2", w.c2 + "%");
-    document.querySelectorAll("#pagePlay .splitter").forEach(sp =>
-      sp.setAttribute("aria-valuenow", Math.round(w["c" + sp.dataset.col])));
-    if (save) localStorage.setItem(KEY, JSON.stringify(w));
+    pl = Math.min(MAX, Math.max(MIN, pl));
+    document.documentElement.style.setProperty("--col1", pl + "%");
+    if (sp) sp.setAttribute("aria-valuenow", Math.round(pl));
+    if (save) try { localStorage.setItem(KEY, JSON.stringify({ pl: Math.round(pl * 10) / 10 })); } catch(e) {}
   }
   apply(false);
-  document.querySelectorAll("#pagePlay .splitter").forEach(sp => {
-    const col = "c" + sp.dataset.col;
-    sp.setAttribute("aria-label",
-      sp.dataset.col === "1" ? "플레이리스트 너비 조절" : "탐색기 너비 조절");
-    sp.addEventListener("pointerdown", e => {
-      e.preventDefault();
-      sp.setPointerCapture(e.pointerId);
-      sp.classList.add("dragging");
-      document.body.classList.add("splitting");
-      const main = sp.closest("main");
-      const move = ev => {
-        const r = main.getBoundingClientRect();
-        const inner = r.width - 28;               // 좌우 padding 14px씩
-        const at = (ev.clientX - r.left - 14) / inner * 100;
-        if (col === "c1") w.c1 = at;
-        else w.c2 = at - w.c1 - 14 / inner * 100; // 첫 경계 손잡이 폭 제외
-        w[col] = Math.min(LIM[col][1], Math.max(LIM[col][0], w[col]));
-        if (w.c1 + w.c2 > MAX_SUM) w[col] = MAX_SUM - (col === "c1" ? w.c2 : w.c1);
-        apply(false);
-      };
-      const up = () => {
-        sp.classList.remove("dragging");
-        document.body.classList.remove("splitting");
-        sp.removeEventListener("pointermove", move);
-        sp.removeEventListener("pointerup", up);
-        sp.removeEventListener("pointercancel", up);
-        apply(true);
-      };
-      sp.addEventListener("pointermove", move);
-      sp.addEventListener("pointerup", up);
-      sp.addEventListener("pointercancel", up);
-    });
-    sp.addEventListener("dblclick", () => { w = { ...DEF }; apply(true); });
-    sp.addEventListener("keydown", e => {
-      const d = e.key === "ArrowLeft" ? -2 : e.key === "ArrowRight" ? 2 : 0;
-      if (!d) return;
-      w[col] = Math.min(LIM[col][1], Math.max(LIM[col][0], w[col] + d));
-      if (w.c1 + w.c2 > MAX_SUM) w[col] = MAX_SUM - (col === "c1" ? w.c2 : w.c1);
-      apply(true); e.preventDefault();
-    });
+  if (!sp) return;
+  sp.setAttribute("aria-label", "플레이리스트 너비 조절");
+  sp.addEventListener("pointerdown", e => {
+    e.preventDefault();
+    sp.setPointerCapture(e.pointerId);
+    sp.classList.add("dragging");
+    document.body.classList.add("splitting");
+    const main = sp.closest("main");
+    const move = ev => {
+      const r = main.getBoundingClientRect();
+      const cs = getComputedStyle(main);
+      const padL = parseFloat(cs.paddingLeft) || 0, padR = parseFloat(cs.paddingRight) || 0;
+      const inner = r.width - padL - padR;
+      if (inner > 0) pl = (ev.clientX - r.left - padL) / inner * 100;
+      apply(false);
+    };
+    const up = () => {
+      sp.classList.remove("dragging");
+      document.body.classList.remove("splitting");
+      sp.removeEventListener("pointermove", move);
+      sp.removeEventListener("pointerup", up);
+      sp.removeEventListener("pointercancel", up);
+      apply(true);
+    };
+    sp.addEventListener("pointermove", move);
+    sp.addEventListener("pointerup", up);
+    sp.addEventListener("pointercancel", up);
+  });
+  sp.addEventListener("dblclick", () => { pl = DEF; apply(true); });
+  sp.addEventListener("keydown", e => {
+    const d = e.key === "ArrowLeft" ? -2 : e.key === "ArrowRight" ? 2 : 0;
+    if (!d) return;
+    pl += d; apply(true); e.preventDefault();
   });
 })();
+
+/* v1.9.3: 오른쪽 아래 도구 — PC 파일 고르기 · 파일 탐색기 드로어 · 녹화 폴더 */
+function openExplorerDrawer(folder){
+  if (folder) explore(folder);
+  const d = $("exDrawer");
+  if (!d) return;
+  d.classList.add("on");
+  d.setAttribute("aria-hidden", "false");
+}
+function closeExplorerDrawer(){
+  const d = $("exDrawer");
+  if (!d) return;
+  d.classList.remove("on");
+  d.setAttribute("aria-hidden", "true");
+}
+function recFolderOfShortcuts(){
+  const list = (typeof explorerData !== "undefined" && explorerData && explorerData.shortcuts) || [];
+  const rec = list.find(sc => /녹화|recordings/i.test(sc.name) || /recordings/i.test(sc.path)) || list[0];
+  return rec ? rec.path : "";
+}
+if ($("btnOpenExplorer")) $("btnOpenExplorer").onclick = () => openExplorerDrawer();
+if ($("btnRecFolder")) $("btnRecFolder").onclick = () => openExplorerDrawer(recFolderOfShortcuts());
+if ($("btnExplorerClose")) $("btnExplorerClose").onclick = closeExplorerDrawer;
+if ($("btnPickFiles")) $("btnPickFiles").onclick = e => {
+  e.preventDefault();
+  const inp = $("plFilePick");
+  if (inp) inp.click();
+};
+if ($("plFilePick")) $("plFilePick").addEventListener("change", e => {
+  const files = [...(e.target.files || [])];
+  e.target.value = "";
+  if (files.length) addOsFiles(files, items.length);
+});
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && $("exDrawer") && $("exDrawer").classList.contains("on")) closeExplorerDrawer();
+});
 /* 녹화·하이퍼덱 탭 2단 너비 조절: 경계를 끌어서 좌우 너비 변경,
    너비는 %로 저장되고 두 번 누르면 기본 너비로 돌아간다. */
 function makeTwoColSplitter(splitterId, varName, key, def, lim, label){

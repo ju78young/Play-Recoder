@@ -437,19 +437,32 @@ def test_record_layout_and_thumbnail_markup():
     assert '.thumbcodec' not in html
     assert 'class="codecmeta"' in html
     assert '"/thumbnail?path="' in html
-    # 재생 탭 3단 순서: 플레이리스트 → 파일 탐색기 → 미리보기
-    assert '플레이리스트 | 파일 탐색기 | 미리보기' in html
-    assert html.index("#pagePlay .right") < html.index("#pagePlay .explorer")
-    assert html.index("#pagePlay .explorer") < html.index("#pagePlay .left")
-    # 재생 방식은 항목마다 연속/멈춤 선택, 멈춤은 끝 화면 일시정지
+    # v1.9.3 재생 탭 2단: 왼쪽 플레이리스트(.right, 58%) | 오른쪽 미리보기·조작(.left, 나머지)
+    # (HTML은 예전 이름 그대로 .left가 먼저 오지만 CSS order·grid-column으로 자리를 바꾼다)
+    assert ("#pagePlay.on{display:grid;grid-template-columns:minmax(430px,var(--col1,58%)) 14px minmax(400px,1fr);") in html
+    assert "#pagePlay .right{order:1;grid-column:1;" in html
+    assert "#pagePlay .splitter1{order:2;grid-column:2;display:flex}" in html
+    assert "#pagePlay .left{order:3;grid-column:3;" in html
+    # 파일 탐색기는 3번째 단이 아니라 오른쪽 패널 위로 열리는 서랍(.exdrawer)이다
+    assert 'class="exdrawer" id="exDrawer"' in html
+    assert "#pagePlay .exdrawer{position:absolute;inset:0;z-index:30;display:none}" in html
+    assert "#pagePlay .exdrawer.on{display:block}" in html
+    assert html.index('<div class="exdrawer" id="exDrawer"') < html.index('<div class="splitter splitter1"')
+    # v1.9.3: 재생 방식은 항목마다 연속(↓)·멈춤(■)·반복(↻) 아이콘 버튼, 누르면 세 가지가 돌아간다
     assert 'class="modebtn' in html
-    assert "it.stopAfter = !it.stopAfter" in html
+    assert "function cycleItemMode(i)" in html
+    assert 'it.stopAfter = nxt === "stop";' in html
+    assert 'it.loop = nxt === "loop";' in html
     assert "cur() && cur().stopAfter" in html
     assert "video.pause();" in html
-    # 3단 너비는 경계 2곳을 끌어서 조절
+    # v1.9.3: 2단 너비는 경계 1곳(.splitter1)만 끌어서 왼쪽 플레이리스트 42~70%(기본 58%)를 조절
     assert 'class="splitter splitter1" data-col="1"' in html
-    assert 'class="splitter splitter2" data-col="2"' in html
+    assert 'class="splitter splitter2"' not in html
+    assert 'data-col="2"' not in html
     assert "playRecoderColWidths" in html
+    assert "const DEF = 58, MIN = 42, MAX = 70;" in html
+    assert 'document.documentElement.style.setProperty("--col1", pl + "%");' in html
+    assert "localStorage.setItem(KEY, JSON.stringify({ pl: Math.round(pl * 10) / 10 }));" in html
     # 재생 버튼 하나(재생/일시정지 토글) + 다음 파일 스킵, 별도 일시정지 버튼 없음
     assert 'id="btnPause"' not in html
     assert 'id="btnSkip"' in html and "스킵" in html
@@ -627,23 +640,29 @@ def test_updater_windows_script_replaces_locked_exe():
 
 def test_playlist_over_eight_and_column_heights():
     html = (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
-    # 8칸은 빈 칸 채우기일 뿐 상한이 아니다
-    assert "MIN_PLAYLIST_ROWS = 8" in html
+    # v1.9.3: 기본 빈 칸은 10칸(한 화면에 9~11행)일 뿐 상한이 아니다 — 10개를 넘어도 스크롤로 계속 쌓인다
+    assert "const MIN_PLAYLIST_ROWS = 10;" in html
+    assert "for (let i = items.length; i < MIN_PLAYLIST_ROWS; i++) {" in html
+    assert 'li.className = "empty-slot";' in html
     # 폴더 파일 모두 추가도 같은 파일 다시 넣기 허용 (5개에서 멈추지 않게)
     assert "const have = new Set(items.map" not in html
     assert "d.files.forEach(f => items.push(f))" in html
     # 넣은 파일이 보이게 목록 스크롤
     assert "function scrollListTo(i)" in html
-    # 3단 높이: 손잡이가 행을 밀어내지 않고 행 높이를 고정한다
+    # 2단 높이: 손잡이가 행을 밀어내지 않고 행 높이를 고정한다
     assert "grid-template-rows:minmax(0,1fr)" in html
     assert "#pagePlay .splitter{height:auto" in html
+    assert "height:calc(var(--refh) - var(--chrome) - 10px);min-height:560px;" in html
+    assert "#pagePlay #list{flex:1 1 auto;height:auto;max-height:none;min-height:140px;margin-top:0}" in html
 
 
 def test_skip_on_stop_item_pauses_at_end_screen():
     html = (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
     assert "function pauseAtEndScreen()" in html
     assert "cur().stopAfter && video.src && !atEndScreen()" in html
-    assert "멈춤 항목이라 끝 화면에서 멈췄습니다" in html
+    # v1.9.3: 다음 항목 첫 화면 대신 이 항목의 마지막 화면을 프리즈로 잡고 멈춘다
+    assert "멈춤 항목이라 마지막 화면에서 멈췄습니다" in html
+    assert "cueStandby(nxtStandby" not in html
 
 
 def test_app_icon_files_and_screen_display():
@@ -720,8 +739,9 @@ def test_bulk_continuous_stop_loop():
     assert 'id="btnBulkStop"' in html
     assert 'id="btnBulkLoop"' in html
     assert "function bulkApply(mode)" in html
-    assert "items.forEach(it => it.stopAfter = true)" in html
-    assert "items.forEach(it => it.stopAfter = false)" in html
+    # v1.9.3: 항목별 반복(loop)도 함께 지워 연속·멈춤이 확실히 적용되게
+    assert "items.forEach(it => { it.stopAfter = true; it.loop = false; })" in html
+    assert "items.forEach(it => { it.stopAfter = false; it.loop = false; })" in html
 
 
 def test_standby_and_context_menu():
@@ -729,8 +749,10 @@ def test_standby_and_context_menu():
     assert "function cueStandby(i, why)" in html
     assert "standbyIdx" in html
     assert 'id="standbyTag"' in html
-    # 멈춤 종료/스킵 시 다음 항목 스탠바이
-    assert html.count("cueStandby(nxtStandby") >= 2
+    # v1.9.3: 멈춤 항목이 끝나면 다음 항목 첫 화면이 아니라 이 항목의 마지막 화면에서 멈춘다
+    assert "cueStandby(nxtStandby" not in html
+    assert "standbyIdx = -1;\n      el.pause();" in html
+    assert "멈춤 항목이라 마지막 화면에서 멈췄습니다" in html
     # 우클릭 메뉴: 스탠바이·스킵
     assert 'addEventListener("contextmenu"' in html
     assert "function showCtxMenu(i, x, y)" in html
@@ -782,9 +804,9 @@ def _index_html():
     return (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
 
 
-def test_app_version_is_1_9_2():
-    assert server.APP_VERSION == "1.9.2"
-    assert 'PLAYRECODER_VERSION", "1.9.2"' in (
+def test_app_version_is_1_9_3():
+    assert server.APP_VERSION == "1.9.3"
+    assert 'PLAYRECODER_VERSION", "1.9.3"' in (
         Path(server.BASE) / "server.py").read_text(encoding="utf-8")
 
 
@@ -1025,7 +1047,13 @@ def test_v183_next_prev_never_clear_excluded():
 def test_v183_playlist_top_standby_red_and_sel_exclude():
     html = _index_html()
     play = _section(html, 'id="pagePlay"', 'id="pageRec"')
-    playlist = _section(play, '<div class="playlist-title-row">', 'id="plName"')
+    # v1.9.3: 플레이리스트 카드는 왼쪽 단(.right)이고 저장/불러오기(plName)는
+    # 오른쪽 미리보기 카드의 .playtools로 옮겼으므로 카드 끝(</aside>)까지 자른다
+    playlist = _section(play, '<div class="playlist-title-row">', '</aside>')
+    assert 'id="plName"' not in playlist
+    assert 'id="btnPlSave"' not in playlist
+    tools = _section(play, 'class="playtools" id="playTools"', 'id="exDrawer"')
+    assert 'id="plName"' in tools and 'id="btnPlSave"' in tools and 'id="btnPlLoad"' in tools
     # 플레이리스트 카드 상단 헤더 줄에 스탠바이 버튼 (v1.8.4: 아래 따로 줄을 없앴다)
     assert 'id="btnStandby"' in playlist
     assert "class=\"plstandby\"" not in playlist
@@ -2225,6 +2253,197 @@ def test_v192_play_card_fits_1600x900_and_keeps_onair_bar():
     assert '$("nextBox").title = $("nextBox").textContent;' in html
     assert '$("nowTitle").title = it.name;' in html
     assert html.count('$("nowTitle").title = it.name;') >= 2
+
+
+# ==========================================================================
+# v1.9.3: 2단 레이아웃 · 미리보기 소리 토글 · 방식 아이콘/반복 · 멈춤 프리즈 · 1·2번 SDI 동시 출력
+# ==========================================================================
+
+def test_v193_drawer_and_preview_tools_never_touch_playback():
+    """탐색기 서랍 열기/닫기와 파일 추가 버튼은 재생·송출(ProgramPlayer) 명령을 보내지 않는다."""
+    html = _index_html()
+    open_fn = _section(html, "function openExplorerDrawer(folder){", "\nfunction closeExplorerDrawer(){")
+    close_fn = _section(html, "function closeExplorerDrawer(){", "\nfunction recFolderOfShortcuts(){")
+    for fn in (open_fn, close_fn):
+        for bad in ("video.pause", "video.play", "progCmd", "stopPreview", "releasePreload", "fetch("):
+            assert bad not in fn, bad
+    assert 'd.classList.add("on")' in open_fn
+    assert 'd.classList.remove("on")' in close_fn
+    # 드로어는 오른쪽 패널 위에 겹쳐 열리므로 왼쪽 플레이리스트와 재생 화면은 그대로다
+    assert "#pagePlay .exdrawer{position:absolute;inset:0;z-index:30;display:none}" in html
+    tools = _section(html, 'class="playtools" id="playTools"', 'id="exDrawer"')
+    for bid in ("btnPickFiles", "btnOpenExplorer", "btnRecFolder", "plName", "plFilePick"):
+        assert f'id="{bid}"' in tools, bid
+    # 목록에 파일을 넣을 때는 지금 재생 항목(current)을 잃지 않는다
+    add_fn = _section(html, "async function addExplorerFiles(paths, index){", "\nfunction renderExplorer(){")
+    assert "if (playingItem) current = items.indexOf(playingItem);" in add_fn
+    add_os = _section(html, "async function addOsFiles(files, index){", "\nfunction scrollListTo(i){")
+    assert "if (playingItem) current = items.indexOf(playingItem);" in add_os
+
+
+def test_v193_mode_icons_big_bold_and_cycle():
+    html = _index_html()
+    assert 'const ITEM_MODE_ICON = { cont: "↓", stop: "■", loop: "↻" };' in html
+    assert 'cont: "연속 (다음 항목으로)"' in html
+    assert 'stop: "이 항목 끝에서 멈춤 (마지막 화면 정지)"' in html
+    assert 'loop: "반복"' in html
+    assert "function itemMode(it)" in html
+    assert 'const nxt = m === "cont" ? "stop" : m === "stop" ? "loop" : "cont";' in html
+    # 크고 굵게: 20px·800, 최소 44×36
+    assert "font-size:20px;font-weight:800;line-height:1;border-radius:8px" in html
+    assert "min-width:44px;min-height:36px;height:36px" in html
+    assert "#pagePlay #list .modebtn.loop{" in html
+    # 항목별 반복은 서버 ProgramPlayer로도 간다
+    assert "stopAfter: !!it.stopAfter, loop: !!it.loop, excluded: !!it.excluded" in html
+    assert 'loop:!!x.loop, excluded:!!x.excluded' in html
+    # 예정 시작 시각은 반복 항목 뒤도 확정할 수 없다
+    assert "blocked = !!(cur().stopAfter || cur().loop);" in html
+    assert "if (items[i].stopAfter || items[i].loop) blocked = true;" in html
+
+
+def test_v193_preview_mute_toggles_only_video_muted():
+    html = _index_html()
+    assert 'id="btnPreviewMute"' in html and ">🔊 소리</button>" in html
+    assert "let previewMuted = false;" in html
+    fn = _section(html, "function setPreviewMuted(on){", '\nif ($("btnPreviewMute"))')
+    assert "previewMuted = !!on;" in fn
+    assert "video.muted = previewMuted;" in fn
+    assert '$("progPreview")' in fn and "pp.muted = previewMuted" in fn
+    assert 'b.textContent = previewMuted ? "🔇 음소거" : "🔊 소리";' in fn
+    for bad in ("progCmd", "fetch(", "PROGRAM", ".volume"):
+        assert bad not in fn, bad
+    # 재생 시작·전환·재생 중에도 토글 상태를 지킨다 (다시 false로 덮어쓰지 않는다)
+    assert "video.muted = previewMuted;" in html
+    assert "next.muted = previewMuted;" in html
+    assert "el.muted = previewMuted;" in html
+    assert "video.muted = false;" not in html
+    assert "next.muted = false;" not in html
+    # 버튼은 미리보기 상자 안 오른쪽 아래에 겹쳐 놓는다 (레이아웃 높이 변화 없음)
+    assert "#pagePlay .videobox .prevMuteBtn{position:absolute;right:8px;bottom:8px;z-index:8;" in html
+
+
+def test_v193_program_stop_holds_last_frame_and_play_goes_next():
+    """멈춤 항목이 끝나면 블랙이 아니라 마지막 화면을 잡고(소리는 무음) 멈춘다.
+    ▶ 재생을 누르면 다음 항목으로 가고, 명시적 ■ 정지는 예전처럼 블랙+정지."""
+    _program_reset()
+    folder = _tmpdir()
+    try:
+        a = _make_clip(folder, "a.mp4", 2)
+        b = _make_clip(folder, "b.mp4", 2, 660)
+        server.PROGRAM.load([{"path": a, "stopAfter": True}, {"path": b}])
+        assert server.PROGRAM.play()[0]
+        time.sleep(3.0)          # a(2초)가 끝나 end-hold에 들어갈 시간
+        st = server.PROGRAM.status()
+        assert st["mode"] == "end-hold", st
+        assert st["current"] == 0 and st["item"] == "a.mp4"
+        _, frame, audio = server.PROGRAM.bus.peek()
+        assert frame != server._black_frame(server.PROGRAM.std), "멈춤인데 블랙이 나왔다"
+        assert audio.count(0) == len(audio), "멈춤이면 소리는 무음이어야 한다"
+        f1 = server.PROGRAM.bus.peek()[1]
+        time.sleep(0.4)
+        assert server.PROGRAM.bus.peek()[1] == f1, "마지막 화면이 유지되지 않는다"
+        # ▶ 재생 → 다음 항목으로 이어 간다
+        assert server.PROGRAM.play()[0]
+        time.sleep(0.4)
+        st = server.PROGRAM.status()
+        assert st["mode"] == "play" and st["current"] == 1 and st["item"] == "b.mp4"
+        # 명시적 ■ 정지는 여전히 블랙 + 무음
+        assert server.PROGRAM.stop()[0]
+        time.sleep(0.15)
+        _, frame, audio = server.PROGRAM.bus.peek()
+        assert frame == server._black_frame(server.PROGRAM.std)
+        assert audio.count(0) == len(audio)
+    finally:
+        _program_reset()
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_v193_program_per_item_loop_repeats_same_clip():
+    _program_reset()
+    folder = _tmpdir()
+    try:
+        a = _make_clip(folder, "a.mp4", 3)
+        b = _make_clip(folder, "b.mp4", 3, 660)
+        server.PROGRAM.load([{"path": a, "loop": True}, {"path": b}])
+        server.PROGRAM.goto(0, 0, True)
+        time.sleep(1.2)
+        before = server.PROGRAM.status()["position"]
+        assert before > 0.7
+        server.PROGRAM._advance()      # 클립 끝 도달 시점
+        time.sleep(0.5)
+        st = server.PROGRAM.status()
+        assert st["current"] == 0 and st["item"] == "a.mp4", st
+        assert st["mode"] == "play"
+        assert st["position"] < before, "반복인데 처음부터 다시 시작하지 않았다"
+    finally:
+        _program_reset()
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_v193_program_load_keeps_playing_when_item_index_shifts():
+    """재생 중 앞쪽에 파일을 끼워 넣어 번호가 밀려도 ProgramPlayer가 멈추지 않는다."""
+    _program_reset()
+    folder = _tmpdir()
+    try:
+        a = _make_clip(folder, "a.mp4", 3)
+        b = _make_clip(folder, "b.mp4", 3, 660)
+        x = _make_clip(folder, "x.mp4", 3, 880)
+        server.PROGRAM.load([{"path": a}, {"path": b}])
+        server.PROGRAM.goto(1, 0, True)
+        time.sleep(0.6)
+        before = server.PROGRAM.status()
+        assert before["mode"] == "play" and before["current"] == 1
+        # 0번 자리에 x를 끼워 넣음 → 조작기의 현재 항목은 2번으로 밀림
+        server.PROGRAM.load([{"path": x}, {"path": a}, {"path": b}], current=2)
+        time.sleep(0.4)
+        st = server.PROGRAM.status()
+        assert st["mode"] == "play", st
+        assert st["current"] == 2 and st["item"] == "b.mp4"
+        assert st["position"] > before["position"] + 0.2
+        # 조작기가 다른 파일을 가리키면(같은 파일이 아님) 예전처럼 정지
+        server.PROGRAM.load([{"path": x}, {"path": x}, {"path": a}, {"path": b}], current=0)
+        st = server.PROGRAM.status()
+        assert st["mode"] == "stop"
+    finally:
+        _program_reset()
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_v193_dual_program_sdi_output_default_and_simultaneous():
+    """2번 SDI(MonitorOut) 기본 소스는 program(프로그램 동시 출력)이고,
+    1번 SDI 송출을 켜면 두 출력이 같은 프로그램 SDI를 동시에 내보낸다."""
+    assert server.DEFAULT_SETTINGS["monitor_source"] == "program"
+    assert server.MONITOR.SOURCES == ("program", "ch1", "ch2")
+    html = _index_html()
+    assert html.count('<option value="program">프로그램 (동시 출력)</option>') >= 2
+    assert '<option value="ch1">CH1 (녹화 신호)</option>' in html
+    assert '<option value="ch2">CH2 (녹화 신호)</option>' in html
+    assert "2번 SDI도 같은 프로그램 화면을 동시에 내보냅니다" in (
+        Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    _program_reset()
+    old_settings = server.SETTINGS_FILE
+    folder = _tmpdir()
+    try:
+        server.SETTINGS_FILE = Path(folder) / "settings.json"
+        server.save_settings({"port_play_out": "__test__", "port_monitor_out": "__test__",
+                              "monitor_source": "program"})
+        clip = _make_clip(folder, "a.mp4", 3)
+        server.PROGRAM.load([{"path": clip}])
+        ok, msg = server.program_onair(True)
+        assert ok, msg
+        assert server.PROGRAM_OUT.running and server.MONITOR.status()["running"]
+        assert server.MONITOR.status()["source"] == "program"
+        assert server.PROGRAM.play()[0]
+        time.sleep(1.0)
+        assert server.PROGRAM_OUT.status()["written"] > 5
+        assert server.MONITOR.status()["frames"] > 5
+        assert server.PROGRAM_OUT.std == server.MONITOR.std   # 같은 SDI 규격(1080i59.94)
+        ok, msg = server.program_onair(False)
+        assert ok and not server.PROGRAM_OUT.running and not server.MONITOR.status()["running"]
+    finally:
+        _program_reset()
+        server.SETTINGS_FILE = old_settings
+        server.shutil.rmtree(folder, ignore_errors=True)
 
 
 if __name__ == "__main__":
