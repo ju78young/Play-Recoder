@@ -3083,8 +3083,9 @@ class ProgramPlayer:
         stale = False
         if mode == "play" and item:
             dec = self.decoders.get(active)
-            if dec is None:
-                dec = self._open_decoder(start_idx, start_pos, active)
+            # 디코더는 상태를 바꾸는 쪽(재생·이동·TAKE)이 연다. 시계 스레드가
+            # 여기서 직접 열면 느린 PC에서 오래 막혀 시계가 밀리고, 동시에
+            # 열린 디코더가 서로 덮어써 샌다. 아직 없으면 지난 화면을 유지한다.
             if dec is not None:
                 frame = dec.take_frame(0.02)
                 # 그사이 다음/이전/탐색으로 상태가 바뀌었으면 옛 클립 프레임을
@@ -3233,14 +3234,19 @@ class ProgramPlayer:
         if not ok:
             self._set_alert(f"{item.get('name', '')} 디코더 실패: {err}")
             with self.lock:
-                self.decoders[slot] = None
-                self._state_seq += 1
+                if self.decoders.get(slot) is old or self.decoders.get(slot) is None:
+                    self.decoders[slot] = None
+                    self._state_seq += 1
             return None
         with self.lock:
+            prev = self.decoders.get(slot)
             self.decoders[slot] = dec
             if not prewarm:
                 self.active = slot
                 self._state_seq += 1
+        # 그사이 다른 곳이 넣은 디코더가 있으면 멈춰 샌 프로세스가 없게 한다
+        if prev is not None and prev is not dec and prev is not old:
+            prev.stop()
         return dec
 
     def _maybe_preload(self):
