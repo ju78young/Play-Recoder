@@ -814,9 +814,9 @@ def _index_html():
     return (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
 
 
-def test_app_version_is_2_1_2():
-    assert server.APP_VERSION == "2.1.2"
-    assert 'PLAYRECODER_VERSION", "2.1.2"' in (
+def test_app_version_is_2_1_3():
+    assert server.APP_VERSION == "2.1.3"
+    assert 'PLAYRECODER_VERSION", "2.1.3"' in (
         Path(server.BASE) / "server.py").read_text(encoding="utf-8")
 
 
@@ -2253,7 +2253,7 @@ def test_v201_play_card_fits_without_scroll_and_onair_bar_is_one_row():
     """재생 탭 오른쪽 카드: 송출 띠는 한 줄(상태·시각·송출 끄기)이고,
     1600×900·125% 배율에서도 카드 안의 저장/불러오기까지 다 들어온다."""
     html = _index_html()
-    assert ("#pagePlay .onairbar{display:grid;grid-template-columns:auto minmax(0,1fr) auto;"
+    assert ("#pagePlay .onairbar{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;"
             in html)
     assert "#pagePlay .onairbar>.oastate{grid-column:1;grid-row:1;min-width:0;" in html
     assert ("#pagePlay .onairbar>.oabtn{grid-column:3;grid-row:1;font-size:12px;padding:4px 8px;"
@@ -3961,6 +3961,49 @@ def test_v205_preview_frame_queue_keeps_latest_frame_policy():
     assert "put_paired(self._frame_q, self._audio_q" in src
     assert "self._frame_q.put(frame, timeout=0.5)" not in block
 
+
+def test_v213_hyperdeck_only_playlist():
+    """하이퍼덱 탭 전용 플레이리스트: 클립만으로 목록 편집·재생."""
+    import pathlib
+    html = (pathlib.Path(server.__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
+    for token in ("hdQueue1", "hdQueue2", "btnHdQueuePlay1", "data-hd-queue",
+                  "addToHyperQueue", "playHyperQueue", "pollHyperQueues",
+                  "/api/hyperdeck/play-clip", "/api/hyperdeck/cue-clip",
+                  "하이퍼덱 1 플레이리스트", "hddecktabs", "selectHyperDeck",
+                  "hdthumb", "hdClipCard", "hdQueueCard"):
+        assert token in html, token
+    src = pathlib.Path(server.__file__).read_text(encoding="utf-8")
+    assert '"/api/hyperdeck/play-clip"' in src and "def play_clip" in src
+    # 가짜 덱으로 goto+play 전송 확인
+    import socket, threading
+    cmds = []
+    srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 0)); port = srv.getsockname()[1]; srv.listen(1)
+    def serve():
+        conn, _ = srv.accept()
+        f = conn.makefile("r", encoding="utf-8", newline="\n")
+        conn.sendall(b"500 connection info:\nprotocol version: 1.11\nmodel: HyperDeck Studio Pro\n\n")
+        for line in f:
+            cmd = line.strip(); cmds.append(cmd)
+            if cmd == "transport info":
+                body = "208 transport info:\nstatus: play\nspeed: 100\nslot id: 1\nclip id: 1\ndisplay timecode: 00:00:01:00\ntimecode: 00:00:01:00\n\n"
+            elif cmd == "slot info":
+                body = "202 slot info:\nslot id: 1\nstatus: mounted\nvolume name: SSD1\nrecording time: 3661\nvideo format: 1080i59.94\n\n"
+            else:
+                body = "200 ok\n\n"
+            conn.sendall(body.encode())
+        conn.close()
+    threading.Thread(target=serve, daemon=True).start()
+    mgr = server.HyperDeckManager()
+    try:
+        ok, msg = mgr.connect(1, f"127.0.0.1:{port}")
+        assert ok, msg
+        ok, msg = mgr.play_clip(1, "news1.mov")
+        assert ok, msg
+        assert "goto: clip: news1.mov" in cmds and "play" in cmds
+    finally:
+        mgr.disconnect(1); srv.close()
+
 if __name__ == "__main__":
     # python3 tests/test_server.py 로도 전체 시험이 돈다 (중간 main 블록 정리)
     # (예전에는 이 블록이 파일 중간에 있어 앞 4개만 실행됐다)
@@ -4209,3 +4252,4 @@ def test_v212_saved_playlist_quick_buttons_top_left():
     assert html.index("<h2>플레이리스트</h2>") < html.index('id="plQuick"') < html.index('id="codecBadge"')
     assert "d.playlists.slice(0, 2)" in html
     assert "loadPlaylistByName(n)" in html
+

@@ -64,7 +64,7 @@ DATA_DIR = user_data_dir()
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.1.2")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.1.3")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -6395,6 +6395,15 @@ class Handler(BaseHTTPRequestHandler):
             ok, msg = HYPERDECKS.command(d.get("deck", 1),
                                          d.get("action", ""))
             self._json({"ok": ok, "message": msg, **HYPERDECKS.status()})
+        elif u.path == "/api/hyperdeck/play-clip":
+            d = self._body_json()
+            ok, msg = HYPERDECKS.play_clip(d.get("deck", 1), d.get("clip", ""))
+            self._json({"ok": ok, "message": msg, **HYPERDECKS.status()})
+        elif u.path == "/api/hyperdeck/cue-clip":
+            d = self._body_json()
+            ok, msg = HYPERDECKS.cue_for_preview(d.get("deck", 1),
+                                                 d.get("clip", ""))
+            self._json({"ok": ok, "message": msg, **HYPERDECKS.status()})
         elif u.path == "/api/hyperdeck/upload":
             d = self._body_json()
             ok, msg, job = HYPERDECKS.start_upload(
@@ -7526,6 +7535,32 @@ class HyperDeckManager:
         if deck is None:
             return False, err
         return deck.command("play")
+
+    def play_clip(self, index, clip):
+        """하이퍼덱 전용 플레이리스트: 그 클립을 골라 바로 재생한다."""
+        deck, err = self._ensure_connected(index)
+        if deck is None:
+            return False, err
+        try:
+            with deck.lock:
+                name = str(clip or "").strip()
+                if not name:
+                    return False, "클립 이름이 없습니다."
+                cmd = (f"goto: clip id: {name}" if name.isdigit()
+                       else f"goto: clip: {name}")
+                code, title, _f, _l = deck._command_locked(cmd)
+                if not hyperdeck_ok(code):
+                    return False, ("클립을 고르지 못했습니다 ("
+                                   + hyperdeck_error_text(code, title) + ")")
+                code, title, _f, _l = deck._command_locked("play")
+                if not hyperdeck_ok(code):
+                    return False, ("재생 명령 실패 ("
+                                   + hyperdeck_error_text(code, title) + ")")
+                deck._refresh_locked()
+            return True, f"하이퍼덱 {index} '{clip}' 재생"
+        except Exception as e:
+            deck._close_locked()
+            return False, f"하이퍼덱 재생 실패: {e}"
 
     def stop_after_pgm(self, index):
         """하이퍼덱 항목이 PGM에서 빠지면 덱을 멈춘다."""

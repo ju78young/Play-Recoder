@@ -1522,6 +1522,22 @@
   /* 왼쪽 플레이리스트 카드는 세로 공간을 꽉 채운다 */
   #pagePlay .right>.card{height:100%;display:flex;flex-direction:column;min-height:0}
   #pagePlay .right #list{flex:1 1 auto;min-height:120px}
+
+  /* v2.1.3 하이퍼덱 2단: 왼쪽 미리보기+연결·설정, 오른쪽 플레이리스트 */
+  .hyper-layout{grid-template-columns:minmax(420px,55%) minmax(360px,1fr)!important;gap:0 12px}
+  #hyperSplitter{display:none!important}
+  .hyper-prevcol{display:flex!important;flex-direction:column;gap:10px;overflow-y:auto;min-height:0}
+  .hddecktabs{display:flex;gap:8px}
+  .hddecktabs button{flex:1;min-height:46px;font-size:17px;font-weight:800;border-radius:10px}
+  .hddecktabs button.on{background:#1565c0;color:#fff}
+  .hdthumb{flex:0 0 auto;width:96px;aspect-ratio:16/9;border-radius:6px;background:linear-gradient(135deg,#1e3a5f,#1565c0);color:#fff;display:flex;align-items:center;justify-content:center;font-size:22px}
+  .hdthumb.small{width:64px;font-size:16px}
+  .hdcliplist.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;max-height:none;overflow:visible}
+  .hdcliplist.tiles .hdclip{flex-direction:column;align-items:stretch;cursor:pointer}
+  .hdcliplist.tiles .hdthumb{width:100%}
+  .hdcliplist.tiles .name{white-space:normal;word-break:break-all;font-size:13px}
+  .hdcliplist.tiles .hdclipbtns{display:flex;gap:4px;flex-wrap:wrap}
+  .hdcliplist.tiles .hdclipbtns button{flex:1;padding:4px 2px;font-size:12px;min-height:30px}
 </style>
 </head>
 <body>
@@ -2106,6 +2122,17 @@
         <div class="hdcliplist" id="hdClipList1">
           <div class="note">연결하면 클립 목록이 여기 보입니다. 재생목록에 바로 넣을 수 있습니다.</div>
         </div>
+        <div class="row" style="margin-top:10px;align-items:center">
+          <b>하이퍼덱 1 플레이리스트</b>
+          <span class="note" style="margin:0">클립만으로 짜서 이 덱으로만 재생</span>
+        </div>
+        <div class="hdcliplist" id="hdQueue1"></div>
+        <div class="row" style="margin-top:6px">
+          <button class="bplay" id="btnHdQueuePlay1" style="flex:2">▶ 목록 재생</button>
+          <button class="bstop" id="btnHdQueueStop1" style="flex:1">■ 정지</button>
+          <button id="btnHdQueueClear1" style="flex:1">비우기</button>
+        </div>
+        <div class="note" id="hdQueueNote1">위 클립 목록에서 [목록에 넣기]를 누르면 여기 쌓입니다. 순서는 ↑↓로 바꾸고, 항목마다 Hold(끝나면 다음 첫 화면 대기)/연속(자동 다음)을 고릅니다.</div>
       </div>
       <div class="card deckcard" id="deckSet2">
         <h2><span class="chbadge">하이퍼덱 2</span>설정</h2>
@@ -2128,6 +2155,17 @@
         <div class="hdcliplist" id="hdClipList2">
           <div class="note">연결하면 클립 목록이 여기 보입니다. 재생목록에 바로 넣을 수 있습니다.</div>
         </div>
+        <div class="row" style="margin-top:10px;align-items:center">
+          <b>하이퍼덱 2 플레이리스트</b>
+          <span class="note" style="margin:0">클립만으로 짜서 이 덱으로만 재생</span>
+        </div>
+        <div class="hdcliplist" id="hdQueue2"></div>
+        <div class="row" style="margin-top:6px">
+          <button class="bplay" id="btnHdQueuePlay2" style="flex:2">▶ 목록 재생</button>
+          <button class="bstop" id="btnHdQueueStop2" style="flex:1">■ 정지</button>
+          <button id="btnHdQueueClear2" style="flex:1">비우기</button>
+        </div>
+        <div class="note" id="hdQueueNote2">위 클립 목록에서 [목록에 넣기]를 누르면 여기 쌓입니다. 순서는 ↑↓로 바꾸고, 항목마다 Hold(끝나면 다음 첫 화면 대기)/연속(자동 다음)을 고릅니다.</div>
       </div>
     <div class="card">
       <h2>📤 하이퍼덱으로 파일 전송 (H.264 자동 변환)</h2>
@@ -5682,12 +5720,17 @@ function renderHyperClipList(el, deck, files){
     el.innerHTML = '<div class="note">하이퍼덱 ' + deck + '에 클립이 없습니다.</div>';
     return;
   }
+  el.classList.add("tiles");
   el.innerHTML = files.map(f =>
-    '<div class="hdclip"><div class="meta"><div class="name">' + escHtml(f.name) +
-    '</div><div class="sub">하이퍼덱 ' + deck + ' · ' + fmtBytes(f.size) + '</div></div>' +
-    '<button data-hd-add="' + escHtml(f.name) + '" data-deck="' + deck + '">재생목록에 추가</button>' +
-    '<button data-hd-download="' + escHtml(f.name) + '" data-deck="' + deck + '">가져오기</button></div>'
+    '<div class="hdclip" title="누르면 하이퍼덱 플레이리스트에 넣습니다"><div class="hdthumb">▶</div><div class="meta"><div class="name">' + escHtml(f.name) +
+    '</div><div class="sub">하이퍼덱 ' + deck + ' · ' + fmtBytes(f.size) + '</div></div><div class="hdclipbtns">' +
+    '<button data-hd-queue="' + escHtml(f.name) + '" data-deck="' + deck + '">목록에 넣기</button>' +
+    '<button data-hd-add="' + escHtml(f.name) + '" data-deck="' + deck + '">메인 목록에 추가</button>' +
+    '<button data-hd-download="' + escHtml(f.name) + '" data-deck="' + deck + '">가져오기</button></div></div>'
   ).join("");
+  el.querySelectorAll("[data-hd-queue]").forEach(btn => {
+    btn.onclick = () => addToHyperQueue(Number(btn.dataset.deck), btn.dataset.hdQueue);
+  });
   el.querySelectorAll("[data-hd-add]").forEach(btn => {
     btn.onclick = () => addHyperClipToPlaylist(Number(btn.dataset.deck), btn.dataset.hdAdd);
   });
@@ -5723,6 +5766,168 @@ function addHyperClipToPlaylist(deck, name){
   msg("하이퍼덱 2 '" + name + "'을 PC로 가져오는 중입니다. 다 받으면 재생목록에 자동으로 들어갑니다.");
   downloadHyperClip(deck, name);
 }
+
+/* 하이퍼덱 전용 플레이리스트: 덱 안 클립만으로 목록을 짜서 그 덱으로 재생.
+   메인 플레이리스트(1번 출력)와 섞지 않는다. Hold면 끝나고 다음 클립
+   첫 화면에서 대기, 연속이면 다음 클립을 자동 재생한다. */
+let hdQueues = {1:[], 2:[]};
+let hdQueueState = {1:{idx:-1, playing:false, sawPlay:false, startedAt:0},
+                    2:{idx:-1, playing:false, sawPlay:false, startedAt:0}};
+try {
+  [1,2].forEach(d => {
+    const raw = localStorage.getItem("hdQueue" + d);
+    if (raw) hdQueues[d] = JSON.parse(raw) || [];
+  });
+} catch(e) {}
+function saveHyperQueue(deck){
+  try { localStorage.setItem("hdQueue" + deck, JSON.stringify(hdQueues[deck])); } catch(e) {}
+}
+function renderHyperQueue(deck){
+  const el = $("hdQueue" + deck);
+  if (!el) return;
+  const q = hdQueues[deck], st = hdQueueState[deck];
+  if (!q.length) {
+    el.innerHTML = '<div class="note">아직 넣은 클립이 없습니다.</div>';
+    return;
+  }
+  el.innerHTML = q.map((it, i) =>
+    '<div class="hdclip"' + (i === st.idx ? ' style="outline:2px solid #1565c0"' : '') + '>' +
+    '<div class="hdthumb small">▶</div><div class="meta"><div class="name">' + (i+1) + '. ' + escHtml(it.name) +
+    (i === st.idx && st.playing ? ' ▶' : '') + '</div></div>' +
+    '<button data-hq-up="' + i + '">↑</button>' +
+    '<button data-hq-down="' + i + '">↓</button>' +
+    '<button data-hq-end="' + i + '">' + (it.endAction === "next" ? "연속" : "Hold") + '</button>' +
+    '<button data-hq-play="' + i + '">재생</button>' +
+    '<button data-hq-del="' + i + '">×</button></div>'
+  ).join("");
+  const bind = (attr, fn) => el.querySelectorAll("[" + attr + "]").forEach(b =>
+    b.onclick = () => fn(Number(b.getAttribute(attr))));
+  bind("data-hq-up", i => { if (i > 0) { [q[i-1], q[i]] = [q[i], q[i-1]]; saveHyperQueue(deck); renderHyperQueue(deck); } });
+  bind("data-hq-down", i => { if (i < q.length - 1) { [q[i+1], q[i]] = [q[i], q[i+1]]; saveHyperQueue(deck); renderHyperQueue(deck); } });
+  bind("data-hq-end", i => { q[i].endAction = q[i].endAction === "next" ? "hold" : "next"; saveHyperQueue(deck); renderHyperQueue(deck); });
+  bind("data-hq-del", i => { q.splice(i, 1); saveHyperQueue(deck); renderHyperQueue(deck); });
+  bind("data-hq-play", i => playHyperQueue(deck, i));
+}
+function addToHyperQueue(deck, name){
+  hdQueues[deck].push({ name, endAction:"hold" });
+  saveHyperQueue(deck); renderHyperQueue(deck);
+  msg("하이퍼덱 " + deck + " 플레이리스트에 '" + name + "'을 넣었습니다 (" +
+      hdQueues[deck].length + "개).");
+}
+async function playHyperQueue(deck, idx){
+  const q = hdQueues[deck];
+  if (!q.length) { msg("하이퍼덱 " + deck + " 플레이리스트가 비어 있습니다."); return; }
+  idx = Math.max(0, Math.min(idx || 0, q.length - 1));
+  const st = hdQueueState[deck];
+  st.idx = idx; st.playing = true; st.sawPlay = false; st.startedAt = Date.now();
+  renderHyperQueue(deck);
+  const d = await hdPost("/api/hyperdeck/play-clip", { deck, clip:q[idx].name });
+  if (!d.ok) {
+    st.playing = false; renderHyperQueue(deck);
+    msg(d.message || "하이퍼덱 재생에 실패했습니다.");
+    return;
+  }
+  $("hdQueueNote" + deck).textContent =
+    (idx+1) + "번 '" + q[idx].name + "' 재생 중" +
+    (q[idx].endAction === "next" ? " · 끝나면 다음 클립 자동 재생" : " · 끝나면 다음 첫 화면에서 대기 (Hold)");
+}
+async function stopHyperQueue(deck){
+  const st = hdQueueState[deck];
+  st.playing = false; st.sawPlay = false;
+  renderHyperQueue(deck);
+  await hdPost("/api/hyperdeck/command", { deck, action:"stop" });
+  $("hdQueueNote" + deck).textContent = "하이퍼덱 " + deck + " 플레이리스트를 멈췄습니다.";
+}
+async function pollHyperQueues(){
+  [1,2].forEach(async deck => {
+    const st = hdQueueState[deck];
+    if (!st.playing) return;
+    try {
+      const r = await fetch("/api/hyperdeck/status");
+      const d = await r.json();
+      const state = d.decks && d.decks[String(deck)] && d.decks[String(deck)].state;
+      if (state === "재생 중") { st.sawPlay = true; return; }
+      /* 재생을 본 뒤 정지로 바뀌고, 시작한 지 3초는 지나야 클립 종료로 본다 */
+      if (!st.sawPlay || state !== "정지" || Date.now() - st.startedAt < 3000) return;
+      const q = hdQueues[deck], cur = q[st.idx];
+      st.playing = false; st.sawPlay = false;
+      if (cur && cur.endAction === "next" && st.idx + 1 < q.length) {
+        playHyperQueue(deck, st.idx + 1);
+        return;
+      }
+      if (st.idx + 1 < q.length) {
+        st.idx += 1;
+        renderHyperQueue(deck);
+        await hdPost("/api/hyperdeck/cue-clip", { deck, clip:q[st.idx].name });
+        $("hdQueueNote" + deck).textContent =
+          (st.idx+1) + "번 '" + q[st.idx].name + "' 첫 화면에서 대기 중입니다. [목록 재생]을 누르면 시작합니다.";
+      } else {
+        $("hdQueueNote" + deck).textContent = "하이퍼덱 " + deck + " 플레이리스트가 끝났습니다.";
+        renderHyperQueue(deck);
+      }
+    } catch(e) {}
+  });
+}
+setInterval(pollHyperQueues, 1000);
+[1,2].forEach(deck => {
+  renderHyperQueue(deck);
+  $("btnHdQueuePlay" + deck).onclick = () =>
+    playHyperQueue(deck, hdQueueState[deck].idx >= 0 ? hdQueueState[deck].idx : 0);
+  $("btnHdQueueStop" + deck).onclick = () => stopHyperQueue(deck);
+  $("btnHdQueueClear" + deck).onclick = () => {
+    hdQueues[deck] = []; hdQueueState[deck].idx = -1;
+    saveHyperQueue(deck); renderHyperQueue(deck);
+  };
+});
+/* 하이퍼덱 2단 배치: 왼쪽 미리보기+연결·설정, 오른쪽 플레이리스트.
+   하이퍼덱 1·2 탭으로 덱을 바꿔 본다. */
+let hyperDeckTab = 1;
+function selectHyperDeck(deck){
+  hyperDeckTab = deck;
+  [1,2].forEach(d => {
+    const on = d === deck;
+    ["deckCard","deckSet","hdClipCard","hdQueueCard"].forEach(prefix => {
+      const el = $(prefix + d);
+      if (el) el.style.display = on ? "" : "none";
+    });
+    const tab = $("btnHdDeckTab" + d);
+    if (tab) tab.classList.toggle("on", on);
+  });
+  loadHyperClips(deck, $("hdClipList" + deck));
+}
+(function initHyperLayout(){
+  const prevcol = document.querySelector(".hyper-prevcol");
+  const side = document.querySelector(".hyper-side");
+  if (!prevcol || !side) return;
+  const tabs = document.createElement("div");
+  tabs.className = "hddecktabs";
+  tabs.innerHTML = '<button id="btnHdDeckTab1">하이퍼덱 1</button>' +
+                   '<button id="btnHdDeckTab2">하이퍼덱 2</button>';
+  prevcol.insertBefore(tabs, prevcol.firstChild);
+  [1,2].forEach(deck => {
+    /* 연결·설정 카드(deckSet)를 미리보기 밑으로 */
+    prevcol.appendChild($("deckSet" + deck));
+    /* 클립 썸네일 목록 카드와 플레이리스트 카드를 오른쪽 맨 위로 */
+    const clipList = $("hdClipList" + deck);
+    const clipHead = clipList.previousElementSibling;
+    const clipCard = document.createElement("div");
+    clipCard.className = "card"; clipCard.id = "hdClipCard" + deck;
+    side.insertBefore(clipCard, side.firstChild);
+    clipCard.appendChild(clipHead); clipCard.appendChild(clipList);
+    const queue = $("hdQueue" + deck);
+    const qHead = queue.previousElementSibling;
+    const qBtns = queue.nextElementSibling;
+    const qNote = qBtns.nextElementSibling;
+    const qCard = document.createElement("div");
+    qCard.className = "card"; qCard.id = "hdQueueCard" + deck;
+    clipCard.after(qCard);
+    qCard.appendChild(qHead); qCard.appendChild(queue);
+    qCard.appendChild(qBtns); qCard.appendChild(qNote);
+    $("btnHdDeckTab" + deck).onclick = () => selectHyperDeck(deck);
+  });
+  selectHyperDeck(1);
+})();
+
 async function downloadHyperClip(deck, name){
   const res = await hdPost("/api/hyperdeck/download",
     { deck, name, folder:$("hdDownloadFolder").value.trim() });
