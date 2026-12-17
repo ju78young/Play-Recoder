@@ -39,7 +39,7 @@ UPLOAD_DIR = BASE / "uploads"
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.0.2")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.0.3")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -2734,20 +2734,38 @@ class ProgramPlayer:
 
     # --- 스위처(PGM/PVW) --------------------------------------------------
     def set_play_mode(self, mode):
-        """뉴스 모드(PVW·TAKE로 하나씩) ↔ 재생 모드(한 창에서 쭉) 전환."""
+        """뉴스 모드(PVW·TAKE로 하나씩) ↔ 재생 모드(한 창에서 쭉) 전환.
+
+        모드가 실제로 바뀌면 PGM에서 재생·일시정지·끝 화면으로 잡고 있던 것을
+        반드시 정지한다. 한 모드에서 재생하던 클립이 다른 모드로 넘어가
+        계속 재생되면(두 모드 모두에서 재생되는 것처럼 보임) 안 된다.
+        """
         mode = (mode or "").strip().lower()
         if mode not in ("news", "simple"):
             return False, "모드는 news(뉴스 모드) 또는 simple(재생 모드)입니다."
         with self.lock:
+            changed = (self.play_mode != mode)
+            was_playing = self.mode in ("play", "pause", "end-hold")
             self.play_mode = mode
             self._state_seq += 1
         try:
             save_settings({"program_play_mode": mode})
         except Exception:
             pass
+        if changed:
+            # 모드가 바뀌면 재생은 여기서 끝난다 (PGM 블랙 + 무음, 디코더 정리)
+            self.stop()
+            with self.lock:
+                self.current = -1      # 새 모드는 목록 처음부터 시작한다
+                self.position = 0
+                self.hold = None
+                self._state_seq += 1
         if mode == "news":
-            # 다음 항목을 PVW에 세워 둔다 (TAKE 준비)
+            # 첫 재생 가능한 항목을 PVW에 세워 둔다 (바로 TAKE·스탠바이)
             self._cue_pvw_async(force=True)
+            if changed and was_playing:
+                return True, ("뉴스 모드: 재생을 정지하고 첫 항목을 PVW에 세웠습니다. "
+                              "TAKE로 하나씩 송출합니다.")
             return True, "뉴스 모드: PVW에 다음 항목을 세우고 TAKE로 하나씩 송출합니다."
         # 재생 모드: PVW 대기를 비우고 4번 출력은 3번과 같은 화면을 내보낸다
         with self.lock:
@@ -2757,6 +2775,9 @@ class ProgramPlayer:
             self.decoders[pvw_slot] = None
         if dec is not None:
             dec.stop()
+        if changed and was_playing:
+            return True, ("재생 모드: 재생을 정지했습니다. 목록을 순서대로 쭉 "
+                          "재생하려면 ▶ 재생을 누르세요 (TAKE 없음).")
         return True, "재생 모드: 목록을 순서대로 쭉 재생합니다 (TAKE 없음)."
 
     def other_slot(self):

@@ -814,9 +814,9 @@ def _index_html():
     return (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
 
 
-def test_app_version_is_2_0_2():
-    assert server.APP_VERSION == "2.0.2"
-    assert 'PLAYRECODER_VERSION", "2.0.2"' in (
+def test_app_version_is_2_0_3():
+    assert server.APP_VERSION == "2.0.3"
+    assert 'PLAYRECODER_VERSION", "2.0.3"' in (
         Path(server.BASE) / "server.py").read_text(encoding="utf-8")
 
 
@@ -2706,7 +2706,11 @@ def test_v194_onair_browser_follows_server_without_auto_goto():
     assert "function followProgramState(st){" in html
     assert "if (idx !== current) { current = idx; dirty = true; }" in html
     sp = _section(html, "function startProgPreview(){", "function stopProgPreview(){")
-    assert "[videoA, videoB].forEach(v => { try { v.pause(); } catch(e) {} });" in sp
+    # v2.0.3: pause + 음소거를 한 곳(muteLocalVideos)으로 모아 확실히 막는다
+    assert "muteLocalVideos();" in sp
+    mute = _section(html, "function muteLocalVideos(){", "function startProgPreview(){")
+    assert "[videoA, videoB].forEach(v => {" in mute
+    assert "v.pause(); v.muted = true;" in mute
     rp = _section(html, "function renderProgState(st){", "let lastProgAlertId")
     assert "sp.disabled = !!st.onair;" in rp and 'sp.value = "1";' in rp
     assert '$("speed").value = "1"; return;' in _section(html, '$("speed").onchange', '};')
@@ -3682,6 +3686,112 @@ def test_v202_ui_pgm_preview_visible_and_self_healing():
     assert "def _program_preview_info" in src
     # 빈 200(검은 화면으로 굳는 응답) 대신 이유를 알린다
     assert '{"ok": False, "error"' in src
+
+def test_v203_mode_switch_stops_playback_and_news_starts_at_first_item():
+    """모드를 바꾸면 재생은 끊긴다 (재생 모드에서 틀던 것이 뉴스 모드에서도 이어져
+    소리가 겹쳐 울리던 문제). 뉴스 모드는 1번 항목을 PVW에 세워 바로 TAKE할 수 있다."""
+    _program_reset()
+    old_settings = server.SETTINGS_FILE
+    folder = _tmpdir()
+    try:
+        server.SETTINGS_FILE = Path(folder) / "settings.json"
+        server.save_settings({"port_pgm_out": "__test__", "port_pvw_out": "__test__"})
+        _v2_setup(folder, names=(("a.mp4", 3), ("b.mp4", 3), ("c.mp4", 3)))
+        server.PROGRAM.set_play_mode("simple")
+        assert server.program_onair(True)[0]
+        assert server.PROGRAM.play()[0]
+        end = time.time() + 8
+        while time.time() < end and server.PROGRAM.status()["position"] < 0.4:
+            time.sleep(0.05)
+        assert server.PROGRAM.status()["mode"] == "play"
+        # 같은 모드를 다시 고르는 것은 아무것도 멈추지 않는다
+        ok, msg = server.PROGRAM.set_play_mode("simple")
+        assert ok and server.PROGRAM.status()["mode"] == "play", msg
+        # 3번을 틀던 중에 뉴스 모드로 바꿔도 PVW는 1번( 첫 항목)에 선다
+        assert server.PROGRAM.goto(2, 0, True)[0]
+        time.sleep(0.4)
+        assert server.PROGRAM.status()["current"] == 2
+        # 뉴스 모드로 바뀌면 재생은 정지하고 첫 항목이 PVW에 선다
+        ok, msg = server.PROGRAM.set_play_mode("news")
+        assert ok and "정지" in msg, msg
+        st = server.PROGRAM.status()
+        assert st["play_mode"] == "news"
+        assert st["mode"] == "stop", ("모드를 바꿨는데 계속 재생 중이다", st["mode"])
+        assert st["current"] == -1 and st["position"] == 0, st
+        end = time.time() + 12
+        while time.time() < end and not server.PROGRAM.pvw_ready:
+            time.sleep(0.05)
+        st = server.PROGRAM.status()
+        assert st["pvw_ready"] and st["pvw_index"] == 0, ("첫 항목이 PVW에 서지 않았다", st)
+        _s, frame, _a = server.PROGRAM.pvw_bus.peek()
+        assert frame != server._black_frame(server.PROGRAM.std), "PVW가 첫 화면을 보여 줘야 한다"
+        # 바로 TAKE하면 1번부터 나간다
+        ok, msg = server.PROGRAM.take()
+        assert ok and "TAKE" in msg, msg
+        st = server.PROGRAM.status()
+        assert st["current"] == 0 and st["mode"] == "play", st
+        # 뉴스 → 재생 모드로 되돌려도 재생은 정지하고 PVW 대기도 없다
+        ok, msg = server.PROGRAM.set_play_mode("simple")
+        assert ok and "정지" in msg, msg
+        st = server.PROGRAM.status()
+        assert st["mode"] == "stop" and st["current"] == -1, st
+        assert st["pvw_index"] == -1 and not st["pvw_ready"], st
+        # PGM에는 블랙이 나간다 (재생이 남아 있지 않다)
+        _s, frame, audio = server.PROGRAM.bus.peek()
+        assert frame == server._black_frame(server.PROGRAM.std), "정지했는데 PGM에 화면이 남았다"
+        assert audio == server.silence(len(audio) // 4), "정지했는데 PGM에 소리가 남았다"
+    finally:
+        _program_reset()
+        server.SETTINGS_FILE = old_settings
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_v203_pgm_and_pvw_boxes_are_the_same_16_9():
+    """뉴스 모드에서 PGM 박스가 16:9를 지키고, L·R 미터가 빨간 테두리 안에 남는다
+    (예전: aspect-ratio:auto;height:100% + 부모 높이 auto → PGM만 좁고 찌그러짐,
+     그 뒤 width:100% + flex:0 0 auto → 영상 칸이 칸 폭을 다 먹어 R 미터가 잘림)."""
+    html = _index_html()
+    assert ".swpane.pgm #playVideoBox{aspect-ratio:auto;height:100%}" not in html
+    assert ".swpane.pgm .previewwrap{flex:1 1 auto;min-height:0}" not in html
+    pgm = _section(html, "body.modeNews #pagePlay #panePgm #playVideoBox{", "}")
+    # 영상 칸은 남는 폭을 차지하되(flex:1 1 0) 미터 자리를 밀어내지 않게 폭을 0부터 늘린다
+    assert "flex:1 1 0" in pgm and "min-width:0" in pgm and "width:auto" in pgm
+    assert "aspect-ratio:16/9" in pgm and "height:auto" in pgm
+    assert "width:100%" not in pgm      # 폭 100%면 R 미터가 빨간 테두리 밖으로 밀린다
+    wrap = _section(html, "body.modeNews #pagePlay #panePgm .previewwrap{",
+                    "body.modeNews #pagePlay #panePgm #playVideoBox{")
+    assert "flex:0 0 auto" in wrap
+    # PGM 칸 안에서 L 미터 → 영상 칸 → R 미터 순서가 유지된다 (R 이 사라지지 않게)
+    pane = _section(html, '<div class="swpane pgm" id="panePgm">', "<div class=\"swinfo\">")
+    assert pane.index('id="meterL"') < pane.index('id="playVideoBox"') < pane.index('id="meterR"')
+    pvw = _section(html, "body.modeNews #pagePlay #panePvw .pvwbox{", "#playVideoBox>video{")
+    assert "flex:0 0 auto" in pvw and "width:100%" in pvw
+    # 재생 모드(한 칸)는 건드리지 않는다
+    assert "body.modePlay .switcher #panePgm #playVideoBox{" in html
+
+
+def test_v203_local_video_never_sounds_while_program_preview_plays():
+    """송출 중에는 로컬 <video>가 소리를 내지 않는다 (PGM 미리보기와 겹쳐 울림 방지).
+    모드를 바꾸면 로컬 재생도 즉시 멈춘다."""
+    html = _index_html()
+    assert "function muteLocalVideos()" in html
+    mute = _section(html, "function muteLocalVideos(){", "function startProgPreview(){")
+    assert "v.pause(); v.muted = true;" in mute
+    # PGM 미리보기를 켜면 로컬 미리보기는 멈추고 음소거된다
+    start = _section(html, "function startProgPreview(){", "function stopProgPreviewTimer(){")
+    assert "muteLocalVideos();" in start
+    # 모드가 바뀌면 로컬 재생도 멈춘다
+    mode = _section(html, "function setPlayMode(mode, notify){", '$("btnModePlay").onclick')
+    assert "const changed = (want !== playMode);" in mode
+    assert "muteLocalVideos();" in mode
+    assert "if (pp) pp.muted = previewMuted;" in mode      # 음소거를 풀지 않는다
+    assert "startProgPreview()" not in mode               # 미리보기를 다시 열지 않는다
+    # 1.5초마다 한 번 더 확인해 송출 중 로컬 재생을 막는다
+    check = _section(html, "function checkProgPreview(){", "function openProgPreview(){")
+    assert "if (!v.paused) { try { v.pause(); } catch(e) {} }" in check
+    # 로컬 재생을 다시 시작할 때는 미리보기 소리 설정을 되살린다
+    assert 'video.muted = previewMuted; video.play();' in html
+
 
 if __name__ == "__main__":
     # python3 tests/test_server.py 로도 전체 시험이 돈다 (중간 main 블록 정리)
