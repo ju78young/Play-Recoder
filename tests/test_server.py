@@ -3725,8 +3725,15 @@ def test_v203_mode_switch_stops_playback_and_news_starts_at_first_item():
             time.sleep(0.05)
         st = server.PROGRAM.status()
         assert st["pvw_ready"] and st["pvw_index"] == 0, ("첫 항목이 PVW에 서지 않았다", st)
+        # pvw_ready 는 디코더가 첫 프레임을 잡은 순간이고, PVW 버스에는 다음 틱(약 33ms)에
+        # 실린다. 모드 전환 때 PVW 를 비우므로 그 한 틱 동안은 검은 화면이 정상이다.
+        black = server._black_frame(server.PROGRAM.std)
+        end = time.time() + 5
         _s, frame, _a = server.PROGRAM.pvw_bus.peek()
-        assert frame != server._black_frame(server.PROGRAM.std), "PVW가 첫 화면을 보여 줘야 한다"
+        while time.time() < end and frame == black:
+            time.sleep(0.02)
+            _s, frame, _a = server.PROGRAM.pvw_bus.peek()
+        assert frame != black, "PVW가 첫 화면을 보여 줘야 한다"
         # 바로 TAKE하면 1번부터 나간다
         ok, msg = server.PROGRAM.take()
         assert ok and "TAKE" in msg, msg
