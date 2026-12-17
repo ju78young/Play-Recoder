@@ -2240,8 +2240,8 @@ def test_v192_vcr_buttons_fit_without_clipping():
             "    overflow:hidden;text-overflow:ellipsis}") in html
     assert ("#pagePlay .vcrrow>button,#pagePlay .vcrrow>select{height:46px;min-height:46px;\n"
             "    font-size:13.5px;letter-spacing:-.3px;padding:0 2px}") in html
-    assert ("#pagePlay .vcr-transport{grid-template-columns:minmax(0,.84fr) minmax(0,1fr) "
-            "minmax(0,1.24fr) minmax(0,.84fr) minmax(0,1fr) minmax(0,.84fr)}") in html
+    assert ("#pagePlay .vcr-transport{grid-template-columns:minmax(0,.8fr) minmax(0,.95fr) "
+            "minmax(0,1.15fr) minmax(0,1.05fr) minmax(0,.8fr) minmax(0,.95fr) minmax(0,.8fr)}") in html
     assert "#pagePlay .vcr-transport>.play{font-size:15px}" in html
     assert "#pagePlay .vcr-transport>.stop{font-size:14px}" in html
     assert "#pagePlay .vcrrow>.lentrim-btn{font-size:13px;letter-spacing:-.4px}" in html
