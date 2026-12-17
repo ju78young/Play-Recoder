@@ -1632,7 +1632,9 @@ def test_v190_program_out_keeps_signals_across_clip_change():
         written = st["output"]["written"]
         assert st["current"] == 1, "다음 클립으로 넘어가지 않았다"
         assert st["output"]["running"] is True, "전환 중에 출력 프로세스가 죽었다"
-        assert written >= int(3.0 * 30000 / 1001), f"프레임이 끊겼다 (written={written})"
+        assert written >= int(3.0 * 30000 / 1001), (f"프레임이 끊겼다 (written={written}) "
+            f"out={server.PROGRAM_OUT.status()} frames_out={st.get('frames_out')} "
+            f"alert={st.get('alert')} alive={server.PROGRAM_OUT.feed_thread.is_alive() if server.PROGRAM_OUT.feed_thread else None}")
         assert server.PROGRAM_OUT.stop()[0]
         elapsed = time.time() - t0
         server.PROGRAM.stop_clock()
@@ -1714,7 +1716,9 @@ def test_v190_preview_client_does_not_affect_program_out():
         assert server.PROGRAM_FEED.start()[0]
         q, init = server.PROGRAM_FEED.subscribe()
         # 화면 핸들러(_program_preview)와 같은 방식으로 초기화 세그먼트를 기다린다
-        assert server.PROGRAM_FEED.init_ready.wait(6), "미리보기 초기화가 오지 않는다"
+        assert server.PROGRAM_FEED.init_ready.wait(6), (f"미리보기 초기화가 오지 않는다 "
+            f"feed_err={server.PROGRAM_FEED.error!r} feed_proc={server.PROGRAM_FEED.proc.poll() if server.PROGRAM_FEED.proc else None} "
+            f"out={server.PROGRAM_OUT.status()}")
         init = init or server.PROGRAM_FEED.init_seg
         time.sleep(2.2)          # 조각(moof)은 1초에 한 번 나온다
         got = 0
@@ -2460,8 +2464,9 @@ def test_v193_dual_program_sdi_output_default_and_simultaneous():
             time.sleep(0.05)
         assert server.PROGRAM.pvw_ready, "PVW 스탠바이가 준비되지 않았다"
         time.sleep(0.6)
-        assert server.PROGRAM_OUT.status()["written"] > 5
-        assert server.PVW_OUT.status()["written"] > 5
+        assert server.PROGRAM_OUT.status()["written"] > 5, (f"PGM {server.PROGRAM_OUT.status()} "
+            f"PVW {server.PVW_OUT.status()} frames_out={server.PROGRAM.frames_out} alert={server.PROGRAM.alert}")
+        assert server.PVW_OUT.status()["written"] > 5, f"PVW {server.PVW_OUT.status()}"
         assert server.PROGRAM_OUT.std == server.PVW_OUT.std   # 같은 SDI 규격
         # PVW 출력 소리는 언제나 무음
         _seq, _frame, audio = server.PROGRAM.pvw_bus.peek()
@@ -3061,7 +3066,8 @@ def test_v200_length_adjust_live_and_seek_rel_from_position():
         ok, msg = server.PROGRAM.seek_rel(5)
         time.sleep(0.4)
         fwd = server.PROGRAM.status()["position"]
-        assert fwd >= back + 4, (back, fwd)
+        assert fwd >= back + 4, (back, fwd, server.PROGRAM.status().get("alert"),
+                                  server.PROGRAM_OUT.status(), server.PROGRAM.frames_out)
         # 항목 끝을 넘는 +10초는 끝에서 잡힌다 (0으로 돌아가지 않는다)
         ok, msg = server.PROGRAM.seek_rel(60)
         time.sleep(0.3)
