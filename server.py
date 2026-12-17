@@ -3058,6 +3058,13 @@ class ProgramPlayer:
             else:
                 with self.lock:
                     self.dropped += 1
+                    # 디코더를 여는 등으로 시계가 오래 밀렸으면(느린 PC) 밀린
+                    # 프레임을 몰아서 따라잡지 말고 지금 시각을 기준으로 다시
+                    # 잡는다. 몰아서 뛰면 클립이 순식간에 끝나 다음 항목으로
+                    # 넘어가 버린다.
+                    if delay < -0.25:
+                        self._start_time = (time.monotonic()
+                                            - n * std["den"] / std["num"])
 
     # --- 한 프레임 만들기 --------------------------------------------------
     def _tick(self, n):
@@ -3113,6 +3120,16 @@ class ProgramPlayer:
             frame = self._hold_or_black()
         elif mode == "pause" or mode == "end-hold":
             frame = self._hold_or_black()
+        if mode == "play":
+            # 클립을 다 읽은 뒤 상태가 바뀌었으면(다음/이전/이동/TAKE) 옛 항목의
+            # 끝냄으로 새 항목을 자동으로 넘기지 않는다.
+            with self.lock:
+                still_same = (not stale and self._state_seq == version
+                              and self.current == start_idx
+                              and self.mode == "play" and self.active == active)
+            if not still_same:
+                stale = True
+                advance = False
         # stop 일 때도 SDI 신호는 끊기지 않게 블랙 프레임을 계속 보낸다
         if frame is None and not advance and not stale:
             frame = self._black(std)
