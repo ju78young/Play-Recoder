@@ -39,7 +39,7 @@ UPLOAD_DIR = BASE / "uploads"
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.0.1")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.0.2")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -2164,8 +2164,13 @@ def crossfade_audio(old, new, fade_ms=20):
 
 
 def _black_frame(std):
-    """정지(블랙) 화면 한 장. 매 프레임 새로 만들지 않고 재사용한다."""
-    return bytes([BLACK_YUV, 128]) * (std["w"] * std["h"])
+    """정지(블랙) 화면 한 장. 매 프레임 새로 만들지 않고 재사용한다.
+
+    ⚠︎ uyvy422는 픽셀 두 개가 [U, Y0, V, Y1] 순서다. 검정은 Y=16, U=V=128
+    이므로 바이트 순서가 [128, 16, 128, 16] 이어야 한다. 예전처럼 [16, 128]을
+    반복하면 U=16(색차 0)이 되어 **초록 화면**이 나간다.
+    """
+    return bytes([128, 16, 128, 16]) * (std["w"] * std["h"] // 2)
 
 
 _STILL_CACHE = {"key": None, "data": b""}
@@ -2394,11 +2399,25 @@ class RawDecoder:
 
     # --- 읽기 -------------------------------------------------------------
     def _read_video(self):
+        first = True
         try:
             while self._run:
                 buf = self.proc.stdout.read(self.frame_bytes)
                 if not buf or len(buf) < self.frame_bytes:
                     break
+                if first:
+                    # 첫 소리가 도착한 뒤에 첫 프레임을 내보낸다. ffmpeg는 첫
+                    # 영상 프레임을 받은 뒤에야 소리 입력을 열기 때문에, 그냥
+                    # 프레임부터 내보내면 첫 0.4초가 무음으로 채워지고 그만큼
+                    # 화면과 소리가 어긋난 채로 재생된다(실측).
+                    if self.has_audio:
+                        deadline = time.monotonic() + 0.8
+                        while self._run and time.monotonic() < deadline:
+                            with self.cond:
+                                if self.audio_buf:
+                                    break
+                            time.sleep(0.005)
+                    first = False
                 with self.cond:
                     while len(self.frames) >= self.buffer_max and self._run:
                         self.cond.wait(0.2)
@@ -2419,7 +2438,12 @@ class RawDecoder:
             self._audio_conns.append(conn)
             limit = AUDIO_RATE * 4 * 4       # 4초치까지만 쌓는다
             while self._run:
-                data = conn.recv(65536)
+                try:
+                    data = conn.recv(65536)
+                except socket.timeout:
+                    # 일시정지처럼 잠깐 소리가 멈춘 것뿐이다. 연결을 닫으면
+                    # ffmpeg가 죽어 재생이 끊기므로 계속 기다린다.
+                    continue
                 if not data:
                     break
                 with self.cond:
@@ -3830,15 +3854,26 @@ class ProgramOut:
         self.bus = bus if bus is not None else PROGRAM.bus
         self.written = 0
         self.dropped = 0
+        self.audio_sent = 0
         self.started_at = 0.0
         self.std = program_standard()
         self.lock = threading.Lock()
-        self._audio_q = queue.Queue(maxsize=400)
+        # start/stop이 서로 겹치면 한쪽이 방금 연 소리 포트를 다른 쪽이 닫아
+        # ffmpeg가 'Connection refused'로 죽는다(실제 로그로 확인). 한 번에
+        # 하나만 진행하게 직렬화한다.
+        self._io_lock = threading.RLock()
+        # 소리는 영상과 1:1로 보낸다. 큐가 400(약 13초)이면 밀렸을 때 소리가
+        # 몇 초씩 뒤로 처지므로 짧게 잡고, 넘치면 가장 오래된 것을 버린다.
+        self._audio_q = queue.Queue(maxsize=12)
+        # 영상 쓰기는 이 큐를 통해서만 한다 (소리와 분리해 교착을 막는다)
+        self._frame_q = queue.Queue(maxsize=4)
+        self.writer_thread = None
         self._audio_srv = None
         self._audio_conn = None
         self._audio_conns = []
         self.audio_port = 0
         self._run = False
+        self._starting = False
         self.feed_thread = None
 
     # --- 명령 -------------------------------------------------------------
@@ -3873,6 +3908,14 @@ class ProgramOut:
             "-c:a", "pcm_s16le", "-f", "decklink", device]
 
     def start(self, device=None, std=None):
+        with self._io_lock:
+            self._starting = True
+            try:
+                return self._start(device, std)
+            finally:
+                self._starting = False
+
+    def _start(self, device=None, std=None):
         self.stop()
         if device is None:
             device = load_settings().get(self.port_key, "")
@@ -3907,8 +3950,12 @@ class ProgramOut:
         threading.Thread(target=self._watch, args=(proc,), daemon=True).start()
         threading.Thread(target=self._accept_audio, daemon=True).start()
         threading.Thread(target=self._audio_writer, daemon=True).start()
-        self.feed_thread = threading.Thread(target=self._feed, daemon=True)
+        self.feed_thread = threading.Thread(target=self._feed, daemon=True,
+                                            name=f"out-feed-{self.label}")
         self.feed_thread.start()
+        self.writer_thread = threading.Thread(target=self._writer, daemon=True,
+                                              name=f"out-write-{self.label}")
+        self.writer_thread.start()
         # lock 없이 바로 죽었는지 확인한다 (decklink 장치가 없으면 여기서 걸린다)
         end = time.time() + 0.8
         while time.time() < end and proc.poll() is None:
@@ -3941,21 +3988,30 @@ class ProgramOut:
     def _accept_audio(self):
         try:
             conn, _ = self._audio_srv.accept()
-            conn.settimeout(10)
+            # 소리 보내기가 막혀도 영상까지 멈추지 않게 타임아웃을 둔다
+            conn.settimeout(2.0)
             self._audio_conn = conn
             self._audio_conns.append(conn)
             while self._run:
-                if not conn.recv(65536):      # ffmpeg가 닫으면 끝
-                    break
+                try:
+                    if not conn.recv(65536):      # ffmpeg가 닫으면 끝
+                        break
+                except socket.timeout:
+                    continue
         except Exception:
             pass
 
     def _audio_writer(self):
-        """소리를 영상과 따로 보낸다.
+        """소리를 영상과 따로 보낸다 (영상 1프레임 = 소리 1조각).
 
         ffmpeg는 입력 두 개를 번갈아 읽는다. 영상 write가 파이프가 차서 막힌
         상태에서 소리까지 같은 스레드로 보내면 서로 기다리다 멈춘다(교착).
-        그래서 소리는 이 스레드가 계속 흘려보내고, 보낼 것이 없으면 무음을 채운다.
+        그래서 소리는 이 스레드가 보낸다.
+
+        보낼 소리가 없을 때 무음(1601샘플 = 6,404바이트)을 지어 넣지 않는다.
+        정상은 초당 192,000바이트(48kHz·스테레오)인데 무음을 끼우면 128,000
+        바이트로 흘러 소리가 끊기고 영상과 어긋난다. 새 프레임이 없으면
+        영상도 없으므로 그냥 기다린다.
         """
         while True:
             with self.lock:
@@ -3963,37 +4019,79 @@ class ProgramOut:
                     return
                 conn = self._audio_conn
             try:
-                chunk = self._audio_q.get(timeout=0.05)
+                chunk = self._audio_q.get(timeout=0.2)
             except queue.Empty:
-                chunk = silence(1601)
+                continue                 # 새 프레임이 아직 없다 (영상도 멈춰 있음)
             if conn is None:
                 continue
             try:
                 conn.sendall(chunk)
+            except socket.timeout:
+                # ffmpeg가 소리를 받지 않고 있다. 기다리면 영상까지 멈추므로
+                # 그 조각만 버리고 넘어간다.
+                with self.lock:
+                    self.dropped += 1
+                continue
             except Exception:
                 return
+            with self.lock:
+                self.audio_sent += len(chunk)
 
     def _feed(self):
-        """ProgramBus의 새 프레임을 덱링크 프로세스로 보낸다 (29.97fps 시계)."""
+        """ProgramBus의 새 프레임을 받아 소리는 소리 큐에, 영상은 쓰기 큐에 넣는다.
+
+        ⚠︎ 소리를 영상 쓰기와 같은 스레드에서 보내면 교착한다. ffmpeg는 영상
+        한 프레임을 처리하려고 그 시각의 소리를 먼저 읽으므로, 소리 스레드가
+        영상 write 뒤에서 막히면(파이프가 참) 아무도 풀어 주지 못한다
+        (실측: 2프레임에서 영구 정지). 그래서 소리는 이 스레드가 먼저 넣고
+        영상은 따로 쓰는 스레드가 보낸다. 영상 쓰기가 막히는 동안에도 소리는
+        몇 프레임 앞서 나가 ffmpeg를 풀어 준다.
+        """
         last = 0
         while True:
             with self.lock:
                 if not self._run:
                     return
-                proc = self.proc
             seq, frame, audio = self.bus.wait_next(last, 0.5)
             if seq == last:
                 continue
             last = seq
+            if self.silent:
+                audio = bytes(len(audio))
+            try:
+                self._audio_q.put_nowait(audio)
+            except queue.Full:
+                # 소리가 밀렸다: 가장 오래된 조각을 버리고 최신을 넣는다
+                try:
+                    self._audio_q.get_nowait()
+                    self._audio_q.put_nowait(audio)
+                except Exception:
+                    pass
+                with self.lock:
+                    self.dropped += 1
+            try:
+                self._frame_q.put(frame, timeout=0.5)
+            except queue.Full:
+                # 영상 쓰기가 오래 막혀 있다: 지난 프레임은 버리고 최신만 보낸다
+                with self.lock:
+                    self.dropped += 1
+
+    def _writer(self):
+        """영상 프레임을 ffmpeg stdin으로 보낸다 (여기서 막혀도 소리는 계속 간다)."""
+        while True:
+            with self.lock:
+                if not self._run:
+                    return
+                proc = self.proc
+            try:
+                frame = self._frame_q.get(timeout=0.3)
+            except queue.Empty:
+                continue
+            if frame is None:
+                continue
             if proc is None or proc.poll() is not None:
                 continue
-            if self.silent:
-                audio = b"\x00" * len(audio)
             try:
-                try:
-                    self._audio_q.put_nowait(audio)
-                except queue.Full:
-                    pass
                 proc.stdin.write(frame)
                 with self.lock:
                     self.written += 1
@@ -4025,32 +4123,105 @@ class ProgramOut:
         self._audio_conn = self._audio_srv = None
 
     def stop(self):
-        with self.lock:
-            self._run = False
-            proc, self.proc = self.proc, None
-            feeder = self.feed_thread
-        # 프레임을 보내던 스레드가 stdin에 쓰는 중이면 먼저 끝나기를 기다린다.
-        # (다른 스레드가 쓰는 중에 close하면 fd가 닫히지 않아 ffmpeg가 스스로
-        #  끝나지 못하고, 결국 강제 종료되어 파일이 마감되지 않는다)
-        if feeder is not None and feeder.is_alive() \
-                and feeder is not threading.current_thread():
-            feeder.join(timeout=1.5)
-        # 소리 연결을 먼저 닫아야 ffmpeg의 오디오 입력이 EOF로 끝나고,
-        # 그 다음 stdin(영상)을 닫으면 파일이 정상 마감된다.
-        self._close_socket()
-        if proc is not None and proc.poll() is None:
-            try:
-                proc.stdin.close()
-            except Exception:
-                pass
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
+        """출력을 멈춘다. 어떤 경우에도 여기서 멈춰 서면 안 된다.
+
+        ⚠︎ 예전 코드는 프레임을 보내던 스레드가 stdin에 막혀 있을 때
+        `proc.stdin.close()`를 불렀다. 파이썬의 버퍼 잠금은 그 스레드가 잡고
+        있어서 close가 영원히 기다린다 -> '송출 끄기'·'정지'·앱 종료가
+        아무 반응 없이 멈춘다(재현: 30초 넘게 안 돌아옴). 그래서 지금은
+        ① 소리 연결을 끊고 ② 보내는 스레드가 막혀 있으면 프로세스를 먼저
+        끝내 쓰기를 풀어 준 뒤 ③ 짧은 타임아웃으로 마무리한다.
+        """
+        with self._io_lock:
+            with self.lock:
+                self._run = False
+                proc, self.proc = self.proc, None
+                feeder = self.feed_thread
+                writer = self.writer_thread
+                self.feed_thread = None
+                self.writer_thread = None
+            # 소리 연결을 먼저 닫아야 ffmpeg의 오디오 입력이 EOF로 끝난다.
+            self._close_socket()
+            me = threading.current_thread()
+            stuck = False
+            for t in (feeder, writer):
+                if t is not None and t is not me and t.is_alive():
+                    t.join(timeout=0.6)
+                    if t.is_alive():
+                        stuck = True
+            if proc is not None and proc.poll() is None:
+                if stuck:
+                    # 장치가 응답하지 않아 프레임 쓰기가 막혀 있다:
+                    # 프로세스를 끝내야 write가 풀리고 close도 막히지 않는다.
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+                    for t in (feeder, writer):
+                        if t is not None and t is not me and t.is_alive():
+                            t.join(timeout=0.8)
+                    stuck = any(t is not None and t is not me and t.is_alive()
+                                for t in (feeder, writer))
+                if not stuck:
+                    try:
+                        proc.stdin.close()
+                    except Exception:
+                        pass
                 try:
-                    proc.kill()
-                except Exception:
-                    pass
-        return True, f"{self.label} SDI 출력을 멈췄습니다."
+                    proc.wait(timeout=1.5)
+                except subprocess.TimeoutExpired:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+                    try:
+                        proc.wait(timeout=1.0)
+                    except Exception:
+                        pass
+            return True, f"{self.label} SDI 출력을 멈췄습니다."
+
+
+_PREVIEW_ENCODERS = ("libx264", "h264_nvenc", "h264_qsv", "h264_amf",
+                     "h264_videotoolbox")
+_ENCODER_NAMES = None
+
+
+def ffmpeg_encoder_names():
+    """ffmpeg가 실제로 가진 인코더 이름 (한 번만 조사해 둔다)."""
+    global _ENCODER_NAMES
+    if _ENCODER_NAMES is None:
+        try:
+            r = subprocess.run([FFMPEG, "-hide_banner", "-encoders"],
+                               capture_output=True, text=True, timeout=20)
+            text = (r.stdout or "") + (r.stderr or "")
+        except Exception:
+            text = ""
+        names = set()
+        for line in text.splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and len(parts[0]) == 6:
+                names.add(parts[1])
+        _ENCODER_NAMES = names
+    return _ENCODER_NAMES
+
+
+def preview_encoder_args():
+    """브라우저 미리보기에 쓸 H.264 인코더 인자. 없으면 ("", []) = MJPEG."""
+    names = ffmpeg_encoder_names()
+    for enc in _PREVIEW_ENCODERS:
+        if enc not in names:
+            continue
+        if enc == "libx264":
+            return enc, ["-c:v", "libx264", "-preset", "ultrafast",
+                         "-tune", "zerolatency", "-threads", "2"]
+        if enc == "h264_nvenc":
+            return enc, ["-c:v", "h264_nvenc", "-preset", "p1"]
+        if enc == "h264_qsv":
+            return enc, ["-c:v", "h264_qsv", "-preset", "veryfast"]
+        if enc == "h264_amf":
+            return enc, ["-c:v", "h264_amf", "-quality", "speed"]
+        return enc, ["-c:v", enc]
+    return "", []
 
 
 class ProgramFeed:
@@ -4059,7 +4230,17 @@ class ProgramFeed:
     CPU(x264)로 인코딩해 NVENC 세션(소비자용 8개 한도)을 쓰지 않는다.
     브라우저가 끊겨도 이 프로세스만 영향을 받고 ProgramOut은 그대로다.
     bus를 지정하면 PGM/PVW 중 그 화면을 미리보기로 보낸다.
+
+    ■ 미리보기가 검게 나오던 원인과 대책 (v2.0.2)
+      - 1초짜리 조각(-g 30)이라 ftyp/moov가 1.2초, 첫 화면이 2.2초 뒤에야
+        도착했다 → 200ms 조각으로 잘라 첫 화면이 곧바로 뜬다.
+      - ffmpeg가 한 번 죽으면(소리 포트 경쟁·인코더 없음 등) 아무도 다시
+        켜지 않아 브라우저가 영원히 검은 화면이었다 → 스스로 다시 켠다.
+      - ffmpeg에 H.264 인코더가 없으면 MJPEG(multipart JPEG)로 내려간다.
+        그림이 아무것도 안 나오는 것보다 낫고, 이때는 <img>로 보여 준다.
     """
+
+    MAX_RESTARTS = 5
 
     def __init__(self, bus=None, name="PGM"):
         self.proc = None
@@ -4071,26 +4252,63 @@ class ProgramFeed:
         self.init_seg = b""
         self.init_ready = threading.Event()
         self._run = False
-        self._audio_q = queue.Queue(maxsize=400)
+        self._want = False
+        self._io_lock = threading.RLock()
+        self._supervisor = None
+        self.restarts = 0
+        self.mode = "fmp4"          # fmp4 | mjpeg
+        self.encoder = ""
+        self._audio_q = queue.Queue(maxsize=12)
+        self._frame_q = queue.Queue(maxsize=4)
+        self.writer_thread = None
         self._audio_srv = None
         self._audio_conn = None
         self._audio_conns = []
         self.audio_port = 0
+        self.audio_sent = 0
+        self.dropped = 0
         self.frames = 0
         self.feed_thread = None
         self.std = program_standard()
+        self.started_at = 0.0
 
+    # --- 시작/정지 --------------------------------------------------------
     def start(self):
-        if self.proc is not None and self.proc.poll() is None:
+        """미리보기 ffmpeg를 켠다 (이미 살아 있으면 그대로)."""
+        with self._io_lock:
+            if self._want and self.proc is not None and self.proc.poll() is None:
+                return True, ""
+            self.stop()
+            ok, err = self._spawn()
+            if not ok:
+                return False, err
+            with self.lock:
+                self._want = True
+            self._ensure_supervisor()
             return True, ""
-        self.stop()
+
+    def _spawn(self):
         std = program_standard()
         self.std = std
-        try:
-            self._audio_srv, self.audio_port = _listen_local()
-        except OSError as e:
-            self.error = f"미리보기 소리 포트를 열 수 없습니다: {e}"
-            return False, self.error
+        with self.lock:
+            self.error = ""
+            self.init_seg = b""
+            self.frames = 0
+            self.restarts = self.restarts       # 그대로 (감시 스레드가 센다)
+        self.init_ready.clear()
+        enc, enc_args = preview_encoder_args()
+        self.encoder = enc
+        self.mode = "fmp4" if enc else "mjpeg"
+        return self._spawn_ffmpeg(std, enc_args)
+
+    def _spawn_ffmpeg(self, std, enc_args):
+        need_audio = self.mode == "fmp4"
+        if need_audio:
+            try:
+                self._audio_srv, self.audio_port = _listen_local()
+            except OSError as e:
+                self.error = f"미리보기 소리 포트를 열 수 없습니다: {e}"
+                return False, self.error
         w = min(PROGRAM_PREVIEW_W, std["w"])
         h = int(round(std["h"] * w / std["w"] / 2)) * 2
         # SDI로는 필드를 그대로 보내더라도 브라우저 미리보기는 프로그레시브
@@ -4103,41 +4321,103 @@ class ProgramFeed:
                "-filter_threads", "1",
                "-f", "rawvideo", "-pix_fmt", "uyvy422",
                "-s", f"{std['w']}x{std['h']}",
-               "-r", f"{std['num']}/{std['den']}", "-i", "pipe:0",
-               # ffmpeg 8은 소리 입력을 기본 5초만큼 모아야 열려 미리보기가 늦는다
-               "-probesize", "32",
-               "-f", "s16le", "-ar", str(AUDIO_RATE), "-ac", "2",
-               "-i", f"tcp://127.0.0.1:{self.audio_port}",
-               "-map", "0:v:0", "-map", "1:a:0",
-               "-vf", ",".join(vf),
-               "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
-               "-threads", "2",
-               "-b:v", "2500k", "-g", "30", "-sc_threshold", "0",
-               "-c:a", "aac", "-b:a", "128k", "-ar", str(AUDIO_RATE), "-ac", "2",
-               "-f", "mp4",
-               "-movflags", "frag_keyframe+empty_moov+default_base_moof",
-               "pipe:1"]
-        with self.lock:
-            self.init_seg = b""
-        self.init_ready.clear()
+               "-r", f"{std['num']}/{std['den']}", "-i", "pipe:0"]
+        if need_audio:
+            # ffmpeg 8은 소리 입력을 기본 5초만큼 모아야 열려 미리보기가 늦는다
+            cmd += ["-probesize", "32",
+                    "-f", "s16le", "-ar", str(AUDIO_RATE), "-ac", "2",
+                    "-i", f"tcp://127.0.0.1:{self.audio_port}"]
+        cmd += ["-vf", ",".join(vf), *enc_args]
+        if need_audio:
+            cmd += ["-map", "0:v:0", "-map", "1:a:0",
+                    "-b:v", "2500k", "-g", "30", "-sc_threshold", "0",
+                    "-c:a", "aac", "-b:a", "128k", "-ar", str(AUDIO_RATE),
+                    "-ac", "2",
+                    "-f", "mp4",
+                    # 200ms 조각: 첫 화면이 0.2~0.4초 만에 뜬다(1초 조각이면 2.2초).
+                    "-movflags", "frag_keyframe+empty_moov+default_base_moof",
+                    "-frag_duration", "200000", "-flush_packets", "1",
+                    "pipe:1"]
+        else:
+            # H.264 인코더가 없는 ffmpeg: 그림만이라도 확실히 보이게 MJPEG
+            cmd += ["-map", "0:v:0", "-an", "-q:v", "6", "-r", "10",
+                    "-f", "mjpeg", "pipe:1"]
         try:
             proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
                                     stdout=subprocess.PIPE,
                                     stderr=subprocess.PIPE)
         except Exception as e:
+            self._close_socket()
             self.error = f"미리보기 ffmpeg 실행 실패: {e}"
             return False, self.error
         with self.lock:
             self.proc = proc
-            self.error = ""
             self._run = True
-        threading.Thread(target=self._respond, daemon=True).start()
-        threading.Thread(target=self._accept_audio, daemon=True).start()
-        threading.Thread(target=self._audio_writer, daemon=True).start()
-        self.feed_thread = threading.Thread(target=self._feed, daemon=True)
+            self.started_at = time.time()
+        self.init_ready.clear()
+        threading.Thread(target=self._respond, daemon=True,
+                         name=f"feed-read-{self.name}").start()
+        if need_audio:
+            threading.Thread(target=self._accept_audio, daemon=True).start()
+            threading.Thread(target=self._audio_writer, daemon=True).start()
+        self.feed_thread = threading.Thread(target=self._feed, daemon=True,
+                                            name=f"feed-{self.name}")
         self.feed_thread.start()
+        self.writer_thread = threading.Thread(target=self._writer, daemon=True,
+                                              name=f"feed-write-{self.name}")
+        self.writer_thread.start()
         threading.Thread(target=self._watch, args=(proc,), daemon=True).start()
+        log_event("program", f"{self.name} 미리보기 시작: {self.mode}"
+                             + (f" ({self.encoder})" if self.encoder else ""))
         return True, ""
+
+    # --- 스스로 다시 켜기 --------------------------------------------------
+    def _ensure_supervisor(self):
+        with self.lock:
+            if self._supervisor is not None and self._supervisor.is_alive():
+                return
+            self._supervisor = threading.Thread(
+                target=self._supervise, daemon=True,
+                name=f"feed-watch-{self.name}")
+            self._supervisor.start()
+
+    def _supervise(self):
+        """미리보기 ffmpeg가 죽으면 다시 켠다 (검은 화면으로 남지 않게)."""
+        while True:
+            time.sleep(0.4)
+            with self.lock:
+                if not self._want:
+                    return
+                proc = self.proc
+                started = self.started_at
+            if proc is None:
+                continue
+            if proc.poll() is None:
+                # 10초 넘게 잘 돌고 있으면 재시작 횟수를 되돌린다
+                if self.restarts and time.time() - started > 10:
+                    with self.lock:
+                        self.restarts = 0
+                continue
+            with self.lock:
+                if not self._want:
+                    return
+                restarts = self.restarts
+            if restarts >= self.MAX_RESTARTS:
+                with self.lock:
+                    if "다시 켜지 못했습니다" not in self.error:
+                        self.error = ((self.error or "미리보기 ffmpeg가 계속 멈춥니다.")
+                                      + f" (자동 재시작 {self.MAX_RESTARTS}회 실패)")
+                continue
+            with self.lock:
+                self.restarts += 1
+            log_event("program", f"{self.name} 미리보기 ffmpeg가 멈춰 다시 켭니다 "
+                                 f"({restarts + 1}/{self.MAX_RESTARTS})")
+            self._broadcast(None)      # 붙어 있던 브라우저는 끊고 다시 붙는다
+            try:
+                self.start()
+            except Exception as e:
+                with self.lock:
+                    self.error = f"미리보기 다시 켜기 실패: {e}"
 
     def _watch(self, proc):
         tail = []
@@ -4152,25 +4432,30 @@ class ProgramFeed:
                     self.error = "\n".join(tail)
         except Exception:
             pass
+        if tail:
+            log_event("program", f"{self.name} 미리보기: " + tail[-2])
 
+    # --- 소리(영상과 1:1) --------------------------------------------------
     def _accept_audio(self):
         try:
             conn, _ = self._audio_srv.accept()
-            conn.settimeout(10)
+            conn.settimeout(2.0)
             self._audio_conn = conn
             self._audio_conns.append(conn)
             while self._run:
-                if not conn.recv(65536):
-                    break
+                try:
+                    if not conn.recv(65536):
+                        break
+                except socket.timeout:
+                    continue
         except Exception:
             pass
 
     def _audio_writer(self):
-        """소리를 영상과 따로 보낸다.
+        """소리를 영상과 1:1로 보낸다 (무음을 지어 넣지 않는다).
 
-        ffmpeg는 입력 두 개를 번갈아 읽는다. 영상 write가 파이프가 차서 막힌
-        상태에서 소리까지 같은 스레드로 보내면 서로 기다리다 멈춘다(교착).
-        그래서 소리는 이 스레드가 계속 흘려보내고, 보낼 것이 없으면 무음을 채운다.
+        예전에는 큐가 비면 50ms마다 무음(1601샘플)을 끼워 넣어 초당 128KB로
+        흘렀다. 정상은 192KB라 그때마다 소리가 끊기고 늦어졌다.
         """
         while True:
             with self.lock:
@@ -4178,34 +4463,78 @@ class ProgramFeed:
                     return
                 conn = self._audio_conn
             try:
-                chunk = self._audio_q.get(timeout=0.05)
+                chunk = self._audio_q.get(timeout=0.2)
             except queue.Empty:
-                chunk = silence(1601)
+                continue
             if conn is None:
                 continue
             try:
                 conn.sendall(chunk)
+            except socket.timeout:
+                with self.lock:
+                    self.dropped += 1
+                continue
             except Exception:
                 return
+            with self.lock:
+                self.audio_sent += len(chunk)
 
     def _feed(self):
+        """버스 프레임을 받아 소리는 소리 큐에, 영상은 쓰기 큐에 넣는다.
+
+        소리를 영상 쓰기와 같은 스레드에서 보내면 ffmpeg가 그 시각의 소리를
+        기다리는 동안 서로 막혀 교착한다. 소리는 먼저 넣고 영상은 따로 쓴다.
+        """
         last = 0
+        step = 0
+        while True:
+            with self.lock:
+                if not self._run:
+                    return
+                mode = self.mode
+            seq, frame, audio = self.bus.wait_next(last, 0.5)
+            if seq == last:
+                continue
+            last = seq
+            if mode == "mjpeg":
+                # MJPEG는 10fps면 충분하다: 프레임을 절반만 넘겨 CPU를 아끼고,
+                # 실제 출력은 ffmpeg가 -r 10으로 맞춘다.
+                step = (step + 1) % 2
+                if step:
+                    continue
+            else:
+                try:
+                    self._audio_q.put_nowait(audio)
+                except queue.Full:
+                    try:
+                        self._audio_q.get_nowait()
+                        self._audio_q.put_nowait(audio)
+                    except Exception:
+                        pass
+                    with self.lock:
+                        self.dropped += 1
+            try:
+                self._frame_q.put(frame, timeout=0.5)
+            except queue.Full:
+                with self.lock:
+                    self.dropped += 1
+
+    def _writer(self):
+        """영상 프레임을 미리보기 ffmpeg stdin으로 보낸다."""
         while True:
             with self.lock:
                 if not self._run:
                     return
                 proc = self.proc
-            seq, frame, audio = self.bus.wait_next(last, 0.5)
-            if seq == last:
+            try:
+                frame = self._frame_q.get(timeout=0.3)
+            except queue.Empty:
                 continue
-            last = seq
+            if frame is None:
+                continue
             if proc is None or proc.poll() is not None:
                 continue
             try:
-                try:
-                    self._audio_q.put_nowait(audio)
-                except queue.Full:
-                    pass
                 proc.stdin.write(frame)
                 with self.lock:
                     self.frames += 1
@@ -4213,7 +4542,7 @@ class ProgramFeed:
                 return
 
     def _respond(self):
-        """fMP4를 박스 경계로 잘라 구독자에게 나눠 준다."""
+        """ffmpeg 출력을 조각 단위로 잘라 구독자에게 나눠 준다."""
         def _init(box):
             with self.lock:
                 self.init_seg += box
@@ -4222,12 +4551,41 @@ class ProgramFeed:
             self._broadcast(chunk)
 
         try:
-            pump_fmp4(self.proc.stdout, _init, _box, self.init_ready.set)
+            if self.mode == "mjpeg":
+                self._pump_mjpeg(self.proc.stdout, _box)
+            else:
+                pump_fmp4(self.proc.stdout, _init, _box, self.init_ready.set)
         except Exception:
             pass
         finally:
             self.init_ready.set()
             self._broadcast(None)
+
+    def _pump_mjpeg(self, stdout, on_frame):
+        """MJPEG 파이프에서 JPEG 한 장(SOI~EOI)씩 잘라 낸다."""
+        buf = bytearray()
+        reader = getattr(stdout, "read1", stdout.read)
+        started = False
+        while True:
+            chunk = reader(65536)
+            if not chunk:
+                return
+            buf += chunk
+            while True:
+                if not started:
+                    i = buf.find(b"\xff\xd8")
+                    if i < 0:
+                        del buf[:max(0, len(buf) - 1)]
+                        break
+                    del buf[:i]
+                    started = True
+                j = buf.find(b"\xff\xd9")
+                if j < 0:
+                    break
+                frame = bytes(buf[:j + 2])
+                del buf[:j + 2]
+                started = False
+                on_frame(frame)
 
     def _broadcast(self, chunk):
         with self.lock:
@@ -4267,21 +4625,33 @@ class ProgramFeed:
         with self.lock:
             return {"running": self.proc is not None and self.proc.poll() is None,
                     "clients": len(self.subs), "frames": self.frames,
+                    "mode": self.mode, "encoder": self.encoder,
+                    "restarts": self.restarts,
                     "error": self.error}
 
     def stop(self):
-        with self.lock:
-            self._run = False
-            proc, self.proc = self.proc, None
-        if proc is not None and proc.poll() is None:
-            try:
-                proc.kill()
-                proc.wait(timeout=3)
-            except Exception:
-                pass
-        self._close_socket()
-        self._broadcast(None)
-        return True, ""
+        with self._io_lock:
+            with self.lock:
+                self._want = False
+                self._run = False
+                proc, self.proc = self.proc, None
+            self._close_socket()
+            me = threading.current_thread()
+            for t in (self.feed_thread, self.writer_thread):
+                if t is not None and t is not me and t.is_alive():
+                    t.join(timeout=0.5)
+            if proc is not None and proc.poll() is None:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+                try:
+                    proc.wait(timeout=2)
+                except Exception:
+                    pass
+            self.feed_thread = self.writer_thread = None
+            self._broadcast(None)
+            return True, ""
 
 
 class MonitorOut:
@@ -4305,7 +4675,9 @@ class MonitorOut:
         self._run = False
         self._thread = None
         self._hold = None
-        self._audio_q = queue.Queue(maxsize=400)
+        self._audio_q = queue.Queue(maxsize=12)
+        self._frame_q = queue.Queue(maxsize=4)
+        self.writer_thread = None
         self._audio_srv = None
         self._audio_conn = None
         self._audio_conns = []
@@ -4378,6 +4750,8 @@ class MonitorOut:
         threading.Thread(target=self._audio_writer, daemon=True).start()
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
+        self.writer_thread = threading.Thread(target=self._writer, daemon=True)
+        self.writer_thread.start()
         end = time.time() + 0.7
         while time.time() < end and proc.poll() is None:
             time.sleep(0.05)
@@ -4455,11 +4829,10 @@ class MonitorOut:
             self._ch_dec[ch] = None
 
     def _audio_writer(self):
-        """소리를 영상과 따로 보낸다.
+        """소리를 영상과 따로 보낸다 (영상 1프레임 = 소리 1조각).
 
-        ffmpeg는 입력 두 개를 번갈아 읽는다. 영상 write가 파이프가 차서 막힌
-        상태에서 소리까지 같은 스레드로 보내면 서로 기다리다 멈춘다(교착).
-        그래서 소리는 이 스레드가 계속 흘려보내고, 보낼 것이 없으면 무음을 채운다.
+        무음을 지어 넣지 않는다. 50ms마다 무음(1601샘플=6,404바이트)을 끼우면
+        초당 128KB로 흘러 정상(192KB)보다 느려져 소리가 끊기고 늦어진다.
         """
         while True:
             with self.lock:
@@ -4467,9 +4840,9 @@ class MonitorOut:
                     return
                 conn = self._audio_conn
             try:
-                chunk = self._audio_q.get(timeout=0.05)
+                chunk = self._audio_q.get(timeout=0.2)
             except queue.Empty:
-                chunk = silence(1601)
+                continue
             if conn is None:
                 continue
             try:
@@ -4478,21 +4851,55 @@ class MonitorOut:
                 return
 
     def _write_frame(self, proc, frame, audio):
-        """모니터 ffmpeg로 한 프레임을 보낸다. 성공 여부를 돌려준다."""
+        """모니터 ffmpeg로 한 프레임을 보낸다. 성공 여부를 돌려준다.
+
+        소리는 먼저 큐에 넣고, 영상은 따로 쓰는 스레드가 보낸다(교착 방지).
+        """
         try:
             try:
                 self._audio_q.put_nowait(audio)
             except queue.Full:
-                pass
-            proc.stdin.write(frame)
+                try:
+                    self._audio_q.get_nowait()
+                    self._audio_q.put_nowait(audio)
+                except Exception:
+                    pass
+            self._frame_q.put(frame, timeout=0.5)
             with self.lock:
                 self.frames += 1
+            return True
+        except queue.Full:
+            with self.lock:
+                self.dropped += 1
             return True
         except Exception as e:
             with self.lock:
                 if self._run:
                     self.error = f"모니터 프레임 전송 실패: {e}"
             return False
+
+    def _writer(self):
+        """영상 프레임을 모니터 ffmpeg stdin으로 보낸다."""
+        while True:
+            with self.lock:
+                if not self._run:
+                    return
+                proc = self.proc
+            try:
+                frame = self._frame_q.get(timeout=0.3)
+            except queue.Empty:
+                continue
+            if frame is None:
+                continue
+            if proc is None or proc.poll() is not None:
+                continue
+            try:
+                proc.stdin.write(frame)
+            except Exception as e:
+                with self.lock:
+                    if self._run:
+                        self.error = f"모니터 프레임 전송 실패: {e}"
+                return
 
     def _loop(self):
         std = program_standard()
@@ -4608,9 +5015,12 @@ class MonitorOut:
             self._run = False
             proc, self.proc = self.proc, None
             feeder = self._thread
-        if feeder is not None and feeder.is_alive() \
-                and feeder is not threading.current_thread():
-            feeder.join(timeout=1.0)
+            writer = self.writer_thread
+            self.writer_thread = None
+        me = threading.current_thread()
+        for t in (feeder, writer):
+            if t is not None and t is not me and t.is_alive():
+                t.join(timeout=0.8)
         self._close_socket()      # 소리 입력을 먼저 끝내야 ffmpeg가 정상 종료한다
         if proc is not None and proc.poll() is None:
             try:
@@ -4671,7 +5081,8 @@ class ProgramOutputs:
             time.sleep(0.3)
             for out in (PROGRAM_OUT, PVW_OUT):
                 try:
-                    if not out.running and out.device and out.was_running:
+                    if (not out.running and out.device and out.was_running
+                            and not getattr(out, "_starting", False)):
                         if restarts[out.label] < 5:
                             restarts[out.label] += 1
                             ok, msg = out.start(out.device)
@@ -4736,6 +5147,7 @@ def program_onair(on=True):
                 msg += " · 4번 PVW 출력은 시작하지 못했습니다: " + pvw_msg
             PROGRAM._cue_pvw_async(force=True)
         return ok, msg
+    # 감시 스레드가 방금 끈 출력을 '죽었다'고 보고 다시 켜지 않게 먼저 내린다
     PROGRAM_OUT.was_running = False
     PVW_OUT.was_running = False
     PVW_OUT.stop()
@@ -4745,6 +5157,15 @@ def program_onair(on=True):
         MONITOR.stop()
         msg += " · 모니터 출력(프로그램)도 멈췄습니다."
     PROGRAM.stop()
+    # 미리보기 ffmpeg도 같이 끝낸다 (남아 있으면 브라우저 미리보기가
+    # 검은 화면으로 계속 붙어 있고 앱 종료도 느려진다)
+    try:
+        PROGRAM_FEED.stop()
+        PVW_FEED.stop()
+    except Exception:
+        pass
+    # 송출이 꺼졌으면 프레임 시계도 멈춘다 (보낼 곳이 없는데 30fps로 도는 낭비)
+    PROGRAM.stop_clock()
     return ok, msg
 
 
@@ -4945,6 +5366,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(device_report(force=force))
         elif u.path == "/api/program/status":
             self._json(PROGRAM.status())
+        elif u.path == "/api/program/preview/info":
+            self._program_preview_info(q.get("bus", ["pgm"])[0].lower())
         elif u.path == "/api/program/preview":
             self._program_preview(q.get("bus", ["pgm"])[0].lower())
         elif u.path == "/api/program/still":
@@ -5142,29 +5565,85 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             rec.unsubscribe_preview(q)
 
+    def _program_preview_info(self, which="pgm"):
+        """미리보기를 어떤 방식(fMP4/MJPEG)으로 보낼 수 있는지 알려 준다.
+
+        브라우저는 이 답을 보고 <video> 또는 <img>를 고르고, 실패했을 때는
+        이유를 화면에 띄운 뒤 다시 시도한다.
+        """
+        feed = PVW_FEED if which == "pvw" else PROGRAM_FEED
+        ok, err = feed.start()
+        if ok:
+            PROGRAM.start_clock()
+        st = feed.status()
+        self._json({"ok": bool(ok), "message": err or "",
+                    "mode": st["mode"], "encoder": st["encoder"],
+                    "running": st["running"], "clients": st["clients"],
+                    "restarts": st["restarts"], "error": st["error"]})
+
     def _program_preview(self, which="pgm"):
-        """방송에 나가는 화면 그대로를 브라우저에 보여 준다 (fMP4).
+        """방송에 나가는 화면 그대로를 브라우저에 보여 준다.
 
         미리보기는 ProgramFeed를 거치므로, 브라우저가 끊겨도 SDI 송출은
         영향을 받지 않는다. which=pvw면 4번 PVW 화면을 보낸다.
+
+        - H.264 인코더가 있는 ffmpeg → fMP4(video/mp4)  `<video>`
+        - 없으면 MJPEG(multipart/x-mixed-replace)       `<img>`
+        어느 쪽인지는 /api/program/preview/info 로 먼저 확인한다.
         """
         feed = PVW_FEED if which == "pvw" else PROGRAM_FEED
         ok, err = feed.start()
         if not ok:
-            self._json({"error": err}, 500)
+            # 빈 200을 보내면 브라우저 <video>가 검은 화면으로 굳는다.
+            # 이유를 JSON으로 알려 화면에 띄우고 다시 시도하게 한다.
+            self._json({"ok": False, "error": err or "미리보기를 켜지 못했습니다."},
+                       503)
             return
         PROGRAM.start_clock()
+        mjpeg = (feed.mode == "mjpeg")
+        if not mjpeg:
+            # 초기화 조각(ftyp+moov)이 준비되기 전에 붙으면 브라우저가 그릴 수
+            # 없다. 먼저 기다린 뒤에 응답을 시작한다 (예전엔 10초를 기다린 뒤
+            # 비어 있으면 moov 없는 조각만 보내 검은 화면이 됐다).
+            if not feed.init_seg:
+                feed.init_ready.wait(timeout=3.0)
+            if not feed.init_seg:
+                st = feed.status()
+                self._json({"ok": False,
+                            "error": (st.get("error")
+                                      or "미리보기 화면이 아직 준비되지 않았습니다.")},
+                           503)
+                return
         q, init = feed.subscribe()
         try:
+            if mjpeg:
+                self.send_response(200)
+                self.send_header("Content-Type",
+                                 "multipart/x-mixed-replace; boundary=frame")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Connection", "close")
+                self.close_connection = True
+                self.end_headers()
+                while True:
+                    try:
+                        chunk = q.get(timeout=5)
+                    except queue.Empty:
+                        if not feed.status()["running"]:
+                            break
+                        continue
+                    if chunk is None:
+                        break
+                    self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\n"
+                                     b"Content-Length: "
+                                     + str(len(chunk)).encode() + b"\r\n\r\n"
+                                     + chunk)
+                return
             self.send_response(200)
             self.send_header("Content-Type", "video/mp4")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Connection", "close")
             self.close_connection = True
             self.end_headers()
-            if not init:
-                feed.init_ready.wait(timeout=10)
-                init = feed.init_seg
             if init:
                 self.wfile.write(init)
             while True:

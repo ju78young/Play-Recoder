@@ -424,6 +424,11 @@
   #playVideoBox .progprev{display:none}
   #playVideoBox.progmon .progprev{display:block;width:100%;height:100%;object-fit:contain;background:#000}
   #playVideoBox.progmon>video:not(.progprev){visibility:hidden}
+  /* H.264 인코더가 없는 ffmpeg에서만 MJPEG 그림(<img>)을 쓴다.
+     평소(fMP4)에는 <img>를 감춰 <video>를 가리지 않게 한다. */
+  #playVideoBox.progmon img.progprev{display:none}
+  #playVideoBox.progmon.mjpeg video.progprev{display:none}
+  #playVideoBox.progmon.mjpeg img.progprev{display:block}
   .updatebar{display:none;margin:12px 14px 0;padding:14px 16px;border:2px solid #d97706;
              border-radius:14px;background:#fffbeb}
   .updatebar.on{display:block}
@@ -924,6 +929,11 @@
     object-fit:contain;border-radius:0;aspect-ratio:auto;background:#000;
     opacity:0;transition:opacity .12s linear;pointer-events:none}
   #pagePlay .videobox video.live{opacity:1}
+  /* v2.0.2: PGM 미리보기(#progPreview)는 위 opacity:0 규칙에 걸려 '보이지만
+     투명'했다. 스트림은 정상인데 화면만 검게 나오던 원인이라 확실히 보이게 한다. */
+  #pagePlay .videobox video.progprev{opacity:1}
+  #pagePlay .videobox img.progprev{position:absolute;inset:0;width:100%;height:100%;
+    object-fit:contain;background:#000}
   #pagePlay .videobox .onairtag{z-index:4}
   #pagePlay .videobox .remainoverlay{z-index:4;font-size:17px}
   #pagePlay .videobox .standbytag{z-index:5}
@@ -1521,7 +1531,7 @@
           </div>
           <div class="previewwrap videorow">
             <div class="sidemeter" title="PGM 오디오 레벨 L"><div class="meter"><div id="meterL"></div></div><span>L</span></div>
-            <div class="videobox" id="playVideoBox"><video id="progPreview" class="progprev" playsinline></video><video id="video" playsinline></video><video id="videoB" playsinline></video><div class="onairtag" id="onairTag">ON AIR</div><div class="remainoverlay" id="remainOverlay">남은 시간 <b id="remainBig">0:00:00</b></div><div class="standbytag" id="standbyTag"></div><button type="button" class="prevMuteBtn" id="btnPreviewMute" aria-pressed="false" title="미리보기 소리를 끕니다 (PC 모니터링만 · PGM SDI 송출 소리는 그대로)">🔊 소리</button></div>
+            <div class="videobox" id="playVideoBox"><video id="progPreview" class="progprev" playsinline></video><img id="progPreviewImg" class="progprev" alt=""><video id="video" playsinline></video><video id="videoB" playsinline></video><div class="onairtag" id="onairTag">ON AIR</div><div class="remainoverlay" id="remainOverlay">남은 시간 <b id="remainBig">0:00:00</b></div><div class="standbytag" id="standbyTag"></div><button type="button" class="prevMuteBtn" id="btnPreviewMute" aria-pressed="false" title="미리보기 소리를 끕니다 (PC 모니터링만 · PGM SDI 송출 소리는 그대로)">🔊 소리</button></div>
             <div class="sidemeter" title="PGM 오디오 레벨 R"><div class="meter"><div id="meterR"></div></div><span>R</span></div>
           </div>
           <div class="swinfo"><b id="pgmNo">-</b><span class="swfile" id="pgmName">재생할 파일을 고르세요</span><span class="swstate" id="pgmState">정지</span></div>
@@ -4135,19 +4145,83 @@ function renderStandbyButton(st){
 
 let lastProgAlertId = 0;
 
+let progPreviewTimer = null, progPreviewFails = 0;
+let progPreviewMode = "fmp4", progPreviewLastOpen = 0, progPreviewLastTime = 0;
+
 function startProgPreview(){
   const el = $("progPreview");
   if (!el) return;
   progPreviewing = true;
+  progPreviewFails = 0;
   $("playVideoBox").classList.add("progmon");
   /* 로컬 미리보기는 멈춘다: 숨은 <video>의 ended가 자동 goto를 보내는 것을 막는다 */
   releasePreload();
   [videoA, videoB].forEach(v => { try { v.pause(); } catch(e) {} });
   endSeekGuard();
   el.muted = previewMuted;    /* 미리보기 소리 토글 상태를 그대로 따른다 (송출과 무관) */
-  el.src = "/api/program/preview?t=" + Date.now();
-  el.play().catch(()=>{});
+  el.onerror = () => { if (progPreviewing) openProgPreview(); };
+  openProgPreview();
+  clearInterval(progPreviewTimer);
+  progPreviewTimer = setInterval(checkProgPreview, 1500);
   msg("미리보기는 PGM(3번 SDI)으로 나가는 방송 화면입니다 (지연 약 0.2초).");
+}
+function stopProgPreviewTimer(){
+  clearInterval(progPreviewTimer);
+  progPreviewTimer = null;
+}
+/* 실제로 화면이 뜨고 있는지 2초마다 본다. 4초째 안 뜨면 스스로 다시 붙는다
+   (예전에는 한 번 실패하면 검은 화면으로 영원히 남았다). */
+function checkProgPreview(){
+  if (!progPreviewing) { stopProgPreviewTimer(); return; }
+  const el = $("progPreview"), img = $("progPreviewImg");
+  let live = false;
+  if (progPreviewMode === "mjpeg") {
+    live = !!(img && img.complete && img.naturalWidth > 0);
+  } else if (el) {
+    /* 서버 스트림이 끊기면 readyState는 4로 남고 시간만 멈춘다.
+       그래서 '재생 시간이 실제로 흐르는지'로 살아 있는지 본다. */
+    if (el.paused && !el.ended) el.play().catch(()=>{});
+    const advanced = el.currentTime > progPreviewLastTime + 0.05;
+    progPreviewLastTime = el.currentTime;
+    live = advanced;
+  }
+  if (live) { progPreviewFails = 0; return; }
+  progPreviewFails++;
+  if (progPreviewFails >= 2) openProgPreview();
+}
+/* 서버에 어떤 방식(fMP4/MJPEG)으로 보낼 수 있는지 먼저 묻고 붙는다 */
+async function openProgPreview(){
+  if (!progPreviewing) return;
+  const now = Date.now();
+  if (now - progPreviewLastOpen < 1200) return;   /* 너무 자주 다시 붙지 않게 */
+  progPreviewLastOpen = now;
+  progPreviewFails = 0;
+  const box = $("playVideoBox"), el = $("progPreview"), img = $("progPreviewImg");
+  progPreviewLastTime = 0;
+  let info = null;
+  try {
+    const r = await fetch("/api/program/preview/info?t=" + now, {cache: "no-store"});
+    info = r.ok ? await r.json() : null;
+  } catch(e) { info = null; }
+  if (!progPreviewing) return;
+  const mode = (info && info.ok && info.mode) ? info.mode : "fmp4";
+  progPreviewMode = mode;
+  box.classList.toggle("mjpeg", mode === "mjpeg");
+  if (info && info.ok === false) {
+    const why = info.message || info.error || "미리보기를 준비하지 못했습니다.";
+    msg("PGM 미리보기: " + why);
+  }
+  if (mode === "mjpeg") {
+    /* ffmpeg에 H.264 인코더가 없을 때: 그림이라도 보여 준다 (소리는 없음) */
+    if (el) { try { el.onerror = null; el.pause(); el.removeAttribute("src"); el.load(); } catch(e) {} }
+    if (img) img.src = "/api/program/preview?t=" + now;
+    return;
+  }
+  if (img) img.removeAttribute("src");
+  el.muted = previewMuted;
+  try { el.pause(); } catch(e) {}
+  el.src = "/api/program/preview?t=" + now;
+  el.play().catch(()=>{});
 }
 /* PVW는 '다음 항목 첫 화면 한 장'이므로 영상 대신 그 순간의 스틸(JPEG)을 받아 보여 준다.
    서버는 PVW 버스에 실제로 나가고 있는 프레임을 그대로 JPEG으로 만든다. */
@@ -4177,10 +4251,15 @@ async function doTake(){
   return d;
 }
 function stopProgPreview(){
-  const el = $("progPreview");
+  const el = $("progPreview"), img = $("progPreviewImg");
   progPreviewing = false;
+  stopProgPreviewTimer();
+  progPreviewFails = 0;
+  progPreviewLastTime = 0;
   $("playVideoBox").classList.remove("progmon");
-  if (el){ try { el.pause(); el.removeAttribute("src"); el.load(); } catch(e) {} }
+  $("playVideoBox").classList.remove("mjpeg");
+  if (img){ try { img.removeAttribute("src"); } catch(e) {} }
+  if (el){ try { el.onerror = null; el.pause(); el.removeAttribute("src"); el.load(); } catch(e) {} }
   const sp = $("speed"); if (sp) sp.disabled = false;
   /* 송출을 끄면 로컬 미리보기를 멈춘 위치에서 다시 보여 준다 (서버로 goto 없음) */
   const idx = current;

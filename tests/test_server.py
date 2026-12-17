@@ -814,9 +814,9 @@ def _index_html():
     return (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
 
 
-def test_app_version_is_2_0_1():
-    assert server.APP_VERSION == "2.0.1"
-    assert 'PLAYRECODER_VERSION", "2.0.1"' in (
+def test_app_version_is_2_0_2():
+    assert server.APP_VERSION == "2.0.2"
+    assert 'PLAYRECODER_VERSION", "2.0.2"' in (
         Path(server.BASE) / "server.py").read_text(encoding="utf-8")
 
 
@@ -2823,6 +2823,9 @@ def test_v194_preload_off_frame_clock_and_monitor_follows_bus_seq():
         mon.dropped = 0
     t = threading.Thread(target=mon._loop, daemon=True)
     t.start()
+    # v2.0.2: 영상은 쓰기 전용 스레드가 보낸다(소리와 분리해 교착을 막는다)
+    w = threading.Thread(target=mon._writer, daemon=True)
+    w.start()
     try:
         for i in range(1, 7):
             bus.publish(i)
@@ -2836,6 +2839,7 @@ def test_v194_preload_off_frame_clock_and_monitor_follows_bus_seq():
         with mon.lock:
             mon._run = False
         t.join(timeout=1.0)
+        w.join(timeout=1.0)
         with mon.lock:
             mon.proc = None
         server.PROGRAM.bus = old_bus
@@ -3394,6 +3398,290 @@ def test_v201_auto_output_setting_and_ui_status():
     assert "if (autoOutputTried || outputOffByUser || progState.onair) return;" in html
     assert "if (typeof ensureOutputOn === \"function\") ensureOutputOn();" in html
 
+
+
+# ==========================================================================
+# v2.0.2: PGM 미리보기 검은 화면 · 오디오 끊김 · '정지'가 안 되던 문제
+# ==========================================================================
+def _clip_lr(folder, name, seconds, lfreq=440, rfreq=880):
+    """왼쪽 440Hz·오른쪽 880Hz가 들어간 1920x1080 H.264 시험 클립."""
+    path = Path(folder) / name
+    cmd = [server.FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
+           "-f", "lavfi", "-i", "smptebars=size=1920x1080:rate=30000/1001",
+           "-f", "lavfi", "-i",
+           (f"aevalsrc=0.5*sin(2*PI*{lfreq}*t)|0.5*sin(2*PI*{rfreq}*t)"
+            f":s=48000:d={seconds}"),
+           "-t", str(seconds), "-c:v", "libx264", "-preset", "ultrafast",
+           "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
+           "-shortest", str(path)]
+    subprocess.run(cmd, check=True)
+    return str(path)
+
+
+def _pcm_of(path, stream=1):
+    """파일의 소리(stream 번호)를 s16le 스테레오로 뽑는다."""
+    r = subprocess.run([server.FFMPEG, "-v", "error", "-i", str(path),
+                        "-map", f"0:{stream}", "-f", "s16le",
+                        "-acodec", "pcm_s16le", "-ac", "2", "-ar", "48000", "-"],
+                       capture_output=True)
+    return r.stdout
+
+
+def _tone_hz(data, channel=0, sr=48000, candidates=None):
+    """한 채널의 가장 센 주파수 (Goertzel). 440/880 처럼 뚜렷한 톤 판별용."""
+    import array
+    import math
+    a = array.array("h")
+    a.frombytes(data[:(len(data) // 2) * 2])
+    x = a[channel::2]
+    n = min(len(x) // 2, sr // 2)          # 0.5초 창
+    if n < 4096:
+        return 0.0
+    seg = x[len(x) // 2: len(x) // 2 + n]
+    cand = candidates or (300, 330, 375, 400, 420, 440, 460, 480, 520,
+                          560, 600, 660, 700, 760, 820, 850, 880, 920,
+                          1000, 1200)
+    best, best_f = 0.0, 0.0
+    for f in cand:
+        w = 2 * math.pi * f / sr
+        c = 2 * math.cos(w)
+        s1 = s2 = 0.0
+        for v in seg:
+            s0 = v + c * s1 - s2
+            s2, s1 = s1, s0
+        p = s1 * s1 + s2 * s2 - c * s1 * s2
+        if p > best:
+            best, best_f = p, f
+    return best_f
+
+
+def _rms_windows(data, sr=48000, win=0.05):
+    """50ms 창마다 RMS (끊김·무음 구간 찾기)."""
+    import array
+    a = array.array("h")
+    a.frombytes(data[:(len(data) // 2) * 2])
+    n = int(sr * win)
+    out = []
+    for i in range(0, len(a) - n * 2, n * 2):
+        s = 0
+        seg = a[i:i + n * 2]
+        for v in seg:
+            s += v * v
+        out.append((s / len(seg)) ** 0.5 / 32768)
+    return out
+
+
+def test_v202_pgm_black_frame_is_black_not_green():
+    """정지 화면은 초록이 아니라 검정이어야 한다 (uyvy422 바이트 순서)."""
+    std = server.program_standard()
+    frame = server._black_frame(std)
+    assert len(frame) == server.program_frame_bytes(std) == 1920 * 1080 * 2
+    # uyvy422 = [U, Y0, V, Y1]. 검정은 Y=16, U=V=128
+    assert frame[:4] == bytes([128, 16, 128, 16])
+    rgb = subprocess.run(
+        [server.FFMPEG, "-v", "error", "-f", "rawvideo", "-pix_fmt", "uyvy422",
+         "-s", "1920x1080", "-i", "pipe:0", "-frames:v", "1",
+         "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"],
+        input=frame, capture_output=True).stdout
+    assert rgb, "검정 프레임을 RGB로 바꾸지 못했다"
+    assert max(rgb) < 40, f"정지 화면이 검정이 아니다 (최대 {max(rgb)})"
+
+
+def test_v202_preview_stream_has_picture_and_clean_440_880_audio():
+    """PGM 미리보기(fMP4)가 실제 그림과 440/880 소리를 함께 보낸다.
+
+    - 초기화 조각·첫 화면이 빨리 온다(1.5초 안)
+    - 디코드한 영상이 검정이 아니다
+    - 소리는 L=440Hz·R=880Hz, 중간에 무음이 끼지 않는다
+    """
+    _program_reset()
+    folder = _tmpdir()
+    try:
+        clip = _clip_lr(folder, "lr.mp4", 8)
+        assert server.PROGRAM.load([{"path": clip}])
+        assert server.PROGRAM.play()[0]
+        t0 = time.time()
+        ok, err = server.PROGRAM_FEED.start()
+        assert ok, err
+        assert server.PROGRAM_FEED.mode == "fmp4", server.PROGRAM_FEED.status()
+        assert server.PROGRAM_FEED.init_ready.wait(4), "미리보기 초기화가 늦다"
+        first = time.time() - t0
+        assert first < 1.5, f"첫 화면이 {first:.2f}초 걸렸다 (조각이 너무 길다)"
+        q, init = server.PROGRAM_FEED.subscribe()
+        init = init or server.PROGRAM_FEED.init_seg
+        assert init and init[4:8] == b"ftyp", "초기화 조각(ftyp)이 없다"
+        boxes = [init]
+        end = time.time() + 4.0
+        while time.time() < end:
+            try:
+                chunk = q.get(timeout=0.3)
+            except queue.Empty:
+                continue
+            if chunk is None:
+                break
+            boxes.append(chunk)
+        server.PROGRAM_FEED.unsubscribe(q)
+        data = b"".join(boxes)
+        assert len(data) > 20000, f"미리보기 데이터가 너무 적다 ({len(data)}바이트)"
+        out = str(Path(folder) / "preview.mp4")
+        Path(out).write_bytes(data)
+        # 영상: 검정이 아닌 프레임이 있는가
+        gray = subprocess.run(
+            [server.FFMPEG, "-v", "error", "-i", out, "-vf",
+             "scale=16:9,format=gray", "-f", "rawvideo", "pipe:1"],
+            capture_output=True).stdout
+        n = 16 * 9
+        frames = len(gray) // n
+        assert frames > 20, f"미리보기 영상 프레임이 {frames}개뿐이다"
+        means = [sum(gray[i * n:(i + 1) * n]) / n for i in range(frames)]
+        assert max(means) > 40, "미리보기 영상이 내내 검정이다"
+        # 소리: 좌 440 · 우 880, 무음 구간 없음
+        pcm = _pcm_of(out, 1)
+        assert len(pcm) > 48000 * 4, "미리보기 소리가 거의 없다"
+        assert _tone_hz(pcm, 0) == 440, "미리보기 왼쪽 소리가 440Hz가 아니다"
+        assert _tone_hz(pcm, 1) == 880, "미리보기 오른쪽 소리가 880Hz가 아니다"
+        rms = _rms_windows(pcm)[4:-2]
+        weak = [v for v in rms if v < 0.15]
+        assert len(weak) <= 1, f"미리보기 소리가 끊긴다 (약한 구간 {len(weak)}개)"
+    finally:
+        _program_reset()
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_v202_program_out_audio_is_one_to_one_with_video():
+    """SDI로 나가는 소리는 영상과 1:1 (무음 삽입·길이 어긋남 없음)."""
+    _program_reset()
+    folder = _tmpdir()
+    out = str(Path(folder) / "pgm.mp4")
+    try:
+        clip = _clip_lr(folder, "lr.mp4", 8)
+        assert server.PROGRAM.load([{"path": clip}])
+        assert server.PROGRAM_OUT.start("file:" + out)[0]
+        ok, msg = server.PROGRAM.play()
+        assert ok, msg
+        end = time.time() + 5.0
+        while time.time() < end:
+            time.sleep(0.5)
+        before = server.PROGRAM_OUT.status()
+        assert before["written"] > 60, f"송출 프레임이 {before['written']}개뿐이다"
+        server.PROGRAM_OUT.stop()
+        info = subprocess.run(
+            [server.FFPROBE, "-v", "error", "-show_entries",
+             "stream=codec_type,duration", "-of", "csv=p=0", out],
+            capture_output=True, text=True).stdout
+        durs = {}
+        for line in info.strip().splitlines():
+            parts = [p for p in line.split(",") if p]
+            if len(parts) >= 2 and parts[-1] not in ("", "N/A"):
+                durs[parts[0]] = float(parts[-1])
+        assert "video" in durs and "audio" in durs, durs
+        assert abs(durs["video"] - durs["audio"]) < 0.5, durs
+        pcm = _pcm_of(out, 1)
+        assert _tone_hz(pcm, 0) == 440, "PGM 왼쪽 소리가 440Hz가 아니다"
+        assert _tone_hz(pcm, 1) == 880, "PGM 오른쪽 소리가 880Hz가 아니다"
+        rms = _rms_windows(pcm)
+        # 시작 무음(첫 화면 준비)은 있어도 되지만, 중간에 끊기면 안 된다
+        body = [v for v in rms[len(rms) // 4:] if v < 0.05]
+        assert not body, f"PGM 소리가 중간에 끊긴다 ({len(body)}구간)"
+    finally:
+        _program_reset()
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_v202_stop_does_not_block_when_output_is_stalled():
+    """장치가 응답하지 않아 프레임 쓰기가 막혀도 stop()이 곧바로 끝난다.
+
+    예전에는 proc.stdin.close()가 막힌 스레드의 버퍼 잠금을 기다리며 영원히
+    멈춰 '정지/송출 끄기/앱 종료'가 아무 반응이 없었다(재현 30초 초과).
+    """
+    if os.name == "nt":
+        return          # FIFO는 리눅스·맥에서만 만든다
+    _program_reset()
+    folder = _tmpdir()
+    fifo = str(Path(folder) / "stall.fifo")
+    os.mkfifo(fifo)
+
+    class _Bus:
+        def __init__(self):
+            self.n = 0
+
+        def wait_next(self, last, timeout=0.5):
+            time.sleep(1 / 30.0)
+            self.n += 1
+            std = server.program_standard()
+            return (self.n, server._black_frame(std), bytes(6404))
+
+    out = server.ProgramOut(_Bus(), "PGM", "port_pgm_out")
+    try:
+        ok, msg = out.start("file:" + fifo)
+        assert ok, msg
+        time.sleep(1.5)             # 파이프가 차서 프레임 쓰기가 막힌다
+        started = time.time()
+        done = []
+
+        def _stop():
+            out.stop()
+            done.append(time.time() - started)
+        t = threading.Thread(target=_stop, daemon=True)
+        t.start()
+        t.join(timeout=5.0)
+        assert done, "stop()이 5초 안에 끝나지 않았다 (교착)"
+        assert done[0] < 3.0, f"stop()이 {done[0]:.2f}초 걸렸다"
+        assert not out.running
+    finally:
+        _program_reset()
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_v202_preview_feed_restarts_after_ffmpeg_dies():
+    """미리보기 ffmpeg가 죽어도 스스로 다시 켜져 검은 화면으로 남지 않는다."""
+    _program_reset()
+    folder = _tmpdir()
+    try:
+        clip = _make_clip(folder, "a.mp4", 4)
+        assert server.PROGRAM.load([{"path": clip}])
+        assert server.PROGRAM.play()[0]
+        feed = server.PROGRAM_FEED
+        assert feed.start()[0]
+        assert feed.init_ready.wait(4)
+        proc = feed.proc
+        assert proc is not None
+        proc.kill()
+        end = time.time() + 5.0
+        while time.time() < end:
+            time.sleep(0.2)
+            if feed.proc is not None and feed.proc is not proc \
+                    and feed.proc.poll() is None:
+                break
+        assert feed.proc is not None and feed.proc is not proc, "다시 켜지지 않았다"
+        assert feed.proc.poll() is None
+        assert feed.restarts >= 1
+        # 새 스트림도 초기화 조각을 낸다
+        assert feed.init_ready.wait(5)
+    finally:
+        _program_reset()
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_v202_ui_pgm_preview_visible_and_self_healing():
+    """PGM <video>는 opacity:0 규칙에 가려지지 않고, 안 뜨면 스스로 다시 붙는다."""
+    html = _index_html()
+    # 원인: v1.8.2 전환 효과가 미리보기까지 투명하게 만들었다
+    assert "#pagePlay .videobox video{position:absolute" in html
+    assert "#pagePlay .videobox video.progprev{opacity:1}" in html
+    # MJPEG 대체 그림은 평소 감춰 <video>를 가리지 않는다
+    assert "#playVideoBox.progmon img.progprev{display:none}" in html
+    assert 'id="progPreviewImg"' in html
+    # 서버에 방식을 먼저 묻고, 안 뜨면 다시 붙는다
+    assert "/api/program/preview/info" in html
+    assert "function checkProgPreview()" in html
+    assert "function openProgPreview()" in html
+    assert "progPreviewTimer = setInterval(checkProgPreview, 1500)" in html
+    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    assert 'u.path == "/api/program/preview/info"' in src
+    assert "def _program_preview_info" in src
+    # 빈 200(검은 화면으로 굳는 응답) 대신 이유를 알린다
+    assert '{"ok": False, "error"' in src
 
 if __name__ == "__main__":
     # python3 tests/test_server.py 로도 전체 시험이 돈다 (중간 main 블록 정리)
