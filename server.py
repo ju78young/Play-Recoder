@@ -39,7 +39,7 @@ UPLOAD_DIR = BASE / "uploads"
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.0.3")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.0.4")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -2592,6 +2592,9 @@ class ProgramPlayer:
         self.pgm_peak = 0.0               # PGM 오디오 레벨(0~1)
         self._last_audio = b""            # TAKE 순간 크로스페이드용 직전 소리
         self._take_fade = False           # 다음 틱 소리에 크로스페이드를 건다
+        # TAKE가 PVW 디코더에서 꺼낸 첫 프레임·첫 소리. 버리지 않고 다음 틱에
+        # 그대로 내보낸다 (예전에는 33ms 한 프레임만큼 소리가 빠졌다).
+        self._take_pack = None
         self.tally_enabled = False        # 탈리 신호는 받지 않는다
         self.preload_idx = -1
         self._preload_token = 0
@@ -2774,7 +2777,7 @@ class ProgramPlayer:
             self._clear_pvw_locked()
             self.decoders[pvw_slot] = None
         if dec is not None:
-            dec.stop()
+            self._stop_async(dec)
         if changed and was_playing:
             return True, ("재생 모드: 재생을 정지했습니다. 목록을 순서대로 쭉 "
                           "재생하려면 ▶ 재생을 누르세요 (TAKE 없음).")
@@ -2986,15 +2989,17 @@ class ProgramPlayer:
             self.pvw_hold = None
             self.pvw_token += 1
             self._state_seq += 1
-            samples = program_samples(self.std, max(1, self._tick_n))
+            samples = program_samples(self.std, max(1, self._tick_n + 1))
             audio = None
             if new_dec is not None:
                 audio = new_dec.take_audio(samples)
             if not in_tick:
                 # 시계 밖(버튼)에서 바꿨을 때는 다음 틱에서 크로스페이드
                 self._take_fade = True
+            # 꺼낸 첫 프레임·첫 소리를 다음 틱이 그대로 내보낸다 (버리지 않는다)
+            self._take_pack = (frame, audio)
         if old_dec is not None:
-            old_dec.stop()
+            self._stop_async(old_dec)
         if audio is None:
             audio = silence(samples)
         # 하이퍼덱 항목이면 TAKE 순간 덱을 재생/정지한다 (영상은 이미 2번 입력으로 오고 있다)
@@ -3186,12 +3191,28 @@ class ProgramPlayer:
             start_idx = self.current
             start_pos = self.position
             version = self._state_seq
+            # TAKE가 꺼내 둔 첫 프레임·첫 소리 (있으면 이번 틱에 그대로 내보낸다)
+            take_pack = self._take_pack
+            self._take_pack = None
         samples = program_samples(std, n)
         frame = None
         audio = None
         advance = False
         stale = False
-        if mode == "play" and item:
+        if mode == "play" and item and take_pack is not None:
+            # TAKE 직후 첫 프레임: 디코더에서 또 꺼내면 첫 소리(약 33ms)가 빠지고
+            # 첫 화면도 건너뛴다. PVW에서 꺼낸 그 프레임을 그대로 송출한다.
+            frame, audio = take_pack
+            if audio is None:
+                audio = silence(samples)
+            if self._take_fade:
+                audio = crossfade_audio(self._last_audio, audio)
+                self._take_fade = False
+            with self.lock:
+                if mode == self.mode and self.current == start_idx:
+                    self.hold = frame
+            self._maybe_preload()
+        elif mode == "play" and item:
             dec = self.decoders.get(active)
             # 디코더는 상태를 바꾸는 쪽(재생·이동·TAKE)이 연다. 시계 스레드가
             # 여기서 직접 열면 느린 PC에서 오래 막혀 시계가 밀리고, 동시에
@@ -3336,7 +3357,7 @@ class ProgramPlayer:
         with self.lock:
             old = self.decoders.get(slot)
         if old is not None:
-            old.stop()
+            self._stop_async(old)
         ok, err = dec.start()
         if not ok:
             self._set_alert(f"{item.get('name', '')} 디코더 실패: {err}")
@@ -3353,7 +3374,7 @@ class ProgramPlayer:
                 self._state_seq += 1
         # 그사이 다른 곳이 넣은 디코더가 있으면 멈춰 샌 프로세스가 없게 한다
         if prev is not None and prev is not dec and prev is not old:
-            prev.stop()
+            self._stop_async(prev)
         return dec
 
     def _maybe_preload(self):
@@ -3416,25 +3437,62 @@ class ProgramPlayer:
         if stale:
             dec.stop()
 
-    def _stop_decoders(self, keep_pvw=False):
+    def _stop_decoders(self, keep_pvw=False, keep_preload=False, background=False):
         """디코더를 모두 멈춘다. keep_pvw=True면 PVW 대기 항목은 살려 둔다
-        (멈춤 항목의 끝 화면을 잡고 있을 때 다음 항목 대기를 유지)."""
+        (멈춤 항목의 끝 화면을 잡고 있을 때 다음 항목 대기를 유지).
+
+        keep_preload=True면 미리 받아 둔 다음 클립(반대 슬롯)은 살려 둔다
+        (이동했다고 다음 클립을 다시 열면 전환 때 검은 화면이 생긴다).
+        background=True면 프로세스를 끄는 일은 작업 스레드에 맡기고 바로 돌아온다
+        (모드 전환 응답이 ffmpeg 정지를 기다리지 않게).
+        """
         with self.lock:
-            self._preload_token += 1
-            self._state_seq += 1
             pvw_slot = self.other_slot()
+            other = self.decoders.get(pvw_slot)
+            keep_slot = False
+            if other is not None:
+                if keep_pvw and self.pvw_ready:
+                    keep_slot = True
+                elif keep_preload and self.preload_idx >= 0:
+                    keep_slot = True
+            if not keep_slot:
+                keep_preload = False
+            self._state_seq += 1
             decs = []
             for slot, dec in list(self.decoders.items()):
-                if keep_pvw and slot == pvw_slot and self.pvw_ready:
+                if keep_slot and slot == pvw_slot:
                     continue
                 decs.append((slot, dec))
                 self.decoders[slot] = None
-            self.preload_idx = -1
+            if not keep_preload:
+                self._preload_token += 1
+                self.preload_idx = -1
             if not keep_pvw:
                 self._clear_pvw_locked()
+        if background:
+            if decs:
+                threading.Thread(target=self._stop_decs, args=(decs,),
+                                 daemon=True, name="dec-stop").start()
+            return
+        self._stop_decs(decs)
+
+    @staticmethod
+    def _stop_decs(decs):
         for _slot, dec in decs:
             if dec is not None:
-                dec.stop()
+                try:
+                    dec.stop()
+                except Exception:
+                    pass
+
+    @staticmethod
+    def _stop_async(dec):
+        """디코더 프로세스 끄기를 작업 스레드로 미룬다 (응답·시계를 막지 않는다)."""
+        if dec is None:
+            return
+        threading.Thread(target=ProgramPlayer._stop_decs,
+                         args=([(None, dec)],), daemon=True,
+                         name="dec-stop").start()
 
     # --- 조작 -------------------------------------------------------------
     def load(self, items, current=None):
@@ -3603,8 +3661,10 @@ class ProgramPlayer:
             self.position = 0
             self._state_seq += 1
             self.hold = None
+            self._take_pack = None
         # PVW 대기 항목은 살려 둔다: PGM을 멈춰도 4번 출력의 스탠바이 화면은 유지
-        self._stop_decoders(keep_pvw=True)
+        # (디코더 프로세스를 끄는 일은 뒤로 미룬다 → 모드 전환 응답이 바로 돌아온다)
+        self._stop_decoders(keep_pvw=True, background=True)
         self.bus.publish(PROGRAM_BLACK.setdefault(id(self.std), _black_frame(self.std)),
                          silence(program_samples(self.std, max(1, self._tick_n))))
         return True, "정지했습니다 (PGM 블랙 + 무음 · PVW 스탠바이 유지)."
@@ -3656,19 +3716,37 @@ class ProgramPlayer:
 
     def _goto(self, index, play=True):
         with self.lock:
+            nxt = self.next_playable(index)
+            pre = bool(play and self.preload_idx == index
+                       and self.decoders.get(self.other_slot()) is not None)
+            keep_pvw = bool(self.pvw_ready and self.pvw_index != index)
+            keep_pre = bool(not keep_pvw and self.preload_idx >= 0
+                            and self.preload_idx == nxt and nxt != index)
             self.current = index
             self.position = 0
             self.mode = "play" if play else "standby"
             self._state_seq += 1
             item = self.items[index]
-        self._stop_decoders()
-        self._open_decoder(index, 0, self.active)
+        if pre:
+            # 다음 클립으로 미리 받아 둔 디코더가 있으면 그대로 갈아 끼운다 (검은 화면 없음)
+            self._swap_to(index, 0, "play")
+        else:
+            # 준비된 다음 클립(PVW·프리로드)은 버리지 않는다
+            self._stop_decoders(keep_pvw=keep_pvw, keep_preload=keep_pre)
+            self._open_decoder(index, 0, self.active)
         self.start_clock()
         self._cue_pvw_async()
         return True, f"{index + 1}번 {item['name']}"
 
     def goto(self, index, seconds=0.0, play=True):
-        """지정한 항목의 지정 지점으로 바로 간다 (브라우저 조작을 그대로 반영)."""
+        """지정한 항목의 지정 지점으로 바로 간다 (브라우저 조작을 그대로 반영).
+
+        v2.0.4: 예전에는 무엇을 하든 _stop_decoders()로 두 엔진을 모두 버렸다.
+        그래서 더블클릭으로 이동할 때마다 준비해 둔 다음 클립(PVW)까지 사라져
+        0.2~0.5초 검은 화면 뒤에 다시 준비해야 했다. 이제는
+          - 가는 항목이 PVW에 준비돼 있으면 그 디코더를 그대로 PGM으로 올리고(TAKE와 같은
+            방식), - 아니면 PVW·프리로드는 살려 둔 채 지금 엔진만 바꾼다.
+        """
         with self.lock:
             if not (0 <= index < len(self.items)):
                 return False, "항목을 찾을 수 없습니다."
@@ -3676,12 +3754,29 @@ class ProgramPlayer:
             item = self.items[index]
             frame = int(round(float(seconds or 0) * std["num"] / std["den"]))
             frame = max(0, min(frame, self.item_frames(item) - 1))
+            # 시작 지점(0초)으로 가는 것이고 그 항목이 PVW에 준비돼 있으면
+            # 디코더를 새로 열지 않고 PVW 엔진을 그대로 PGM으로 쓴다
+            promote = bool(play and frame == 0 and self.pvw_ready
+                           and self.pvw_index == index)
+            nxt = self.next_playable(index)
+            keep_pre = bool(not promote and self.preload_idx >= 0
+                            and self.preload_idx == nxt and nxt != index)
+            keep_pvw = bool(not promote and self.pvw_ready
+                            and self.pvw_index != index)
             self.current = index
             self.position = frame
             self.mode = "play" if play else "standby"
             self._state_seq += 1
             name = item["name"]
-        self._stop_decoders()
+        if promote:
+            pack = self._switch_to_pvw()
+            if pack is not None:
+                with self.lock:
+                    self._take_pack = pack      # 다음 틱이 이 프레임을 그대로 내보낸다
+                self.start_clock()
+                self._cue_pvw_async()
+                return True, f"{index + 1}번 {name} (PVW에서 바로 올렸습니다)"
+        self._stop_decoders(keep_pvw=keep_pvw, keep_preload=keep_pre)
         self._open_decoder(index, frame, self.active)
         self.start_clock()
         self._cue_pvw_async()
@@ -3704,7 +3799,11 @@ class ProgramPlayer:
             self.mode = keep_mode
             self._state_seq += 1
             idx = self.current
-        self._stop_decoders(keep_pvw=True)
+            nxt = self.next_playable(idx)
+            keep_pre = bool(not self.pvw_ready and self.preload_idx >= 0
+                            and self.preload_idx == nxt)
+        # 탐색은 지금 클립만 다시 연다: PVW 대기·미리 받아 둔 다음 클립은 그대로 둔다
+        self._stop_decoders(keep_pvw=True, keep_preload=keep_pre)
         self._open_decoder(idx, frame, self.active)
         self.start_clock()
         self._cue_pvw_async()
@@ -3825,7 +3924,7 @@ class ProgramPlayer:
                         self.hold = first
             dec.clear_audio()
             if old is not None:
-                old.stop()
+                self._stop_async(old)
             self._cue_pvw_async()
             return
         with self.lock:
@@ -4351,7 +4450,7 @@ class ProgramFeed:
         cmd += ["-vf", ",".join(vf), *enc_args]
         if need_audio:
             cmd += ["-map", "0:v:0", "-map", "1:a:0",
-                    "-b:v", "2500k", "-g", "30", "-sc_threshold", "0",
+                    "-b:v", "2500k", "-g", "15", "-sc_threshold", "0",
                     "-c:a", "aac", "-b:a", "128k", "-ar", str(AUDIO_RATE),
                     "-ac", "2",
                     "-f", "mp4",

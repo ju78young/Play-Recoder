@@ -814,9 +814,9 @@ def _index_html():
     return (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
 
 
-def test_app_version_is_2_0_3():
-    assert server.APP_VERSION == "2.0.3"
-    assert 'PLAYRECODER_VERSION", "2.0.3"' in (
+def test_app_version_is_2_0_4():
+    assert server.APP_VERSION == "2.0.4"
+    assert 'PLAYRECODER_VERSION", "2.0.4"' in (
         Path(server.BASE) / "server.py").read_text(encoding="utf-8")
 
 
@@ -1525,6 +1525,8 @@ def _program_reset():
         server.PROGRAM.pvw_shown = None
         server.PROGRAM._last_audio = b""
         server.PROGRAM._take_fade = False
+        server.PROGRAM._take_pack = None
+        server.PROGRAM.preload_idx = -1
     server.PROGRAM.alert = {}
     server.PROGRAM_OUT.was_running = False
     server.PVW_OUT.was_running = False
@@ -3791,6 +3793,191 @@ def test_v203_local_video_never_sounds_while_program_preview_plays():
     assert "if (!v.paused) { try { v.pause(); } catch(e) {} }" in check
     # 로컬 재생을 다시 시작할 때는 미리보기 소리 설정을 되살린다
     assert 'video.muted = previewMuted; video.play();' in html
+
+
+# --- v2.0.4 ---------------------------------------------------------------
+def test_v204_prog_preview_uses_media_source_and_follows_live_edge():
+    """PGM 미리보기: <video src>로 통째로 받던 것을 MediaSource로 받아 조각마다 붙이고,
+    버퍼 끝보다 0.7초 넘게 밀리면 최신 지점(끝-0.15초)으로 건너뛴다.
+    브라우저가 MSE를 못 쓰면 예전 src 방식으로 되돌아간다."""
+    html = _index_html()
+    assert "PROG_LAG_MAX = 0.7" in html and "PROG_LAG_KEEP = 0.15" in html
+    assert "new MediaSource()" in html and "addSourceBuffer(" in html
+    assert "resp.body.getReader()" in html          # 스트림을 조각으로 받는다
+    head = _section(html, "function progMseMime(u8){", "function progMseFind(")
+    # 초기 조각(ftyp+moov)의 avcC에서 실제 프로파일·레벨을 읽어 코덱을 만든다
+    assert "avcC" in head and "mp4a.40.2" in head
+    follow = _section(html, "function progMseFollow(m){", "async function progMseRun(")
+    assert "end - el.currentTime > PROG_LAG_MAX" in follow
+    assert "end - PROG_LAG_KEEP" in follow
+    # 폴백: MSE를 못 쓰면 예전 <video src>로 붙는다
+    assert 'el.src = "/api/program/preview?t=" + now;' in html
+    assert "if (!MediaSource.isTypeSupported(mime)) throw" in html
+    # 이전 방식은 ?preview=src 로 남겨 둔다 (실측 비교용)
+    assert "preview=src" in html
+
+
+def test_v204_news_mode_meters_are_overlay_and_pgm_is_16_9():
+    """뉴스 모드: L/R 미터를 영상 위에 얹어 PGM 영상이 PVW와 같은 16:9(313x176)가 된다."""
+    html = _index_html()
+    wrap = _section(html, "body.modeNews #pagePlay #panePgm .previewwrap{",
+                    "body.modeNews #pagePlay #panePgm #playVideoBox{")
+    assert "position:relative" in wrap and "gap:0" in wrap and "flex:0 0 auto" in wrap
+    meter = _section(html, "body.modeNews #pagePlay #panePgm .previewwrap .sidemeter{",
+                     ".sidemeter:first-child{")
+    assert "position:absolute" in meter and "width:14px" in meter
+    assert "top:6px" in meter and "bottom:6px" in meter
+    assert "z-index:5" in meter and "opacity:.85" in meter
+    assert ".sidemeter:first-child{left:4px}" in html
+    assert ".sidemeter:last-child{right:4px}" in html
+    # 재생 모드에는 영향이 없다 (body.modeNews 안에서만)
+    assert "body.modePlay .switcher #panePgm .previewwrap{" in html
+
+
+def test_v204_space_repeat_is_ignored_and_dblclick_cues_pvw():
+    """스페이스바를 길게 눌러도 TAKE가 연발로 나가지 않고, 뉴스 모드 목록 더블클릭은
+    PGM으로 바로 송출하지 않고 PVW에만 세운다 (재생 모드는 예전처럼 바로 재생)."""
+    html = _index_html()
+    keydown = _section(html, 'document.addEventListener("keydown", e => {',
+                       'if (progState.onair && playMode === "news") doTake();')
+    assert keydown.index("if (e.repeat) return;") < keydown.index('if (e.code !== "Space"')
+    dbl = _section(html, 'li.addEventListener("dblclick", () => {', "li.addEventListener(\"contextmenu\"")
+    assert 'progCmd("pvw", { index: i })' in dbl
+    assert 'if (playMode === "news"' in dbl
+    assert "play(i);" in dbl          # 재생 모드는 그대로 바로 재생
+
+
+def test_v204_play_pill_shows_real_state():
+    """상단 알약: play=ON AIR, pause=일시정지, standby=스탠바이, stop/기타=정지."""
+    html = _index_html()
+    follow = _section(html, "function followProgramState(st){",
+                      "function renderProgState(st){")
+    assert 'playing ? "ON AIR"' in follow
+    assert 'st.mode === "pause" ? "일시정지"' in follow
+    assert 'st.mode === "standby" ? "스탠바이"' in follow
+    assert ': "정지";' in follow
+    # 정지 버튼을 누르면 알약도 정지로 바뀐다 (송출 밖 재생)
+    stop = _section(html, "function stopPlayback(){", '$("btnStop").onclick')
+    assert 'pillPlay").textContent = "정지"' in stop
+
+
+def test_v204_take_keeps_first_audio_frame_in_output():
+    """TAKE가 PVW 디코더에서 꺼낸 첫 프레임·첫 소리(약 33ms)를 버리지 않고
+    바로 다음 송출 프레임으로 내보낸다 (예전에는 그 한 프레임 소리가 빠졌다)."""
+    class _FakeDec:
+        eof = False
+        error = ""
+
+        def __init__(self, audio_byte):
+            self.audio_byte = audio_byte
+            self.frames = [b"F" * 64] * 50
+
+        def take_frame(self, timeout=0.0):
+            return self.frames.pop(0) if self.frames else None
+
+        def take_audio(self, samples):
+            return bytes([self.audio_byte]) * (samples * 4)
+
+        def clear_audio(self):
+            pass
+
+        def stop(self):
+            pass
+
+    _program_reset()
+    try:
+        prog = server.PROGRAM
+        with prog.lock:
+            prog.items = [{"name": "a.mp4", "path": "/nope/a.mp4", "duration": 5},
+                          {"name": "b.mp4", "path": "/nope/b.mp4", "duration": 5}]
+            prog.play_mode = "news"
+            prog.current = 0
+            prog.position = 10
+            prog.mode = "play"
+            prog._clock_run = False
+            prog._tick_n = 0
+            prog.decoders = {"A": _FakeDec(0x00), "B": _FakeDec(0x5A)}
+            prog.active = "A"
+            prog.pvw_index = 1
+            prog.pvw_ready = True
+            prog.pvw_hold = b"P" * 64
+            prog._last_audio = b""
+            prog._take_pack = None
+            prog._take_fade = False
+            prog.bus = server.ProgramBus()
+            prog.pvw_bus = server.ProgramBus()
+        # 시계 틱 안에서 바꾸는 것과 같게 in_tick=True (크로스페이드 없이 그대로)
+        pack = prog._switch_to_pvw(in_tick=True)
+        assert pack is not None and prog._take_pack == pack
+        first_frame, first_audio = pack
+        assert first_frame == b"P" * 64           # PVW가 잡고 있던 첫 화면
+        assert first_audio.strip(b"\x5a") == b""  # PVW 디코더에서 꺼낸 첫 소리
+        assert prog._tick_n == 0
+        prog._tick(1)
+        n, frame, audio = prog.bus.peek()
+        assert n >= 1
+        assert frame == first_frame, "TAKE 첫 프레임이 송출되지 않았다"
+        assert audio == first_audio, "TAKE 첫 소리 한 프레임이 빠졌다"
+        assert audio != server.silence(len(audio) // 4)
+        with prog.lock:
+            assert prog.position == 1           # 첫 프레임은 이미 TAKE 때 셈에 들어갔다
+            assert prog.current == 1 and prog.mode == "play"
+    finally:
+        _program_reset()
+
+
+def test_v204_goto_keeps_prepared_pvw_and_promotes_it():
+    """이동(goto)이 준비된 다음 클립(PVW)을 버리지 않는다.
+
+    같은 클립 안에서 이동하면 PVW는 그대로여야 하고(디코더를 다시 열지 않는다),
+    PVW에 서 있는 항목으로 이동하면 그 디코더를 그대로 PGM으로 올린다(TAKE와 같다).
+    """
+    _program_reset()
+    old_settings = server.SETTINGS_FILE
+    folder = _tmpdir()
+    try:
+        server.SETTINGS_FILE = Path(folder) / "settings.json"
+        server.save_settings({"port_pgm_out": "__test__", "port_pvw_out": "__test__"})
+        _v2_setup(folder, names=(("a.mp4", 4), ("b.mp4", 4), ("c.mp4", 3)))
+        assert server.program_onair(True)[0]
+        assert server.PROGRAM.play()[0]
+        end = time.time() + 15
+        while time.time() < end and not server.PROGRAM.pvw_ready:
+            time.sleep(0.05)
+        assert server.PROGRAM.pvw_ready and server.PROGRAM.pvw_index == 1
+        pvw_slot = server.PROGRAM.other_slot()
+        with server.PROGRAM.lock:
+            dec_before = server.PROGRAM.decoders.get(pvw_slot)
+            assert dec_before is not None
+        # 1) 같은 클립 안에서 이동 → PVW 디코더·준비 상태가 그대로
+        ok, _m = server.PROGRAM.goto(0, 1.0, True)
+        assert ok
+        with server.PROGRAM.lock:
+            assert server.PROGRAM.pvw_ready and server.PROGRAM.pvw_index == 1
+            assert server.PROGRAM.decoders.get(server.PROGRAM.other_slot()) is dec_before, \
+                "이동하면서 준비된 다음 클립 디코더를 버렸다"
+        # 2) PVW에 서 있는 항목으로 이동 → 그 디코더를 그대로 PGM으로 올린다
+        ok, msg = server.PROGRAM.goto(1, 0, True)
+        assert ok and "PVW" in msg, msg
+        st = server.PROGRAM.status()
+        assert st["current"] == 1 and st["mode"] == "play"
+        with server.PROGRAM.lock:
+            assert server.PROGRAM.decoders.get(server.PROGRAM.active) is dec_before, \
+                "PVW에 준비된 디코더를 다시 열었다"
+    finally:
+        _program_reset()
+        server.SETTINGS_FILE = old_settings
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_v204_mode_switch_returns_without_waiting_for_decoder_stop():
+    """모드 전환은 ffmpeg 정지를 기다리지 않고 바로 응답한다 (디코더 정리는 뒤로)."""
+    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    stop = _section(src, "    def stop(self):\n        with self.lock:\n            self.mode = \"stop\"",
+                    "    def standby(self, index=None):")
+    assert "background=True" in stop
+    stopper = _section(src, "    def _stop_decoders(self,", "    @staticmethod")
+    assert "background=False" in stopper     # 기본은 즉시 정지, 필요할 때만 뒤로
 
 
 if __name__ == "__main__":

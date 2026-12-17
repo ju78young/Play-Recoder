@@ -401,13 +401,23 @@
      flex:1 1 auto 로 두었는데, 부모 높이가 내용으로 정해지며 PGM이 좁고
      세로로 찌그러졌다 (1600x900 실측: PGM 241x236 vs PVW 313x176).
      재생 모드(한 칸)는 지금 크기를 그대로 둔다 (body.modeNews 로만 적용). */
-  body.modeNews #pagePlay #panePgm .previewwrap{flex:0 0 auto;min-height:0}
+  body.modeNews #pagePlay #panePgm .previewwrap{position:relative;gap:0;flex:0 0 auto;min-height:0}
   /* [L 미터 | 16:9 PGM | R 미터]가 모두 빨간 테두리 안에 들어오게: 영상 칸이
      남는 폭을 차지하되(flex:1 1 0) 미터 자리를 밀어내지 않게 폭을 0부터 늘린다
      (width:100% + flex:0 0 auto 였을 때는 영상 칸이 칸 폭을 다 먹어 R 미터가
      빨간 테두리 밖으로 밀려 잘렸다). */
   body.modeNews #pagePlay #panePgm #playVideoBox{flex:1 1 0;min-width:0;width:auto;
     aspect-ratio:16/9;height:auto}
+  /* v2.0.4: L/R 미터를 영상 위에 반투명 오버레이로 얹는다. 미터가 flex로 폭을
+     나눠 가지면 PGM 영상만 241x136으로 작아져 PVW(313x176)와 달라졌다.
+     오버레이로 두면 영상 칸이 칸 폭 전체를 차지해 PVW와 같은 16:9가 된다.
+     (재생 모드에는 영향 없게 body.modeNews 로만 적용한다.) */
+  body.modeNews #pagePlay #panePgm .previewwrap .sidemeter{
+    position:absolute;top:6px;bottom:6px;width:14px;z-index:5;opacity:.85;
+    padding:3px 2px;gap:2px;pointer-events:none}
+  body.modeNews #pagePlay #panePgm .previewwrap .sidemeter span{font-size:9px}
+  body.modeNews #pagePlay #panePgm .previewwrap .sidemeter:first-child{left:4px}
+  body.modeNews #pagePlay #panePgm .previewwrap .sidemeter:last-child{right:4px}
   body.modeNews #pagePlay #panePvw .pvwbox{flex:0 0 auto;min-height:0;width:100%;max-width:100%}
   #playVideoBox>video{width:100%;height:100%;object-fit:contain;background:#000}
   @media (max-width:760px){.switcher{grid-template-columns:1fr}}
@@ -2508,7 +2518,19 @@ function render(){
         ? "'제외 / 해제'를 누르면 제외가 풀립니다."
         : "'제외 / 해제'를 누르면 재생에서 제외됩니다."));
     });
-    li.addEventListener("dblclick", () => play(i));
+    li.addEventListener("dblclick", () => {
+      /* v2.0.4: 뉴스 모드에서는 더블클릭해도 곧바로 송출(PGM)하지 않고 PVW에만
+         세운다 — 방송 중에 잘못 눌렀다고 화면이 바뀌면 안 된다. 송출은 TAKE로. */
+      if (playMode === "news" && (progState.onair || progState.play_mode === "news")) {
+        selected = i;
+        progCmd("pvw", { index: i }).then(r => {
+          if (r && r.message) msg(r.message);
+          pollProgram();
+        });
+        return;
+      }
+      play(i);
+    });
     li.addEventListener("contextmenu", e => {
       e.preventDefault(); e.stopPropagation();
       selected = i;
@@ -2956,6 +2978,8 @@ function stopPlayback(){
   video = videoA;
   video.classList.add("live");
   $("btnPlay").textContent = "▶ 재생";
+  /* v2.0.4: 정지했는데 알약이 '일시정지'로 남지 않게 */
+  if ($("pillPlay")) { $("pillPlay").textContent = "정지"; $("pillPlay").classList.remove("onair"); }
   offset = cur() && !isExcluded(cur()) ? trimStart(cur()) : 0;
   $("counter").textContent = fmt(offset); $("bar").style.width = "0";
   renderStandbyTag();
@@ -3999,7 +4023,13 @@ function followProgramState(st){
   const playing = st.mode === "play";
   if ($("btnPlay")) $("btnPlay").textContent = playing ? "일시정지" : "▶ 재생";
   if ($("pillPlay")) {
-    $("pillPlay").textContent = playing ? "ON AIR" : "일시정지";
+    /* v2.0.4: play가 아닌 것을 모두 '일시정지'로 보여 정지(stop)일 때도
+       일시정지로 떴다. 서버 상태를 그대로 글자로 옮긴다. */
+    const pillText = playing ? "ON AIR"
+      : st.mode === "pause" ? "일시정지"
+      : st.mode === "standby" ? "스탠바이"
+      : "정지";                     /* stop · end-hold · 그 밖의 상태 */
+    $("pillPlay").textContent = pillText;
     $("pillPlay").classList.toggle("onair", playing);
   }
   if ($("onairTag")) $("onairTag").classList.toggle("on", playing);
@@ -4167,7 +4197,160 @@ function renderStandbyButton(st){
 let lastProgAlertId = 0;
 
 let progPreviewTimer = null, progPreviewFails = 0;
-let progPreviewMode = "fmp4", progPreviewLastOpen = 0, progPreviewLastTime = 0;
+let progPreviewMode = "mse", progPreviewLastOpen = 0, progPreviewLastTime = 0;
+/* v2.0.4: PGM 미리보기를 MediaSource(MSE)로 받아 '지금 방송 화면'을 따라간다.
+   예전에는 <video src="/api/program/preview">로 통째로 받았는데, 브라우저가
+   처음 받은 지점부터 재생하므로 시간이 지날수록 방송 화면보다 점점 뒤로 밀렸다
+   (지연이 1~3초까지 자람). 이제는 조각을 받는 대로 SourceBuffer에 붙이고,
+   버퍼 끝보다 0.7초 넘게 뒤처지면 최신 지점(끝-0.15초)으로 건너뛴다.
+   MSE를 못 쓰는 브라우저(또는 ?preview=src)에서는 예전 src 방식으로 돌아간다. */
+const PROG_LAG_MAX = 0.7;      /* 이만큼 밀리면 최신 지점으로 건너뛴다 */
+const PROG_LAG_KEEP = 0.15;    /* 건너뛸 때 버퍼 끝에서 남길 여유 */
+const PROG_LEGACY = /(?:^|[?&])preview=src(?:&[^=]*)?(?:&|$)/.test(location.search);
+let progMse = null;            /* 붙어 있는 MediaSource 상태 */
+let progMseSeq = 0;
+
+function progMseSupported(){
+  return !!(window.MediaSource && MediaSource.isTypeSupported && !PROG_LEGACY);
+}
+/* fMP4 초기 조각의 avcC에서 실제 프로파일·레벨을 읽어 MIME을 만든다.
+   libx264는 High(avc1.64...)로 나오므로 avc1.42E01E로 고정하면 붙지 않는다. */
+function progMseMime(u8){
+  const idx = progMseFind(u8, "avcC");
+  if (idx < 0) return "";
+  const hex = v => (v < 16 ? "0" : "") + v.toString(16).toUpperCase();
+  return 'video/mp4; codecs="avc1.' + hex(u8[idx + 5]) + hex(u8[idx + 6])
+    + hex(u8[idx + 7]) + ', mp4a.40.2"';
+}
+function progMseFind(u8, tag){
+  const t = tag.split("").map(c => c.charCodeAt(0));
+  outer:
+  for (let i = 0; i < u8.length - 4; i++) {
+    for (let j = 0; j < t.length; j++) if (u8[i + j] !== t[j]) continue outer;
+    return i;
+  }
+  return -1;
+}
+function progMseStop(){
+  progMseSeq++;
+  const m = progMse;
+  progMse = null;
+  if (!m) return;
+  m.dead = true;
+  try { m.ctrl.abort(); } catch(e) {}
+  try {
+    if (m.ms.readyState === "open" && m.sb && m.ms.sourceBuffers.length)
+      m.ms.removeSourceBuffer(m.sb);
+  } catch(e) {}
+  try { URL.revokeObjectURL(m.url); } catch(e) {}
+}
+function progMseAppend(m, chunk){
+  if (m.dead) return;
+  const u8 = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
+  if (!m.sb) {
+    /* 초기 조각(ftyp+moov)이 다 올 때까지 모아 둔다: moov 안 avcC로 코덱을 안다 */
+    const head = new Uint8Array(m.head.length + u8.length);
+    head.set(m.head, 0); head.set(u8, m.head.length);
+    m.head = head;
+    if (progMseFind(m.head, "moov") < 0) return;
+    const mime = progMseMime(m.head) || 'video/mp4; codecs="avc1.64001E, mp4a.40.2"';
+    if (!MediaSource.isTypeSupported(mime)) throw new Error("코덱 미지원: " + mime);
+    m.sb = m.ms.addSourceBuffer(mime);
+    try { m.sb.mode = "segments"; } catch(e) {}
+    m.sb.addEventListener("updateend", () => {
+      progMseDrain(m);
+      progMseFollow(m);
+      const el = $("progPreview"), b = el && el.buffered;
+      /* 30초가 넘게 쌓이면 오래된 조각을 버린다 (메모리·탐색 부담) */
+      if (b && b.length && b.end(b.length - 1) - b.start(0) > 30) progMseTrim(m, false);
+    });
+    const init = m.head;
+    m.head = new Uint8Array(0);
+    m.queue.push(init);
+    progMseDrain(m);
+    return;
+  }
+  if (m.queue.length > 400) m.queue.splice(0, m.queue.length - 400);
+  m.queue.push(u8);
+  progMseDrain(m);
+}
+function progMseDrain(m){
+  const sb = m.sb;
+  if (m.dead || !sb || sb.updating || !m.queue.length) return;
+  try {
+    sb.appendBuffer(m.queue.shift());
+  } catch(e) {
+    /* 조각이 깨졌거나 버퍼가 꽉 찼다: 오래된 부분을 버리고 다시 받는다 */
+    m.queue.length = 0;
+    m.err = String((e && e.name) || e);
+    progMseTrim(m, true);
+  }
+}
+function progMseTrim(m, hard){
+  const el = $("progPreview"), sb = m.sb;
+  if (!el || !sb || m.dead || sb.updating) return;
+  const b = el.buffered;
+  if (!b || !b.length) return;
+  const start = b.start(0);
+  const cut = hard ? Math.max(start, el.currentTime) : el.currentTime - 5;
+  if (cut > start + 0.4) { try { sb.remove(start, cut); } catch(e) {} }
+}
+/* 버퍼 끝과 지금 재생 지점의 차이를 본다. 0.7초 넘게 밀렸으면 최신 지점으로
+   건너뛰어 '지금 방송 화면'으로 돌아온다 (멈칫·TAKE 연타로 쌓인 지연 회복). */
+function progMseFollow(m){
+  const el = $("progPreview"), sb = m && m.sb;
+  if (!el || !sb || m.dead) return;
+  const b = el.buffered;
+  if (b && b.length) {
+    const end = b.end(b.length - 1);
+    if (end - el.currentTime > PROG_LAG_MAX) {
+      try { el.currentTime = Math.max(b.start(b.length - 1), end - PROG_LAG_KEEP); }
+      catch(e) {}
+    }
+  }
+  if (el.paused) el.play().catch(()=>{});
+}
+async function progMseRun(m){
+  const resp = await fetch("/api/program/preview?t=" + Date.now(),
+                           {cache: "no-store", signal: m.ctrl.signal});
+  if (!resp.ok) {
+    let why = "미리보기를 켜지 못했습니다.";
+    try { const d = await resp.json(); why = d.error || d.message || why; } catch(e) {}
+    throw new Error(why);
+  }
+  if (!resp.body) throw new Error("미리보기 스트림을 받을 수 없습니다.");
+  const reader = resp.body.getReader();
+  while (true) {
+    const {value, done} = await reader.read();
+    if (done) break;
+    if (m.dead || m !== progMse) return;
+    progMseAppend(m, value);
+  }
+  /* 서버가 스트림을 닫았다 (ffmpeg 재시작 등) → 잠시 뒤 다시 붙는다 */
+  if (!m.dead && m === progMse) {
+    m.dead = true;
+    progMse = null;
+    setTimeout(() => { if (progPreviewing) openProgPreview(); }, 300);
+  }
+}
+async function progMseStart(el){
+  const ms = new MediaSource();
+  const m = {ms, sb: null, url: URL.createObjectURL(ms),
+             ctrl: new AbortController(), queue: [], head: new Uint8Array(0),
+             dead: false};
+  progMseStop();
+  progMse = m;
+  const opened = new Promise(res => {
+    if (ms.readyState === "open") return res();
+    ms.addEventListener("sourceopen", () => res(), {once: true});
+    setTimeout(res, 3000);
+  });
+  el.muted = previewMuted;
+  el.src = m.url;
+  await opened;
+  el.play().catch(()=>{});
+  await progMseRun(m);
+}
 
 /* 송출 중에는 PGM 미리보기(progPreview)만 소리를 낸다.
    로컬 <video>는 화면에서만 숨겨지고(visibility:hidden) 소리는 그대로 나므로,
@@ -4200,26 +4383,31 @@ function stopProgPreviewTimer(){
   clearInterval(progPreviewTimer);
   progPreviewTimer = null;
 }
-/* 실제로 화면이 뜨고 있는지 2초마다 본다. 4초째 안 뜨면 스스로 다시 붙는다
+/* 실제로 화면이 뜨고 있는지 1.5초마다 본다. 두 번 연속 안 흐르면 스스로 다시 붙는다
    (예전에는 한 번 실패하면 검은 화면으로 영원히 남았다). */
 function checkProgPreview(){
   if (!progPreviewing) { stopProgPreviewTimer(); return; }
   /* 송출 중에는 로컬 <video>가 다시 살아나면 안 된다: 숨어 있어도 소리는 나므로
-     PGM 미리보기 소리와 겹쳐 울린다 (1.5초마다 한 번 더 확인해 막는다). */
-  [videoA, videoB].forEach(v => { if (!v.paused) { try { v.pause(); } catch(e) {} } });
-  const el = $("progPreview"), img = $("progPreviewImg");
-  let live = false;
-  if (progPreviewMode === "mjpeg") {
-    live = !!(img && img.complete && img.naturalWidth > 0);
-  } else if (el) {
-    /* 서버 스트림이 끊기면 readyState는 4로 남고 시간만 멈춘다.
-       그래서 '재생 시간이 실제로 흐르는지'로 살아 있는지 본다. */
-    if (el.paused && !el.ended) el.play().catch(()=>{});
-    const advanced = el.currentTime > progPreviewLastTime + 0.05;
-    progPreviewLastTime = el.currentTime;
-    live = advanced;
+     PGM 미리보기 소리와 겹쳐 울린다 (1.5초마다 한 번 더 확인해 막는다).
+     이미 멈춰 있으면 아무 것도 건드리지 않는다. */
+  if (!videoA.paused || !videoB.paused) {
+    [videoA, videoB].forEach(v => { if (!v.paused) { try { v.pause(); } catch(e) {} } });
   }
-  if (live) { progPreviewFails = 0; return; }
+  const el = $("progPreview"), img = $("progPreviewImg");
+  if (progPreviewMode === "mjpeg") {
+    if (img && img.complete && img.naturalWidth > 0) { progPreviewFails = 0; return; }
+    if (++progPreviewFails >= 2) openProgPreview();
+    return;
+  }
+  if (!el) return;
+  /* MSE: 밀렸으면 최신 지점으로 건너뛰고, 멈춰 있으면 다시 재생한다 */
+  if (progPreviewMode === "mse") progMseFollow(progMse);
+  /* 서버 스트림이 끊기면 readyState는 4로 남고 시간만 멈춘다.
+     그래서 '재생 시간이 실제로 흐르는지'로 살아 있는지 본다. */
+  if (el.paused && !el.ended) el.play().catch(()=>{});
+  const advanced = el.currentTime > progPreviewLastTime + 0.05;
+  progPreviewLastTime = el.currentTime;
+  if (advanced) { progPreviewFails = 0; return; }
   progPreviewFails++;
   if (progPreviewFails >= 2) openProgPreview();
 }
@@ -4239,7 +4427,6 @@ async function openProgPreview(){
   } catch(e) { info = null; }
   if (!progPreviewing) return;
   const mode = (info && info.ok && info.mode) ? info.mode : "fmp4";
-  progPreviewMode = mode;
   box.classList.toggle("mjpeg", mode === "mjpeg");
   if (info && info.ok === false) {
     const why = info.message || info.error || "미리보기를 준비하지 못했습니다.";
@@ -4247,11 +4434,28 @@ async function openProgPreview(){
   }
   if (mode === "mjpeg") {
     /* ffmpeg에 H.264 인코더가 없을 때: 그림이라도 보여 준다 (소리는 없음) */
+    progMseStop();
+    progPreviewMode = "mjpeg";
     if (el) { try { el.onerror = null; el.pause(); el.removeAttribute("src"); el.load(); } catch(e) {} }
     if (img) img.src = "/api/program/preview?t=" + now;
     return;
   }
   if (img) img.removeAttribute("src");
+  if (progMseSupported() && progPreviewMode !== "src") {
+    try {
+      progPreviewMode = "mse";
+      await progMseStart(el);
+      return;
+    } catch(e) {
+      progMseStop();
+      progPreviewMode = "src";     /* 한 번 실패하면 그 판에서는 예전 방식으로 */
+      msg("PGM 미리보기: MediaSource를 못 써서 기본 방식으로 붙습니다.");
+    }
+    if (!progPreviewing) return;
+  }
+  /* 예전 방식: 스트림 전체를 <video src>로 받는다 (브라우저가 처음부터 재생) */
+  progPreviewMode = "src";
+  el.onerror = () => { if (progPreviewing) openProgPreview(); };
   el.muted = previewMuted;
   try { el.pause(); } catch(e) {}
   el.src = "/api/program/preview?t=" + now;
@@ -4290,6 +4494,8 @@ function stopProgPreview(){
   stopProgPreviewTimer();
   progPreviewFails = 0;
   progPreviewLastTime = 0;
+  progMseStop();                     /* MediaSource·스트림 정리 (있으면) */
+  progPreviewMode = progMseSupported() ? "mse" : "src";   /* 다음에 켜면 MSE부터 */
   $("playVideoBox").classList.remove("progmon");
   $("playVideoBox").classList.remove("mjpeg");
   if (img){ try { img.removeAttribute("src"); } catch(e) {} }
@@ -4402,6 +4608,9 @@ $("btnProgOn").onclick = async () => {
 if ($("btnTake")) $("btnTake").onclick = () => doTake();
 /* 스페이스바 = TAKE. 입력 칸에 글을 쓰는 중이거나 다른 탭에서는 동작하지 않는다. */
 document.addEventListener("keydown", e => {
+  /* v2.0.4: 스페이스바를 길게 누르면 keydown이 반복(repeat)으로 계속 들어와
+     TAKE가 연발로 나가던 문제 — 누른 순간 한 번만 처리한다. */
+  if (e.repeat) return;
   if (e.code !== "Space" && e.key !== " ") return;
   const page = $("pagePlay");
   if (!page || !page.classList.contains("on")) return;
