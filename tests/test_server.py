@@ -1576,7 +1576,7 @@ def test_v190_program_player_state_machine():
         assert server.PROGRAM.status()["item"] == "b.mp4"
         assert server.PROGRAM.prev()[0]
         time.sleep(0.3)
-        assert server.PROGRAM.status()["item"] == "a.mp4"
+        assert server.PROGRAM.status()["item"] == "a.mp4", (server.PROGRAM.status(), server.PROGRAM.alert)
         # 스탠바이: 첫 화면에서 멈춰 대기
         assert server.PROGRAM.standby(1)[0]
         st = server.PROGRAM.status()
@@ -3061,7 +3061,7 @@ def test_v200_length_adjust_live_and_seek_rel_from_position():
         ok, msg = server.PROGRAM.seek_rel(5)
         time.sleep(0.4)
         fwd = server.PROGRAM.status()["position"]
-        assert fwd >= back + 4, (back, fwd)
+        assert fwd >= back + 4, (back, fwd, server.PROGRAM.status())
         # 항목 끝을 넘는 +10초는 끝에서 잡힌다 (0으로 돌아가지 않는다)
         ok, msg = server.PROGRAM.seek_rel(60)
         time.sleep(0.3)
