@@ -3718,6 +3718,10 @@ class ProgramOut:
                 "-f", "rawvideo", "-pix_fmt", "uyvy422",
                 "-s", f"{std['w']}x{std['h']}",
                 "-r", f"{std['num']}/{std['den']}", "-i", "pipe:0",
+                # ffmpeg 8은 소리 입력을 기본 5초(probesize)만큼 모아야 열린다.
+                # 소리는 실시간으로 오므로 그만큼 기다리면 출력이 5초 늦게 시작한다
+                # (ffmpeg 9는 바로 열린다). 포맷을 이미 아므로 32바이트만 본다.
+                "-probesize", "32",
                 "-f", "s16le", "-ar", str(AUDIO_RATE), "-ac", "2",
                 "-i", f"tcp://127.0.0.1:{self.audio_port}"]
         vf = ["-vf", f"setfield={std['setfield']}"] if std.get("setfield") else []
@@ -3969,6 +3973,8 @@ class ProgramFeed:
                "-f", "rawvideo", "-pix_fmt", "uyvy422",
                "-s", f"{std['w']}x{std['h']}",
                "-r", f"{std['num']}/{std['den']}", "-i", "pipe:0",
+               # ffmpeg 8은 소리 입력을 기본 5초만큼 모아야 열려 미리보기가 늦는다
+               "-probesize", "32",
                "-f", "s16le", "-ar", str(AUDIO_RATE), "-ac", "2",
                "-i", f"tcp://127.0.0.1:{self.audio_port}",
                "-map", "0:v:0", "-map", "1:a:0",
@@ -4184,6 +4190,8 @@ class MonitorOut:
                 "-f", "rawvideo", "-pix_fmt", "uyvy422",
                 "-s", f"{std['w']}x{std['h']}",
                 "-r", f"{std['num']}/{std['den']}", "-i", "pipe:0",
+                # ffmpeg 8은 소리 입력을 기본 5초만큼 모아야 열린다 (ProgramOut과 같은 이유)
+                "-probesize", "32",
                 "-f", "s16le", "-ar", str(AUDIO_RATE), "-ac", "2",
                 "-i", f"tcp://127.0.0.1:{self.audio_port}"]
         vf = ["-vf", f"setfield={std['setfield']}"] if std.get("setfield") else []
