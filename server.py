@@ -39,7 +39,7 @@ UPLOAD_DIR = BASE / "uploads"
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.0.4")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.0.5")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -116,6 +116,9 @@ FFPROBE = find_ffmpeg("ffprobe")
 def refresh_ffmpeg():
     """ffmpeg 경로를 다시 찾고, 그 경로로 조사한 캐시(장치·NDI·GPU)를 비운다."""
     global FFMPEG, FFPROBE, _decklink_out_cache, _ndi_cache, _gpu_cache
+    # FFmpeg 경로가 바뀌면 이전 바이너리에서 선택한 미리보기 인코더도 다시 조사한다.
+    global _PREVIEW_ENCODER_CHOICE
+    _PREVIEW_ENCODER_CHOICE = None
     FFMPEG = find_ffmpeg("ffmpeg")
     FFPROBE = find_ffmpeg("ffprobe")
     _decklink_out_cache = None
@@ -2757,6 +2760,11 @@ class ProgramPlayer:
             pass
         if changed:
             # 모드가 바뀌면 재생은 여기서 끝난다 (PGM 블랙 + 무음, 디코더 정리)
+            # 이전 모드에서 비동기로 준비하던 PVW 작업을 먼저 무효화한다.
+            # stop()은 PVW 스탠바이를 유지하는 경로이므로, 이 순서가 아니면
+            # 이전 모드의 늦은 디코더 준비 결과가 새 모드 상태에 끼어들 수 있다.
+            with self.lock:
+                self._clear_pvw_locked()
             self.stop()
             with self.lock:
                 self.current = -1      # 새 모드는 목록 처음부터 시작한다
@@ -4190,9 +4198,18 @@ class ProgramOut:
                 with self.lock:
                     self.dropped += 1
             try:
-                self._frame_q.put(frame, timeout=0.5)
+                self._frame_q.put_nowait(frame)
             except queue.Full:
-                # 영상 쓰기가 오래 막혀 있다: 지난 프레임은 버리고 최신만 보낸다
+                # 인코더가 밀리면 오래된 프레임을 버리고 최신 프레임을 유지한다.
+                # put(timeout=0.5)은 새 프레임을 늦게 넣어 미리보기 지연을 키운다.
+                try:
+                    self._frame_q.get_nowait()
+                except queue.Empty:
+                    pass
+                try:
+                    self._frame_q.put_nowait(frame)
+                except queue.Full:
+                    pass
                 with self.lock:
                     self.dropped += 1
 
@@ -4301,9 +4318,10 @@ class ProgramOut:
             return True, f"{self.label} SDI 출력을 멈췄습니다."
 
 
-_PREVIEW_ENCODERS = ("libx264", "h264_nvenc", "h264_qsv", "h264_amf",
-                     "h264_videotoolbox")
+_PREVIEW_ENCODERS = ("h264_nvenc", "h264_qsv", "h264_amf",
+                     "h264_videotoolbox", "libx264")
 _ENCODER_NAMES = None
+_PREVIEW_ENCODER_CHOICE = None
 
 
 def ffmpeg_encoder_names():
@@ -4326,22 +4344,51 @@ def ffmpeg_encoder_names():
 
 
 def preview_encoder_args():
-    """브라우저 미리보기에 쓸 H.264 인코더 인자. 없으면 ("", []) = MJPEG."""
+    """실제로 동작하는 GPU H.264 인코더를 우선 선택하고 CPU로 폴백한다.
+
+    ffmpeg -encoders 목록에 이름이 있다는 것만으로 GPU/드라이버가 정상이라는
+    뜻은 아니다. 작은 테스트 프레임을 실제 인코딩해 성공한 장치만 선택한다.
+    """
+    global _PREVIEW_ENCODER_CHOICE
+    if _PREVIEW_ENCODER_CHOICE is not None:
+        return _PREVIEW_ENCODER_CHOICE
     names = ffmpeg_encoder_names()
     for enc in _PREVIEW_ENCODERS:
         if enc not in names:
             continue
         if enc == "libx264":
-            return enc, ["-c:v", "libx264", "-preset", "ultrafast",
-                         "-tune", "zerolatency", "-threads", "2"]
+            _PREVIEW_ENCODER_CHOICE = (
+                enc, ["-c:v", "libx264", "-preset", "ultrafast",
+                      "-tune", "zerolatency", "-threads", "2"])
+            return _PREVIEW_ENCODER_CHOICE
         if enc == "h264_nvenc":
-            return enc, ["-c:v", "h264_nvenc", "-preset", "p1"]
-        if enc == "h264_qsv":
-            return enc, ["-c:v", "h264_qsv", "-preset", "veryfast"]
-        if enc == "h264_amf":
-            return enc, ["-c:v", "h264_amf", "-quality", "speed"]
-        return enc, ["-c:v", enc]
-    return "", []
+            args = ["-c:v", enc, "-preset", "p1"]
+        elif enc == "h264_qsv":
+            args = ["-c:v", enc, "-preset", "veryfast"]
+        elif enc == "h264_amf":
+            args = ["-c:v", enc, "-quality", "speed"]
+        else:
+            args = ["-c:v", enc]
+        # 장치가 없거나 드라이버 초기화가 실패하면 다음 인코더로 넘어간다.
+        try:
+            probe = subprocess.run(
+                [FFMPEG, "-hide_banner", "-loglevel", "error",
+                 "-f", "lavfi", "-i", "color=c=black:s=64x64:r=1",
+                 "-frames:v", "1", *args, "-f", "null", "-"],
+                capture_output=True, text=True, timeout=8)
+            if probe.returncode == 0:
+                _PREVIEW_ENCODER_CHOICE = (enc, args)
+                return _PREVIEW_ENCODER_CHOICE
+        except Exception:
+            pass
+    # GPU 인코더가 없거나 실제 초기화에 실패하면 기존 CPU 경로를 사용한다.
+    if "libx264" in names:
+        _PREVIEW_ENCODER_CHOICE = (
+            "libx264", ["-c:v", "libx264", "-preset", "ultrafast",
+                        "-tune", "zerolatency", "-threads", "2"])
+    else:
+        _PREVIEW_ENCODER_CHOICE = ("", [])
+    return _PREVIEW_ENCODER_CHOICE
 
 
 class ProgramFeed:

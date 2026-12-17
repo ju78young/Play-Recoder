@@ -814,9 +814,9 @@ def _index_html():
     return (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
 
 
-def test_app_version_is_2_0_4():
-    assert server.APP_VERSION == "2.0.4"
-    assert 'PLAYRECODER_VERSION", "2.0.4"' in (
+def test_app_version_is_2_0_5():
+    assert server.APP_VERSION == "2.0.5"
+    assert 'PLAYRECODER_VERSION", "2.0.5"' in (
         Path(server.BASE) / "server.py").read_text(encoding="utf-8")
 
 
@@ -3979,6 +3979,53 @@ def test_v204_mode_switch_returns_without_waiting_for_decoder_stop():
     stopper = _section(src, "    def _stop_decoders(self,", "    @staticmethod")
     assert "background=False" in stopper     # 기본은 즉시 정지, 필요할 때만 뒤로
 
+
+def test_v205_preview_encoder_prefers_working_gpu_then_cpu(monkeypatch):
+    """GPU 인코더를 우선 시험하고 장치 초기화 실패 시 다음 후보로 폴백한다."""
+    old_choice = server._PREVIEW_ENCODER_CHOICE
+    old_names = server.ffmpeg_encoder_names
+    calls = []
+
+    class Result:
+        def __init__(self, code):
+            self.returncode = code
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        # NVENC가 드라이버/장치 문제로 실패하고 QSV가 성공하는 상황
+        return Result(1 if "h264_nvenc" in cmd else 0)
+
+    try:
+        server._PREVIEW_ENCODER_CHOICE = None
+        server.ffmpeg_encoder_names = lambda: {
+            "h264_nvenc", "h264_qsv", "libx264"
+        }
+        monkeypatch.setattr(server.subprocess, "run", fake_run)
+        enc, args = server.preview_encoder_args()
+        assert enc == "h264_qsv"
+        assert args[:2] == ["-c:v", "h264_qsv"]
+        assert len(calls) == 2
+    finally:
+        server._PREVIEW_ENCODER_CHOICE = old_choice
+        server.ffmpeg_encoder_names = old_names
+
+
+def test_v205_mode_switch_invalidates_pending_pvw_before_stop():
+    """모드 전환은 이전 모드에서 진행 중이던 비동기 PVW 준비를 먼저 무효화한다."""
+    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    block = _section(src, "    def set_play_mode(self, mode):",
+                     "    def other_slot(self):")
+    assert block.index("self._clear_pvw_locked()") < block.index("self.stop()")
+
+
+def test_v205_preview_frame_queue_keeps_latest_frame_policy():
+    """미리보기 인코더가 밀릴 때 프레임 큐가 오래된 프레임을 버리고 최신을 유지한다."""
+    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    block = _section(src, "    def _feed(self):",
+                     "    def _writer(self):")
+    assert "self._frame_q.put_nowait(frame)" in block
+    assert "self._frame_q.get_nowait()" in block
+    assert "self._frame_q.put(frame, timeout=0.5)" not in block
 
 if __name__ == "__main__":
     # python3 tests/test_server.py 로도 전체 시험이 돈다 (중간 main 블록 정리)
