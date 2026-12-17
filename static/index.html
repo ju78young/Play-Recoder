@@ -212,6 +212,12 @@
     box-shadow:0 0 0 3px #bbf7d0,0 0 24px #22c55e;animation:standbyPulse 1s ease-in-out infinite alternate}
   @keyframes standbyPulse{from{box-shadow:0 0 0 3px #bbf7d0,0 0 10px #22c55e}
                           to{box-shadow:0 0 0 5px #86efac,0 0 30px #22c55e}}
+
+  .plquick{display:flex;gap:6px;flex:1 1 auto;min-width:0;overflow:hidden}
+  .plquick button{flex:0 1 auto;min-width:0;max-width:180px;overflow:hidden;text-overflow:ellipsis;
+    white-space:nowrap;background:#fff;color:#0d3c6b;border:2px solid #93c5fd;border-radius:999px;
+    min-height:34px;padding:0 12px;font-size:13.5px;font-weight:900;cursor:pointer}
+  .plquick button:hover{background:#dbeafe}
   .summary{display:flex;gap:14px;flex-wrap:wrap;background:#f1f5f9;border-radius:9px;padding:10px 12px;margin-top:10px;font-size:15px;font-weight:700}
   .remain{font-family:Consolas,monospace;font-size:30px;font-weight:700;color:#dc2626}
   .plhead span{white-space:nowrap}
@@ -1674,7 +1680,7 @@
        title="끌어서 플레이리스트 너비 조절 (두 번 누르면 기본 너비)"></div>
   <aside class="right">
     <div class="card">
-      <div class="playlist-title-row"><h2>플레이리스트</h2>
+      <div class="playlist-title-row"><h2>플레이리스트</h2><span class="plquick" id="plQuick" aria-label="저장 목록 빠른 불러오기"></span>
         <button class="codecbadge" id="codecBadge" title="누르면 녹화 탭 코덱 설정으로 이동합니다">H.264</button>
         <button class="standbybtn" id="btnStandby" title="선택한 항목의 첫 화면 스틸을 PGM에 올려 놓고 대기합니다. 재생(또는 스페이스바)을 누르면 그 자리에서 시작합니다.">⏸ 스탠바이</button>
 </div>
@@ -4986,6 +4992,26 @@ async function refreshPlaylists(){
     const o = document.createElement("option");
     o.value = n; o.textContent = n; sel.appendChild(o);
   });
+  /* 플레이리스트 제목 옆 좌측 상단: 저장 목록 2개까지 빠른 버튼으로 */
+  const quick = $("plQuick");
+  if (quick) {
+    quick.innerHTML = "";
+    d.playlists.slice(0, 2).forEach(n => {
+      const b = document.createElement("button");
+      b.type = "button"; b.textContent = "📋 " + n;
+      b.title = "저장 목록 '" + n + "' 불러오기";
+      b.onclick = () => loadPlaylistByName(n);
+      quick.appendChild(b);
+    });
+  }
+}
+async function loadPlaylistByName(name){
+  if (!name) { msg("불러올 플레이리스트가 없습니다."); return; }
+  const r = await fetch("/api/playlist/load?name=" + encodeURIComponent(name));
+  const d = await r.json();
+  if (d.error) { msg(d.error); return; }
+  items = d.files; current = -1; selected = -1; render();
+  msg(name + " 불러왔습니다." + (d.missing.length ? " 없는 파일 " + d.missing.length + "개는 뺐습니다." : ""));
 }
 $("btnPlSave").onclick = async () => {
   const name = $("plName").value.trim();
@@ -4996,15 +5022,7 @@ $("btnPlSave").onclick = async () => {
       items:items.map(x=>({ path:x.path, stopAfter:endActionOf(x) === "hold", endAction:endActionOf(x), loop:!!x.loop, excluded:!!x.excluded, trimStart:trimStart(x), trimEnd:(x.trimEnd != null ? x.trimEnd : null) })) }) });
   const d = await r.json(); msg(d.message); refreshPlaylists();
 };
-$("btnPlLoad").onclick = async () => {
-  const name = $("plList").value;
-  if (!name) { msg("불러올 플레이리스트가 없습니다."); return; }
-  const r = await fetch("/api/playlist/load?name=" + encodeURIComponent(name));
-  const d = await r.json();
-  if (d.error) { msg(d.error); return; }
-  items = d.files; current = -1; selected = -1; render();
-  msg(name + " 불러왔습니다." + (d.missing.length ? " 없는 파일 " + d.missing.length + "개는 뺐습니다." : ""));
-};
+$("btnPlLoad").onclick = () => loadPlaylistByName($("plList").value);
 refreshPlaylists();
 
 /* 드라이브 설정/업로드 상태 */

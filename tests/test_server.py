@@ -4200,3 +4200,12 @@ def test_v212_standby_highlight_and_button_swap():
     # 보기 선택은 미리보기 우측 상단, 스탠바이는 플레이리스트 제목줄
     assert html.index('id="btnViewBoth"') < html.index('id="switcher"')
     assert html.index("<h2>플레이리스트</h2>") < html.index('id="btnStandby"')
+
+
+def test_v212_saved_playlist_quick_buttons_top_left():
+    """플레이리스트 옆 좌측 상단에 저장 목록 2개 빠른 버튼."""
+    html = _index_html()
+    assert 'id="plQuick"' in html
+    assert html.index("<h2>플레이리스트</h2>") < html.index('id="plQuick"') < html.index('id="codecBadge"')
+    assert "d.playlists.slice(0, 2)" in html
+    assert "loadPlaylistByName(n)" in html
