@@ -814,9 +814,9 @@ def _index_html():
     return (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
 
 
-def test_app_version_is_2_1_1():
-    assert server.APP_VERSION == "2.1.1"
-    assert 'PLAYRECODER_VERSION", "2.1.1"' in (
+def test_app_version_is_2_1_2():
+    assert server.APP_VERSION == "2.1.2"
+    assert 'PLAYRECODER_VERSION", "2.1.2"' in (
         Path(server.BASE) / "server.py").read_text(encoding="utf-8")
 
 
@@ -889,9 +889,9 @@ def test_v182_seek_buttons_do_not_restart_and_jog_is_gone():
 def test_v182_standby_button_and_ready_label():
     html = _index_html()
     play = _section(html, 'id="pagePlay"', 'id="pageRec"')
-    # v2.1.1: 스탠바이 버튼은 미리보기 밑 VCR 조작부(재생 옆)에 있다
+    # v2.1.2: 스탠바이 버튼은 플레이리스트 제목줄(보기 선택이 있던 자리)에 있다
     assert 'id="btnStandby"' in play
-    assert play.index('id="btnPlay"') < play.index('id="btnStandby"') < play.index('id="btnStop"')
+    assert play.index("<h2>플레이리스트</h2>") < play.index('id="btnStandby"')
     assert "재생 준비중" in html
     assert "cueStandby(i);" in html
     assert '<span class="st standby">⏸ 준비중</span>' in html
@@ -1064,8 +1064,8 @@ def test_v183_playlist_top_standby_red_and_sel_exclude():
     assert 'id="btnPlSave"' not in playlist
     tools = _section(play, 'class="playtools" id="playTools"', 'id="exDrawer"')
     assert 'id="plName"' in tools and 'id="btnPlSave"' in tools and 'id="btnPlLoad"' in tools
-    # v2.0.7: 상단 스탠바이 버튼/표시 제거
-    assert 'id="btnStandby"' not in playlist
+    # v2.1.2: 스탠바이 버튼은 플레이리스트 제목줄에 있다
+    assert 'id="btnStandby"' in playlist
     assert 'id="standbyNote"' not in playlist
     assert "#pagePlay .playlist-title-row{display:flex;align-items:center;gap:8px;flex-wrap:nowrap" in html
     # 선택 항목 제외 버튼은 일괄 적용 줄 아래 따로
@@ -1166,11 +1166,13 @@ def test_v184_standby_inside_playlist_header():
     html = _index_html()
     play = _section(html, 'id="pagePlay"', 'id="pageRec"')
     title = _section(play, '<div class="playlist-title-row">', '<div class="plhead">')
-    assert 'id="btnStandby"' not in title
+    assert 'id="btnStandby"' in title
     assert 'id="standbyNote"' not in title
     assert 'id="codecBadge"' in title
     assert (title.index("플레이리스트")
-            < title.index('id="codecBadge"') < title.index('id="modeSeg"'))
+            < title.index('id="codecBadge"') < title.index('id="btnStandby"'))
+    # 보기 선택(modeSeg)은 미리보기 창 우측 상단으로 옮겼다
+    assert 'id="modeSeg"' not in title
     # 예전의 따로 선 줄(plstandby)은 없어졌다
     assert 'class="plstandby"' not in play
     assert ".plstandby{display:flex" not in html
@@ -2241,7 +2243,7 @@ def test_v192_vcr_buttons_fit_without_clipping():
     assert ("#pagePlay .vcrrow>button,#pagePlay .vcrrow>select{height:46px;min-height:46px;\n"
             "    font-size:13.5px;letter-spacing:-.3px;padding:0 2px}") in html
     assert ("#pagePlay .vcr-transport{grid-template-columns:minmax(0,.8fr) minmax(0,.95fr) "
-            "minmax(0,1.15fr) minmax(0,1.05fr) minmax(0,.8fr) minmax(0,.95fr) minmax(0,.8fr)}") in html
+            "minmax(0,1.35fr) minmax(0,.8fr) minmax(0,.95fr) minmax(0,.8fr)}") in html
     assert "#pagePlay .vcr-transport>.play{font-size:15px}" in html
     assert "#pagePlay .vcr-transport>.stop{font-size:14px}" in html
     assert "#pagePlay .vcrrow>.lentrim-btn{font-size:13px;letter-spacing:-.4px}" in html
@@ -3955,8 +3957,8 @@ def test_v205_preview_frame_queue_keeps_latest_frame_policy():
     src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
     block = _section(src, "    def _feed(self):",
                      "    def _writer(self):")
-    assert "self._frame_q.put_nowait(frame)" in block
-    assert "self._frame_q.get_nowait()" in block
+    # v2.1.2: 영상·소리를 쌍으로 버려 립싱크 유지 (put_paired)
+    assert "put_paired(self._frame_q, self._audio_q" in src
     assert "self._frame_q.put(frame, timeout=0.5)" not in block
 
 if __name__ == "__main__":
@@ -4110,3 +4112,91 @@ def test_v211_standby_button_puts_selected_still_on_pgm():
     assert 'progCmd("standby", { index: i })' in html
     assert '$("btnStandby").onclick' in html
     assert "첫 화면이 PGM에 대기 중입니다. 재생을 누르면 시작합니다" in html
+
+
+def test_v212_pgm_meter_uses_server_peak_db():
+    """송출 중 미터는 서버가 실제 PGM PCM에서 잰 peak dBFS를 쓴다."""
+    html = _index_html()
+    assert 'fetch("/api/program/meter")' in html
+    assert "pollPgmMeter" in html and "dbToMeterPct" in html
+    assert 'dbToMeterPct(db[0])' in html and 'dbToMeterPct(db[1])' in html
+    _program_reset()
+    try:
+        server.PROGRAM.mode = "play"
+        server.PROGRAM.pgm_peak_hold_db = [-12.0, -18.0]
+        m = server.PROGRAM.meter()
+        assert m["pgm_peak_db"] == [-12.0, -18.0]
+        server.PROGRAM.mode = "stop"
+        assert server.PROGRAM.meter()["pgm_peak_db"] == [-60.0, -60.0]
+    finally:
+        _program_reset()
+
+
+def test_v212_playlists_survive_update(tmp_path=None):
+    """저장 목록은 데이터 폴더에 두고 옛 exe 옆 목록을 복사해 온다."""
+    import tempfile
+    from pathlib import Path as _P
+    with tempfile.TemporaryDirectory() as td:
+        src = _P(td) / "old" / "playlists"
+        dst = _P(td) / "appdata" / "Play-Recoder" / "playlists"
+        src.mkdir(parents=True)
+        (src / "뉴스.json").write_text('{"items": []}', encoding="utf-8")
+        (src / "캠페인.json").write_text('{"items": []}', encoding="utf-8")
+        dst.mkdir(parents=True)
+        (dst / "뉴스.json").write_text('{"items": [1]}', encoding="utf-8")
+        copied = server.migrate_legacy_playlists(src, dst)
+        assert copied == 1  # 캠페인만 복사, 뉴스는 최신본 유지
+        assert (dst / "캠페인.json").exists()
+        assert '"items": [1]' in (dst / "뉴스.json").read_text(encoding="utf-8")
+        # 같은 폴더면 아무것도 안 한다
+        assert server.migrate_legacy_playlists(dst, dst) == 0
+    # 실행 파일일 때는 데이터 폴더가 exe 폴더와 달라야 한다
+    assert "APPDATA" in open(server.__file__, encoding="utf-8").read()
+
+
+def test_v212_lipsync_paired_drop_and_audio_wait():
+    """밀릴 때 영상·소리를 쌍으로 버리고, 소리 부족 시 무음을 안 끼운다."""
+    import queue as _q
+    fq, aq = _q.Queue(maxsize=2), _q.Queue(maxsize=2)
+    state = {}
+    for i in range(5):
+        server.put_paired(fq, aq, f"f{i}", f"a{i}", state)
+    frames = [fq.get_nowait() for _ in range(fq.qsize())]
+    audios = [aq.get_nowait() for _ in range(aq.qsize())]
+    # 남은 영상과 소리의 번호가 같아야 한다 (짝 유지)
+    assert [f[1:] for f in frames] == [a[1:] for a in audios], (frames, audios)
+    # 소리가 늦게 도착해도 기다렸다가 진짜 소리를 꺼낸다 (무음 삽입 방지)
+    dec = server.RawDecoder.__new__(server.RawDecoder)
+    import collections, threading
+    dec.audio_buf = bytearray()
+    dec.cond = threading.Condition()
+    dec.eof = False
+    dec._run = True
+    def _late():
+        time.sleep(0.01)
+        with dec.cond:
+            dec.audio_buf += b"\x01\x00\x02\x00" * 100
+            dec.cond.notify_all()
+    threading.Thread(target=_late, daemon=True).start()
+    data = dec.take_audio(100, timeout=0.1)
+    assert data[:4] == b"\x01\x00\x02\x00" and len(data) == 400
+
+
+def test_v212_preview_view_buttons_in_preview_pane():
+    """PVW+PGM/PGM만 버튼은 플레이리스트가 아니라 미리보기 창에 있다."""
+    html = _index_html()
+    assert html.index('id="btnViewBoth"') < html.index('id="switcher"')
+    assert html.index('id="btnViewBoth"') < html.index("<h2>플레이리스트</h2>")
+
+
+def test_v212_standby_highlight_and_button_swap():
+    """스탠바이 ON이면 PGM 노란 테두리·버튼 노랑·재생 버튼 빛남."""
+    html = _index_html()
+    assert ".swpane.pgm.standby-on{border-color:#facc15" in html
+    assert "#btnStandby.on{background:#facc15" in html
+    assert ".play.standby-glow" in html and "standbyPulse" in html
+    assert 'pane.classList.toggle("standby-on"' in html
+    assert 'bp.classList.toggle("standby-glow"' in html
+    # 보기 선택은 미리보기 우측 상단, 스탠바이는 플레이리스트 제목줄
+    assert html.index('id="btnViewBoth"') < html.index('id="switcher"')
+    assert html.index("<h2>플레이리스트</h2>") < html.index('id="btnStandby"')

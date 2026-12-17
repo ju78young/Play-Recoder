@@ -188,7 +188,8 @@
               background:#dbeafe;border:1px solid #93c5fd;border-radius:999px;
               padding:5px 11px;cursor:pointer;white-space:nowrap}
   .codecbadge:hover{background:#bfdbfe}
-  /* 미리보기 보기 전환: H.264 배지 옆에 나란히 (PVW+PGM / PGM만) */
+  /* 미리보기 보기 전환: 미리보기 창 위쪽 오른쪽 (PVW+PGM / PGM만) */
+  .onairbar .modeSeg{margin-left:auto}
   .modeSeg{display:flex;flex:0 0 auto;border:2px solid #b9c8dc;border-radius:10px;
            overflow:hidden;background:#fff}
   .modeSeg button{min-height:38px;padding:0 13px;border:0;background:#fff;color:#0d3c6b;
@@ -197,6 +198,20 @@
   .modeSeg button + button{border-left:2px solid #b9c8dc}
   .modeSeg button.on{background:#1565c0;color:#fff}
   .modeSeg button:not(.on):hover{background:#e3ecf7}
+
+  /* 스탠바이 ON: PGM 테두리 노랑, 스탠바이 버튼 노랑, 재생 버튼 크게 빛남 */
+  .swpane.pgm.standby-on{border-color:#facc15;box-shadow:0 0 0 4px #fef08a inset,0 0 20px #facc15}
+  .swpane.pgm.standby-on .swtag{background:#eab308;color:#111827}
+  #btnStandby{background:#b45309;color:#fff;border:2px solid #92400e;border-radius:10px;
+              min-height:38px;padding:0 16px;font-size:15px;font-weight:900;cursor:pointer;white-space:nowrap}
+  #btnStandby:hover{background:#92400e}
+  #btnStandby.on{background:#facc15;color:#111827;border-color:#eab308;
+                 outline:3px solid #fde047;box-shadow:0 0 16px #facc15}
+  #pagePlay .vcr-transport>.play.standby-glow{font-size:21px!important;font-weight:900;
+    background:#16a34a;color:#fff;border-color:#15803d;
+    box-shadow:0 0 0 3px #bbf7d0,0 0 24px #22c55e;animation:standbyPulse 1s ease-in-out infinite alternate}
+  @keyframes standbyPulse{from{box-shadow:0 0 0 3px #bbf7d0,0 0 10px #22c55e}
+                          to{box-shadow:0 0 0 5px #86efac,0 0 30px #22c55e}}
   .summary{display:flex;gap:14px;flex-wrap:wrap;background:#f1f5f9;border-radius:9px;padding:10px 12px;margin-top:10px;font-size:15px;font-weight:700}
   .remain{font-family:Consolas,monospace;font-size:30px;font-weight:700;color:#dc2626}
   .plhead span{white-space:nowrap}
@@ -1288,7 +1303,7 @@
   #pagePlay .vcrrow{gap:5px}
   #pagePlay .vcrrow>button,#pagePlay .vcrrow>select{height:46px;min-height:46px;
     font-size:13.5px;letter-spacing:-.3px;padding:0 2px}
-  #pagePlay .vcr-transport{grid-template-columns:minmax(0,.8fr) minmax(0,.95fr) minmax(0,1.15fr) minmax(0,1.05fr) minmax(0,.8fr) minmax(0,.95fr) minmax(0,.8fr)}
+  #pagePlay .vcr-transport{grid-template-columns:minmax(0,.8fr) minmax(0,.95fr) minmax(0,1.35fr) minmax(0,.8fr) minmax(0,.95fr) minmax(0,.8fr)}
   #pagePlay .vcr-transport>.standbybtn{background:#b45309;color:#fff;border-color:#92400e;font-size:14px}
   #pagePlay .vcr-transport>.standbybtn:hover{background:#92400e}
   #pagePlay .vcr-transport>.standbybtn.on{background:#f59e0b;color:#111827;outline:3px solid #b45309}
@@ -1303,7 +1318,7 @@
         송출 상태 띠가 두 줄로 접혀도 잘리지 않고, 긴 한글 파일명은 2줄까지만 보이고
         전체 이름은 마우스를 올리면(title) 보인다 */
   /* 4) 송출 상태 띠: 한 줄 (상태 · 모드 · 시각 · 송출 끄기) — 1·3번이 켜져 있는지 한눈에 */
-  #pagePlay .onairbar{display:grid;grid-template-columns:auto minmax(0,1fr) auto;
+  #pagePlay .onairbar{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;
     align-items:center;gap:0 8px;max-height:none;min-height:0;
     padding:4px 8px;font-size:13px;line-height:1.3;overflow:hidden}
   #pagePlay .onairbar>.oastate{grid-column:1;grid-row:1;min-width:0;
@@ -1311,6 +1326,8 @@
   #pagePlay .onairbar>.oatime{grid-column:2;grid-row:1;font-size:12px;justify-self:end;
     min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   #pagePlay .onairbar>.oabtn{grid-column:3;grid-row:1;font-size:12px;padding:4px 8px;min-height:0}
+  #pagePlay .onairbar>.modeSeg{grid-column:4;grid-row:1;justify-self:end}
+  #pagePlay .onairbar>.modeSeg button{min-height:30px;padding:0 10px;font-size:13.5px}
   #pagePlay .onairbar>.oasel{grid-column:5;grid-row:2;font-size:12px;gap:4px}
   #pagePlay .onairbar .oasel select{font-size:12px;padding:3px 4px;min-height:0}
   #pagePlay .videobox{width:min(100%,calc((var(--refh) - 620px) * 16 / 9))}
@@ -1536,6 +1553,12 @@
         <span class="oastate" id="oaState">● PGM 송출 꺼짐</span>
         <span class="oatime" id="oaTime">0:00 / 0:00</span>
         <button class="oabtn" id="btnProgOn" title="PGM SDI 송출을 끄거나 켭니다 (앱이 켜져 있는 동안은 자동으로 켜져 있습니다)">송출 끄기</button>
+        <div class="modeSeg" id="modeSeg" role="group" aria-label="미리보기 보기 선택">
+          <button type="button" id="btnViewBoth" data-view="both" class="on"
+                  title="PVW(다음 화면)와 PGM(송출 화면)을 나란히 봅니다">PVW+PGM</button>
+          <button type="button" id="btnViewPgm" data-view="pgm"
+                  title="PGM(송출 화면)만 크게 봅니다. PVW 대기·TAKE는 그대로 동작합니다">PGM만</button>
+        </div>
       </div>
       <div class="ffmpegwarn" id="ffmpegWarn" hidden></div>
       <!-- 스위처: PGM(빨강·3번 출력) / PVW(초록·4번 출력)를 나란히 크게 -->
@@ -1581,7 +1604,6 @@
           <button id="btnPrev" title="이전 파일 (재생 제외된 항목은 건너뜁니다)">⏮ 이전</button>
           <button id="btnRew" title="되감기 10초">◀◀ -10초</button>
           <button class="play" id="btnPlay" title="재생 / 일시정지">▶ 재생</button>
-          <button class="standbybtn" id="btnStandby" title="선택한 항목의 첫 화면 스틸을 PGM에 올려 놓고 대기합니다. 재생(또는 스페이스바)을 누르면 그 자리에서 시작합니다.">⏸ 스탠바이</button>
           <button class="stop" id="btnStop" title="정지">■ 정지</button>
           <button id="btnFf" title="빨리감기 10초">+10초 ▶▶</button>
           <button id="btnSkip" title="다음 파일로 (재생 제외된 항목은 건너뜁니다 · 멈춤 항목은 끝 화면에서 멈춤)">⏭ 다음</button>
@@ -1654,12 +1676,7 @@
     <div class="card">
       <div class="playlist-title-row"><h2>플레이리스트</h2>
         <button class="codecbadge" id="codecBadge" title="누르면 녹화 탭 코덱 설정으로 이동합니다">H.264</button>
-        <div class="modeSeg" id="modeSeg" role="group" aria-label="미리보기 보기 선택">
-          <button type="button" id="btnViewBoth" data-view="both" class="on"
-                  title="PVW(다음 화면)와 PGM(송출 화면)을 나란히 봅니다">PVW+PGM</button>
-          <button type="button" id="btnViewPgm" data-view="pgm"
-                  title="PGM(송출 화면)만 크게 봅니다. PVW 대기·TAKE는 그대로 동작합니다">PGM만</button>
-        </div>
+        <button class="standbybtn" id="btnStandby" title="선택한 항목의 첫 화면 스틸을 PGM에 올려 놓고 대기합니다. 재생(또는 스페이스바)을 누르면 그 자리에서 시작합니다.">⏸ 스탠바이</button>
 </div>
       <div class="plhead"><span>번호</span><span>썸네일</span><span>파일명</span><span>길이</span><span title="지금 기준으로 이 클립이 시작되는 예정 시각">예정 시작</span><span>상태</span><span></span></div><ul id="list"></ul>
       <div class="summary"><span class="nowclock" id="sumNow" title="현재 시각">현재 --:--:--</span><span id="sumCount">0개</span><span id="sumTotal">전체 0:00:00</span><span id="sumLeft">남은 목록 0:00:00</span><span id="sumEndClock" title="지금 시간 기준으로 목록이 끝나는 예정 시각">종료 예정 --:--:--</span></div>
@@ -2904,6 +2921,10 @@ function renderStandbyTag(){
   tag.textContent = on ? "⏸ 스탠바이 · " + items[standbyIdx].name : "";
   const sb = $("btnStandby");
   if (sb) sb.classList.toggle("on", !!on);
+  const pane = $("panePgm");
+  if (pane) pane.classList.toggle("standby-on", !!on);
+  const bp = $("btnPlay");
+  if (bp) bp.classList.toggle("standby-glow", !!on);
 }
 /* 스탠바이 버튼: 선택 항목 첫 화면 스틸을 PGM에 올려 놓고 대기.
    송출 중이면 서버 standby 명령으로 PGM 출력 자체를 첫 화면 스틸로 바꾸고,
@@ -5156,7 +5177,9 @@ function startMeter(){
       let peak=0; for(const x of data) peak=Math.max(peak,Math.abs(x-128)/128);
       ht = Math.min(100,peak*140) + "%";
     }
-    $("meterL").style.height=ht; $("meterR").style.height=ht;
+    if (!(typeof progState !== "undefined" && progState.onair)) {
+      $("meterL").style.height=ht; $("meterR").style.height=ht;
+    }
     requestAnimationFrame(loop);
   })();
 }
@@ -5196,6 +5219,27 @@ attachMeter("recPreview2", "meterRec2");
 attachMeter("recPreviewMain", "meterMain");
 attachMeter("hdPreview1", "meterHd1");
 attachMeter("hdPreview2", "meterHd2");
+
+/* PGM 오디오 미터: 실제 송출 PCM에서 서버가 잰 peak dBFS를 0.1초마다
+   받아 L/R 따로 그린다. 예전에는 숨은 미리보기 요소의 소리를 재서
+   송출 중(progPreview가 화면)에는 레벨이 전혀 안 떴다. */
+function dbToMeterPct(db){
+  const v = Number(db);
+  if (!isFinite(v)) return 0;
+  return Math.max(0, Math.min(100, (v + 60) / 60 * 100));
+}
+async function pollPgmMeter(){
+  if (typeof progState === "undefined" || !progState.onair) return;
+  try {
+    const r = await fetch("/api/program/meter");
+    const d = await r.json();
+    const db = d.pgm_peak_db || [-60, -60];
+    const l = $("meterL"), rr = $("meterR");
+    if (l) l.style.height = dbToMeterPct(db[0]) + "%";
+    if (rr) rr.style.height = dbToMeterPct(db[1]) + "%";
+  } catch(e) { /* 미터 실패해도 송출 유지 */ }
+}
+setInterval(pollPgmMeter, 100);
 
 /* 녹화 가능 시간: 코덱·해상도·저장 폴더가 바뀌면 바로 다시 계산 */
 function fmtBytes(n){

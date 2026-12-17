@@ -36,10 +36,35 @@ else:
     BASE = Path(__file__).resolve().parent
     STATIC = BASE / "static"
 UPLOAD_DIR = BASE / "uploads"
+
+
+def user_data_dir():
+    """업데이트해도 남는 사용자 데이터 폴더.
+
+    예전에는 저장한 플레이리스트가 exe 옆 playlists 폴더에 있어,
+    새 버전을 새 폴더에 풀어 실행하면 저장 목록이 사라진 것처럼 보였다.
+    실행 파일(frozen)일 때는 OS 사용자 폴더에 둬서 어느 폴더에서
+    실행해도 같은 목록을 본다. 개발·시험(비 frozen)은 기존처럼 BASE.
+    """
+    override = os.environ.get("PLAYRECODER_DATA_DIR")
+    if override:
+        return Path(override).expanduser()
+    if not getattr(sys, "frozen", False):
+        return BASE
+    if os.name == "nt":
+        root = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
+        return Path(root) / "Play-Recoder"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "Play-Recoder"
+    root = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    return Path(root) / "Play-Recoder"
+
+
+DATA_DIR = user_data_dir()
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.1.1")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.1.2")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -2539,9 +2564,21 @@ class RawDecoder:
                 return frame
         return None
 
-    def take_audio(self, samples):
+    def take_audio(self, samples, timeout=0.025):
+        """프레임에 맞는 소리를 꺼낸다. 모자라면 잠깐 기다린다.
+
+        모자란 만큼 무음을 끼워 넣으면 그만큼 소리가 화면보다 늦어진 채
+        계속 재생된다(립싱크 드리프트의 주범). 소리 스레드가 곧 채워
+        주므로 한 프레임 시간 안에서 기다리는 쪽이 맞다.
+        """
         need = samples * 4               # 스테레오 s16 = 4바이트/샘플
+        deadline = time.monotonic() + max(0.0, timeout)
         with self.cond:
+            while len(self.audio_buf) < need and not self.eof and self._run:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                self.cond.wait(min(0.01, left))
             data = bytes(self.audio_buf[:need])
             del self.audio_buf[:need]
         if len(data) < need:
@@ -2646,6 +2683,7 @@ class ProgramPlayer:
         self.pgm_peak = 0.0               # PGM 오디오 레벨(0~1)
         self.pgm_peak_db = [-60.0, -60.0]  # PGM peak dBFS [L, R]
         self.rec_peak_db = [-60.0, -60.0]  # REC 입력(하이퍼덱) peak dBFS
+        self.pgm_peak_hold_db = [-60.0, -60.0]  # 미터 표시용 peak-hold(천천히 감소)
         self._last_audio = b""            # TAKE 순간 크로스페이드용 직전 소리
         self._take_fade = False           # 다음 틱 소리에 크로스페이드를 건다
         # TAKE가 PVW 디코더에서 꺼낸 첫 프레임·첫 소리. 버리지 않고 다음 틱에
@@ -2786,6 +2824,22 @@ class ProgramPlayer:
                 "engine": "single",
                 "epoch": self._epoch,
             }
+
+    def meter(self):
+        """PGM 오디오 레벨만 가볍게 돌려준다 (화면 미터 0.1초 폴링용).
+
+        값은 실제 PGM으로 나가는 PCM에서 잰 것이라, 미터가 안 떠도
+        송출 소리 자체와는 무관하다(표시 문제와 송출 문제를 분리).
+        재생 중이 아니면 -60으로 내려 표시가 멈춘 채 남지 않게 한다.
+        """
+        with self.lock:
+            live = self.mode == "play"
+            return {"onair": bool(PROGRAM_OUT.running),
+                    "mode": self.mode,
+                    "pgm_peak_db": (list(self.pgm_peak_hold_db) if live
+                                    else [-60.0, -60.0]),
+                    "rec_peak_db": (list(self.rec_peak_db) if live
+                                    else [-60.0, -60.0])}
 
     def _set_alert(self, text):
         if not text:
@@ -3262,7 +3316,11 @@ class ProgramPlayer:
                         if dec.eof:
                             advance = True
                         else:
+                            # 디코더가 늦어 화면을 붙잡는 틱에도 소리는
+                            # 그대로 흘려보낸다. 무음을 끼우고 소리를 안
+                            # 꺼내면 다음 프레임부터 소리가 그만큼 늦는다.
                             frame = self._hold_or_black()
+                            audio = dec.take_audio(samples, timeout=0)
                     else:
                         audio = dec.take_audio(samples)
                         if self._take_fade:
@@ -3326,6 +3384,12 @@ class ProgramPlayer:
                 try:
                     self.pgm_peak = audio_peak(audio)
                     self.pgm_peak_db = audio_peak_dbfs(audio)
+                    # 화면이 0.1초마다 읽어도 프레임 사이 피크를 놓치지 않게
+                    # peak-hold로 잡고 프레임마다 1dB씩만 내린다.
+                    self.pgm_peak_hold_db = [
+                        max(new, old - 1.0)
+                        for new, old in zip(self.pgm_peak_db,
+                                            self.pgm_peak_hold_db)]
                     # REC 입력 미터: 하이퍼덱 항목 재생 중에는 PGM 소리가
                     # 곧 입력 소리다. 그 외에는 입력이 PGM에 없으므로 -60.
                     self.rec_peak_db = (list(self.pgm_peak_db)
@@ -4039,6 +4103,63 @@ def fmt_seconds(value):
     return f"{value // 3600}:{(value % 3600) // 60:02d}:{value % 60:02d}"
 
 
+
+def put_paired(frame_q, audio_q, frame, audio, state):
+    """영상·소리 큐에 한 쌍으로 넣는다. 밀리면 쌍으로 버린다.
+
+    영상만 버리거나 소리만 버리면 ffmpeg가 받는 영상 시간과 소리 시간이
+    어긋나 립싱크가 밀린다. 한쪽 큐가 비어 있어 같이 버릴 게 없으면
+    빚(debt)으로 기록해 다음에 오는 반대쪽을 버려 개수를 맞춘다.
+    버린 쌍 수를 돌려준다.
+    """
+    dropped = 0
+    # 빚 청산: 지난번에 한쪽만 버렸으면 이번 반대쪽을 버린다
+    if state.get("audio_debt", 0) > 0:
+        state["audio_debt"] -= 1
+        audio = None
+        dropped += 1
+    if state.get("frame_debt", 0) > 0:
+        state["frame_debt"] -= 1
+        frame = None
+        dropped += 1
+    if frame is not None:
+        try:
+            frame_q.put_nowait(frame)
+        except queue.Full:
+            try:
+                frame_q.get_nowait()
+            except Exception:
+                pass
+            try:
+                frame_q.put_nowait(frame)
+            except Exception:
+                pass
+            # 짝인 소리도 하나 버린다
+            try:
+                audio_q.get_nowait()
+            except Exception:
+                state["audio_debt"] = state.get("audio_debt", 0) + 1
+            dropped += 1
+    if audio is not None:
+        try:
+            audio_q.put_nowait(audio)
+        except queue.Full:
+            try:
+                audio_q.get_nowait()
+            except Exception:
+                pass
+            try:
+                audio_q.put_nowait(audio)
+            except Exception:
+                pass
+            try:
+                frame_q.get_nowait()
+            except Exception:
+                state["frame_debt"] = state.get("frame_debt", 0) + 1
+            dropped += 1
+    return dropped
+
+
 class ProgramOut:
     """SDI 출력 하나(1번 PGM). 세션 내내 살아 있는 ffmpeg 하나.
 
@@ -4262,32 +4383,14 @@ class ProgramOut:
             last = seq
             if self.silent:
                 audio = bytes(len(audio))
-            try:
-                self._audio_q.put_nowait(audio)
-            except queue.Full:
-                # 소리가 밀렸다: 가장 오래된 조각을 버리고 최신을 넣는다
-                try:
-                    self._audio_q.get_nowait()
-                    self._audio_q.put_nowait(audio)
-                except Exception:
-                    pass
+            # 밀리면 영상·소리를 쌍으로 버린다 (따로 버리면 립싱크가 밀린다)
+            if not hasattr(self, "_pair_state"):
+                self._pair_state = {}
+            dropped = put_paired(self._frame_q, self._audio_q,
+                                 frame, audio, self._pair_state)
+            if dropped:
                 with self.lock:
-                    self.dropped += 1
-            try:
-                self._frame_q.put_nowait(frame)
-            except queue.Full:
-                # 인코더가 밀리면 오래된 프레임을 버리고 최신 프레임을 유지한다.
-                # put(timeout=0.5)은 새 프레임을 늦게 넣어 미리보기 지연을 키운다.
-                try:
-                    self._frame_q.get_nowait()
-                except queue.Empty:
-                    pass
-                try:
-                    self._frame_q.put_nowait(frame)
-                except queue.Full:
-                    pass
-                with self.lock:
-                    self.dropped += 1
+                    self.dropped += dropped
 
     def _writer(self):
         """영상 프레임을 ffmpeg stdin으로 보낸다 (여기서 막혀도 소리는 계속 간다)."""
@@ -4745,27 +4848,25 @@ class ProgramFeed:
                 step = (step + 1) % 2
                 if step:
                     continue
-            else:
+            if mode == "mjpeg":
                 try:
-                    self._audio_q.put_nowait(audio)
+                    self._frame_q.put_nowait(frame)
                 except queue.Full:
                     try:
-                        self._audio_q.get_nowait()
-                        self._audio_q.put_nowait(audio)
+                        self._frame_q.get_nowait()
+                        self._frame_q.put_nowait(frame)
                     except Exception:
                         pass
                     with self.lock:
                         self.dropped += 1
-            try:
-                self._frame_q.put_nowait(frame)
-            except queue.Full:
-                try:
-                    self._frame_q.get_nowait()   # 가장 오래된 프레임 버리기
-                    self._frame_q.put_nowait(frame)
-                except Exception:
-                    pass
-                with self.lock:
-                    self.dropped += 1
+            else:
+                if not hasattr(self, "_pair_state"):
+                    self._pair_state = {}
+                dropped = put_paired(self._frame_q, self._audio_q,
+                                     frame, audio, self._pair_state)
+                if dropped:
+                    with self.lock:
+                        self.dropped += dropped
 
     def _writer(self):
         """영상 프레임을 미리보기 ffmpeg stdin으로 보낸다."""
@@ -5104,19 +5205,10 @@ class MonitorOut:
         소리는 먼저 큐에 넣고, 영상은 따로 쓰는 스레드가 보낸다(교착 방지).
         """
         try:
-            try:
-                self._audio_q.put_nowait(audio)
-            except queue.Full:
-                try:
-                    self._audio_q.get_nowait()
-                    self._audio_q.put_nowait(audio)
-                except Exception:
-                    pass
-            try:
-                self._frame_q.put_nowait(frame)
-            except queue.Full:
-                self._frame_q.get_nowait()
-                self._frame_q.put_nowait(frame)
+            if not hasattr(self, "_pair_state"):
+                self._pair_state = {}
+            put_paired(self._frame_q, self._audio_q,
+                       frame, audio, self._pair_state)
             with self.lock:
                 self.frames += 1
             return True
@@ -5711,6 +5803,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(device_report(force=force))
         elif u.path == "/api/program/status":
             self._json(PROGRAM.status())
+        elif u.path == "/api/program/meter":
+            self._json(PROGRAM.meter())
         elif u.path == "/api/program/preview/info":
             self._program_preview_info(q.get("bus", ["pgm"])[0].lower())
         elif u.path == "/api/program/preview":
@@ -5783,10 +5877,12 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"jobs": UPLOADER.status(),
                         "rclone": bool(shutil.which("rclone"))})
         elif u.path == "/api/playlist/list":
+            migrate_legacy_playlists()
             PLAYLIST_DIR.mkdir(parents=True, exist_ok=True)
             names = sorted(p.stem for p in PLAYLIST_DIR.glob("*.json"))
             self._json({"playlists": names})
         elif u.path == "/api/playlist/load":
+            migrate_legacy_playlists()
             name = Path(q.get("name", [""])[0]).stem
             f = PLAYLIST_DIR / (name + ".json")
             if not f.exists():
@@ -6345,6 +6441,7 @@ class Handler(BaseHTTPRequestHandler):
             if not name:
                 self._json({"ok": False, "message": "이름을 넣어 주세요."})
                 return
+            migrate_legacy_playlists()
             PLAYLIST_DIR.mkdir(parents=True, exist_ok=True)
             (PLAYLIST_DIR / (name + ".json")).write_text(
                 json.dumps({"name": name, "paths": d.get("paths", []),
@@ -6635,7 +6732,34 @@ def main():
 # --- 플레이리스트 저장/불러오기, 드라이브 업로드 (rclone) ---
 import queue as _queue
 
-PLAYLIST_DIR = BASE / "playlists"
+PLAYLIST_DIR = DATA_DIR / "playlists"
+LEGACY_PLAYLIST_DIR = BASE / "playlists"
+
+
+def migrate_legacy_playlists(src=None, dst=None):
+    """옛 exe 옆 playlists 폴더의 저장 목록을 새 데이터 폴더로 복사한다.
+
+    이미 새 폴더에 같은 이름이 있으면 덮지 않는다(최신 저장 우선).
+    복사한 개수를 돌려준다.
+    """
+    src = Path(src) if src else LEGACY_PLAYLIST_DIR
+    dst = Path(dst) if dst else PLAYLIST_DIR
+    try:
+        if src.resolve() == dst.resolve() or not src.is_dir():
+            return 0
+    except Exception:
+        return 0
+    copied = 0
+    try:
+        dst.mkdir(parents=True, exist_ok=True)
+        for f in src.glob("*.json"):
+            target = dst / f.name
+            if not target.exists():
+                shutil.copy2(f, target)
+                copied += 1
+    except Exception:
+        pass
+    return copied
 SETTINGS_FILE = BASE / "settings.json"
 DEFAULT_SETTINGS = {
     "drive_enabled": False,
