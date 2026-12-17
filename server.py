@@ -39,7 +39,7 @@ UPLOAD_DIR = BASE / "uploads"
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "1.9.4")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.0.0")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -479,15 +479,18 @@ def device_report(force=False):
             "ffmpeg는 덱링크를 지원하지만 장치가 보이지 않습니다. "
             "Blackmagic Desktop Video 설치와 카드 장착을 확인한 뒤 "
             "'장치 다시 찾기'를 눌러 주세요.")
-    ports = {"port_play_out": settings.get("port_play_out", ""),
+    ports = {"port_pgm_out": (settings.get("port_pgm_out")
+                              or settings.get("port_play_out", "")),
+             "port_pvw_out": settings.get("port_pvw_out", ""),
              "port_monitor_out": settings.get("port_monitor_out", ""),
              "port_record_in": settings.get("port_record_in", ""),
              "port_record_in2": settings.get("port_record_in2", "")}
     port_problem = validate_ports(settings)
     if port_problem:
         problems.append(port_problem)
-    if not all(ports.values()):
-        problems.append("포트 배정이 비어 있습니다. 4개 포트를 모두 골라 주세요.")
+    problems.extend(port_warnings(settings))
+    if not settings.get("port_pgm_out") and not settings.get("port_play_out"):
+        problems.append("PGM(3번) 출력 포트가 비어 있습니다. 설정에서 골라 주세요.")
     data = {
         "ffmpeg": {"path": FFMPEG, "custom": bool(custom),
                    "version": ffmpeg_version_text()},
@@ -1990,6 +1993,12 @@ def clean_trim(start, end, duration):
 # ==========================================================================
 
 AUDIO_RATE = 48000
+# 하이퍼덱 1은 PC로 복사하지 않고 2번 SDI 입력(덱링크)을 그대로 받아 쓴다.
+LIVE_SOURCES = ("hyperdeck1",)
+
+
+def is_live_item(item):
+    return bool(item and str(item.get("source") or "") in LIVE_SOURCES)
 # 방송 표준: 해상도·프레임레이트·필드 순서를 한 곳에서 정한다.
 PROGRAM_STANDARDS = {
     "1080i59.94": {"w": 1920, "h": 1080, "num": 30000, "den": 1001,
@@ -2079,9 +2088,103 @@ def silence(samples):
     return b"\x00\x00\x00\x00" * max(0, samples)
 
 
+def audio_peak(chunk):
+    """s16le 스테레오 한 덩어리의 최대 진폭(0.0~1.0). 레벨 미터용."""
+    if not chunk:
+        return 0.0
+    try:
+        data = memoryview(chunk)
+        # 2바이트 정렬이 안 맞는 조각도 있어 짝수 길이로 자른다
+        n = len(data) // 2
+        if n <= 0:
+            return 0.0
+        big = 32768.0
+        peak = 0
+        arr = memoryview(data[:n * 2]).cast("h")
+        step = max(1, n // 800)          # 800샘플만 보면 충분하다(속도)
+        for i in range(0, n, step):
+            v = arr[i]
+            if v < 0:
+                v = -v
+            if v > peak:
+                peak = v
+        return min(1.0, peak / big)
+    except Exception:
+        return 0.0
+
+
+def crossfade_audio(old, new, fade_ms=20):
+    """TAKE 순간 소리를 20ms 크로스페이드해 '툭' 소리(팝 노이즈)를 막는다.
+
+    영상은 프레임 경계에서 한 번에 바뀌지만, 소리는 파형이 끊기면
+    스피커에서 딱 소리가 난다. 바뀍 자리만 이전 소리에서 새 소리로
+    부드럽게 넘긴다.
+    """
+    if not old or not new or old == new:
+        return new
+    fade = int(AUDIO_RATE * fade_ms / 1000) * 4     # 스테레오 s16 = 4바이트
+    n = min(len(old), len(new), fade) // 4
+    if n <= 0:
+        return new
+    try:
+        from array import array
+        a = array("h")
+        a.frombytes(old[:n * 4])
+        b = array("h")
+        b.frombytes(new[:n * 4])
+        out = array("h")
+        for i in range(n):
+            w = i / max(1, n - 1)          # 0 → 1
+            out.append(int(a[2 * i] * (1 - w) + b[2 * i] * w))
+            out.append(int(a[2 * i + 1] * (1 - w) + b[2 * i + 1] * w))
+        return out.tobytes() + new[n * 4:]
+    except Exception:
+        return new
+
+
 def _black_frame(std):
     """정지(블랙) 화면 한 장. 매 프레임 새로 만들지 않고 재사용한다."""
     return bytes([BLACK_YUV, 128]) * (std["w"] * std["h"])
+
+
+_STILL_CACHE = {"key": None, "data": b""}
+
+
+def program_still(which="pvw", width=960):
+    """그 버스에 지금 나가고 있는 화면 한 장을 JPEG로 만든다.
+
+    PVW는 다음 항목 첫 화면 스틸을 계속 내보내므로 브라우저에도 같은
+    한 장을 보여 주면 된다. 영상을 계속 인코딩하는 것보다 가볍고,
+    PC가 느리거나 화면이 막혀도 그림이 사라지지 않는다.
+    """
+    bus = PROGRAM.pvw_bus if which == "pvw" else PROGRAM.bus
+    seq, frame, _audio = bus.peek()
+    if not frame:
+        return b""
+    key = (which, seq)
+    with _STILL_CACHE_LOCK:
+        if _STILL_CACHE["key"] == key and _STILL_CACHE["data"]:
+            return _STILL_CACHE["data"]
+    std = PROGRAM.std
+    cmd = [FFMPEG, "-hide_banner", "-loglevel", "error",
+           "-f", "rawvideo", "-pix_fmt", "uyvy422",
+           "-s", f"{std['w']}x{std['h']}", "-i", "pipe:0",
+           "-frames:v", "1", "-vf", f"scale={width}:-2",
+           "-f", "mjpeg", "-q:v", "4", "pipe:1"]
+    try:
+        proc = subprocess.run(cmd, input=frame, capture_output=True,
+                              timeout=15)
+        data = proc.stdout or b""
+    except Exception:
+        data = b""
+    if data:
+        with _STILL_CACHE_LOCK:
+            _STILL_CACHE["key"] = key
+            _STILL_CACHE["data"] = data
+    return data
+
+
+_STILL_CACHE_LOCK = threading.Lock()
 
 
 def _close_conn(obj):
@@ -2215,7 +2318,9 @@ class RawDecoder:
         MXF의 모노 트랙 1·2를 L/R로 합치는 경우(amerge)에는 -vf를 쓸 수 없어
         영상·소리를 함께 filter_complex로 만든다.
         """
-        argv = [FFMPEG, "-hide_banner", "-loglevel", "error", *self.input_args]
+        argv = [FFMPEG, "-hide_banner", "-loglevel", "error",
+                "-filter_threads", "1", "-filter_complex_threads", "1",
+                *self.input_args]
         if not self.has_audio:
             argv += ["-f", "lavfi", "-i",
                      f"anullsrc=r={AUDIO_RATE}:cl=stereo"]
@@ -2327,9 +2432,15 @@ class RawDecoder:
 
     # --- 소비 -------------------------------------------------------------
     def take_frame(self, timeout=0.02):
+        # 소리 스레드도 같은 조건변수를 notify하므로 한 번 깨어났다고
+        # 프레임이 있는 것은 아니다. 정해진 시간까지 다시 기다린다.
+        deadline = time.monotonic() + max(0.0, timeout)
         with self.cond:
-            if not self.frames and not self.eof:
-                self.cond.wait(timeout)
+            while not self.frames and not self.eof:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                self.cond.wait(min(0.2, left))
             if self.frames:
                 frame = self.frames.popleft()
                 self.cond.notify_all()
@@ -2375,8 +2486,14 @@ class RawDecoder:
 
 
 def clip_decoder_args(path, start=0.0, end=None):
-    """클립을 프레임 단위로 읽는 ffmpeg 입력 인자 (구간 시작·끝 반영)."""
-    args = []
+    """클립을 프레임 단위로 읽는 ffmpeg 입력 인자 (구간 시작·끝 반영).
+
+    디코더 스레드는 2개로 묶는다. PGM·PVW 두 엔진이 동시에 떠 있는 구조라
+    스레드를 코어 수만큼 다 쓰면 프로세스가 많아질 때 디코더 생성이
+    실패할 수 있다 (실측: 스레드 한도에 걸리면 'Resource temporarily
+    unavailable'로 첫 프레임을 못 읽는다). 1080i 29.97fps 재생에는 2개로 충분하다.
+    """
+    args = ["-threads", "2"]
     if start and start > 0.02:
         args += ["-ss", f"{start:.3f}"]
     args += ["-i", str(path)]
@@ -2403,9 +2520,26 @@ class ProgramPlayer:
         self.alert = {}
         self._alert_seq = 0
         self.std = program_standard()
-        self.bus = ProgramBus()
+        self.bus = ProgramBus()          # PGM(3번 출력)으로 나가는 프레임
+        self.pvw_bus = ProgramBus()      # PVW(4번 출력)으로 나가는 프레임
         self.decoders = {"A": None, "B": None}
-        self.active = "A"
+        self.active = "A"                # 지금 PGM 역할을 맡은 엔진
+        # --- 스위처(PGM/PVW) 상태 -------------------------------------
+        # 엔진 A·B 중 하나가 PGM, 다른 하나가 PVW 역할을 맡는다.
+        # TAKE는 두 엔진의 역할(active)만 바꾸므로 출력 포트는 그대로다.
+        self.pvw_index = -1              # PVW에 세워 둔 항목 번호
+        self.pvw_ready = False           # 첫 화면 디코딩까지 끝나 TAKE 가능
+        self.pvw_pending = False         # 지금 PVW 첫 화면을 준비하는 중
+        self.pvw_hold = None             # PVW에 보여 줄 첫 화면 스틸
+        self.pvw_shown = None            # PVW 출력에 마지막으로 내보낸 화면(무블랙 유지)
+        self.pvw_path = ""               # PVW에 세운 항목 경로 (목록이 바뀌었는지 확인)
+        self.pvw_live = False            # PVW가 실시간 SDI 입력(하이퍼덱 1)인가
+        self.pvw_error = ""
+        self.pvw_token = 0                # 준비 작업 무효화 번호
+        self.pgm_peak = 0.0               # PGM 오디오 레벨(0~1)
+        self._last_audio = b""            # TAKE 순간 크로스페이드용 직전 소리
+        self._take_fade = False           # 다음 틱 소리에 크로스페이드를 건다
+        self.tally_enabled = False        # 탈리 신호는 받지 않는다
         self.preload_idx = -1
         self._preload_token = 0
         self._preload_thread = None
@@ -2431,6 +2565,9 @@ class ProgramPlayer:
         if not item:
             return 1
         std = self.std
+        if is_live_item(item):
+            # 하이퍼덱 1 SDI 입력처럼 실시간으로 흘러오는 항목은 스스로 끝나지 않는다
+            return int(12 * 3600 * std["num"] / std["den"])
         start, end = self._trim(item)
         dur = max(0.04, end - start) if end else 0.0
         return max(1, int(round(dur * std["num"] / std["den"])))
@@ -2479,10 +2616,15 @@ class ProgramPlayer:
             idx = self.next_playable(self.current)
             if idx is not None:
                 nxt = self.items[idx]
+            pv_item = (self.items[self.pvw_index]
+                       if 0 <= self.pvw_index < len(self.items) else None)
             std = self.std
             remain = 0.0
             total = 0.0
-            if item:
+            if item and is_live_item(item):
+                # 실시간 입력은 길이가 없다 (화면에 LIVE로 표시)
+                total = remain = 0.0
+            elif item:
                 total = self.item_frames(item) * std["den"] / std["num"]
                 remain = max(0.0, total - self.position * std["den"] / std["num"])
             return {
@@ -2490,7 +2632,8 @@ class ProgramPlayer:
                 "current": self.current,
                 "item": item.get("name") if item else "",
                 "path": item.get("path") if item else "",
-                "position": round(self.position * std["den"] / std["num"], 3),
+                "position": (0.0 if is_live_item(item)
+                             else round(self.position * std["den"] / std["num"], 3)),
                 "duration": round(total, 3),
                 "remain": round(remain, 3),
                 "next": nxt.get("name") if nxt else "",
@@ -2504,8 +2647,25 @@ class ProgramPlayer:
                 "dropped": self.dropped,
                 "preview_clients": self._preview_clients,
                 "output": PROGRAM_OUT.status(),
+                "outputs": {"pgm": PROGRAM_OUT.status(),
+                            "pvw": PVW_OUT.status()},
                 "monitor": MONITOR.status(),
                 "total_items": len(self.items),
+                # --- 스위처 상태 ---
+                "pgm_engine": self.active,
+                "pvw_engine": self.other_slot(),
+                "pgm_index": self.current,
+                "pvw_index": self.pvw_index,
+                "pgm_item": item.get("name") if item else "",
+                "pvw_item": pv_item.get("name") if pv_item else "",
+                "pvw_path": pv_item.get("path") if pv_item else "",
+                "pvw_ready": bool(self.pvw_ready),
+                "pvw_pending": bool(self.pvw_pending),
+                "pvw_error": self.pvw_error,
+                "pvw_live": bool(self.pvw_live),
+                "live": is_live_item(item),
+                "tally": False,
+                "pgm_peak": round(self.pgm_peak, 4),
             }
 
     def _set_alert(self, text):
@@ -2515,6 +2675,344 @@ class ProgramPlayer:
             self._alert_seq += 1
             self.alert = {"id": self._alert_seq, "text": text}
         log_event("program", "경고: " + text)
+
+    # --- 스위처(PGM/PVW) --------------------------------------------------
+    def other_slot(self):
+        """지금 PVW 역할을 맡은 엔진 이름."""
+        with self.lock:
+            return "B" if self.active == "A" else "A"
+
+    def _next_for_pvw(self, frm=None):
+        """PVW에 세울 '다음 항목'. 없으면 루프(전체)일 때 첫 항목."""
+        with self.lock:
+            base = self.current if frm is None else frm
+            nxt = self.next_playable(base)
+            if nxt is None and self.loop == "all":
+                first = self.first_playable()
+                if first is not None and first != base:
+                    return first
+            return nxt
+
+    def cue_pvw(self, index=None):
+        """PVW 엔진에 다음 항목을 열어 첫 프레임에서 세워 둔다(재생은 안 함).
+
+        - PVW 소리는 무음이다 (PGM에서만 소리를 낸다).
+        - PGM과 같은 화면을 PVW에 세우지 않는다(같은 화면 동시 출력 금지).
+        - 준비는 작업 스레드에서 한다(ffprobe+ffmpeg 시작에 100ms 이상 걸린다).
+        """
+        with self.lock:
+            if not self.items:
+                self._clear_pvw_locked()
+                return False, "PVW에 세울 항목이 없습니다."
+            if index is None:
+                index = self._next_for_pvw()
+            if index is None or not (0 <= index < len(self.items)):
+                self._clear_pvw_locked()
+                return False, "PVW에 세울 다음 항목이 없습니다."
+            index = int(index)
+            if not self._playable(index):
+                return False, "재생에서 제외된 항목은 PVW에 세울 수 없습니다."
+            if index == self.current and self.mode != "stop":
+                return False, ("PGM과 같은 항목은 PVW에 세울 수 없습니다 "
+                               "(같은 화면 동시 출력 금지).")
+            if self.pvw_index == index and self.pvw_ready:
+                return True, (f"PVW {index + 1}번 {self.items[index]['name']} "
+                              "스탠바이 완료")
+            if self.pvw_index == index and self.pvw_pending:
+                return True, "PVW 첫 화면을 준비하는 중입니다."
+            self.pvw_token += 1
+            token = self.pvw_token
+            self.pvw_index = index
+            self.pvw_ready = False
+            self.pvw_pending = True
+            self.pvw_hold = None
+            self.pvw_error = ""
+            slot = self.other_slot()
+            std = self.std
+            item = dict(self.items[index])
+        t = threading.Thread(target=self._pvw_worker,
+                             args=(index, slot, token, std, item),
+                             daemon=True, name="pvw-cue")
+        t.start()
+        return True, f"PVW {index + 1}번 {item['name']} 준비 중"
+
+    def _clear_pvw_locked(self):
+        self.pvw_token += 1
+        self.pvw_index = -1
+        self.pvw_ready = False
+        self.pvw_pending = False
+        self.pvw_hold = None
+        self.pvw_path = ""
+        self.pvw_live = False
+        self.pvw_error = ""
+
+    def _pvw_worker(self, index, slot, token, std, item):
+        """PVW 항목의 디코더를 열고 첫 프레임을 받아 둔다 (세로 막지 않게)."""
+        try:
+            _it, dec = self._build_decoder(index, 0, slot, item=item, std=std)
+            if dec is None:
+                raise RuntimeError("디코더를 만들지 못했습니다")
+            ok, err = dec.start()
+        except Exception as e:
+            ok, dec, err = False, None, str(e)
+        if not ok:
+            with self.lock:
+                if token == self.pvw_token:
+                    self.pvw_ready = False
+                    self.pvw_pending = False
+                    self.pvw_error = err or "PVW 준비 실패"
+            self._set_alert(f"{item.get('name', '')} PVW 준비 실패: {err}")
+            return
+        first = dec.take_frame(4.0)
+        with self.lock:
+            stale = (token != self.pvw_token or self.pvw_index != index)
+            old = None
+            if not stale:
+                old = self.decoders.get(slot)
+                self.decoders[slot] = dec
+                self.pvw_hold = first
+                self.pvw_path = item.get("path", "")
+                self.pvw_ready = first is not None or is_live_item(item)
+                self.pvw_pending = False
+                self.pvw_live = is_live_item(item)
+                if first is None:
+                    self.pvw_error = ("첫 화면을 읽지 못했습니다"
+                                      + (f": {dec.error[:120]}" if dec.error else ""))
+        if stale:
+            dec.stop()
+            return
+        if old is not None and old is not dec:
+            old.stop()
+        if is_live_item(item):
+            # 2번 SDI 입력을 열어 두었으니 덱을 그 클립 첫 화면에서 세운다 (TCP 9993)
+            try:
+                HYPERDECKS.cue_for_preview(1, item.get("clip") or item.get("name"))
+            except Exception as e:
+                self._set_alert(f"하이퍼덱 1 큐잉 실패: {e}")
+
+    def _cue_pvw_async(self, index=None, force=False):
+        def run():
+            try:
+                self.cue_pvw(index)
+            except Exception as e:
+                self._set_alert(f"PVW 준비 오류: {e}")
+        # 송출 중에만 PVW를 미리 열어 둔다 (꺼져 있으면 디코더만 생긴다)
+        if not force and not PROGRAM_OUT.running:
+            return
+        threading.Thread(target=run, daemon=True, name="pvw-cue-bg").start()
+
+    def _pvw_pack(self, std, samples):
+        """PVW 출력에 보낼 한 프레임. 준비 중에도 마지막 화면을 계속 내보내
+        신호가 끊기는(무신호) 일이 없다. 소리는 언제나 무음.
+
+        세울 다음 항목이 없으면 PGM과 같은 화면을 4번에 내보내지 않도록
+        블랙을 낸다 (같은 화면 동시 출력 금지). 새 항목을 준비하는 짧은
+        동안만 직전 스틸을 유지한다.
+        """
+        with self.lock:
+            live = self.pvw_live and self.pvw_index >= 0
+            dec = self.decoders.get(self.other_slot()) if live else None
+        if live and dec is not None:
+            fresh = dec.take_frame(0)
+            if fresh is not None:
+                with self.lock:
+                    self.pvw_hold = fresh
+                    self.pvw_ready = True
+        with self.lock:
+            if self.pvw_ready and self.pvw_hold is not None:
+                frame = self.pvw_hold
+                self.pvw_shown = frame
+            elif self.pvw_pending and self.pvw_shown is not None:
+                frame = self.pvw_shown
+            else:
+                frame = self._black(std)
+        return frame, silence(samples)
+
+    def _black(self, std):
+        return PROGRAM_BLACK.setdefault(id(std), _black_frame(std))
+
+    def take(self):
+        """TAKE: PVW에 대기 중인 항목을 PGM으로 올리고 즉시 재생한다.
+
+        출력 포트(3=PGM, 4=PVW)와 덱링크 프로세스는 그대로 두고 두 엔진의
+        역할만 바꿔 끼운다 → 중간에 블랙·포맷 재동기가 없다. PVW는 바로
+        그다음 항목의 첫 화면 준비를 시작하고, 그동안은 방금 올린 화면을
+        스틸로 계속 내보낸다.
+        """
+        with self.lock:
+            if not (self.pvw_ready and self.pvw_hold is not None
+                    and 0 <= self.pvw_index < len(self.items)):
+                return False, "다음 항목 준비 중입니다. PVW가 준비되면 다시 눌러 주세요."
+        self._switch_to_pvw()
+        with self.lock:
+            name = (self.current_item() or {}).get("name", "")
+            idx = self.current
+        self.start_clock()
+        self._cue_pvw_async()
+        return True, f"TAKE: {idx + 1}번 {name}을 PGM으로 올렸습니다."
+
+    def _switch_to_pvw(self, in_tick=False):
+        """엔진 역할 바꿔 끼우기(TAKE의 본체). 프레임 시계 안에서도 불린다."""
+        with self.lock:
+            if not (self.pvw_ready and self.pvw_hold is not None
+                    and 0 <= self.pvw_index < len(self.items)):
+                return None
+            new_slot = self.other_slot()
+            old_slot = self.active
+            old_idx = self.current
+            new_dec = self.decoders.get(new_slot)
+            old_dec = self.decoders.get(old_slot)
+            frame = self.pvw_hold
+            self.decoders[old_slot] = None
+            self.active = new_slot
+            self.current = self.pvw_index
+            self.position = 1          # 이 틱에 내보내는 첫 프레임 = 1번째
+            self.mode = "play"
+            self.hold = frame
+            self.pvw_shown = frame
+            self.pvw_index = -1
+            self.pvw_ready = False
+            self.pvw_pending = True     # 곧바로 다시 세운다 (그 전까지 준비 없음)
+            self.pvw_hold = None
+            self.pvw_token += 1
+            self._state_seq += 1
+            samples = program_samples(self.std, max(1, self._tick_n))
+            audio = None
+            if new_dec is not None:
+                audio = new_dec.take_audio(samples)
+            if not in_tick:
+                # 시계 밖(버튼)에서 바꿨을 때는 다음 틱에서 크로스페이드
+                self._take_fade = True
+        if old_dec is not None:
+            old_dec.stop()
+        if audio is None:
+            audio = silence(samples)
+        # 하이퍼덱 항목이면 TAKE 순간 덱을 재생/정지한다 (영상은 이미 2번 입력으로 오고 있다)
+        try:
+            old_item = self.items[old_idx] if 0 <= old_idx < len(self.items) else None
+            new_item = self.items[self.current] if 0 <= self.current < len(self.items) else None
+            if is_live_item(old_item) and not is_live_item(new_item):
+                HYPERDECKS.stop_after_pgm(1)
+            if is_live_item(new_item):
+                HYPERDECKS.play_for_pgm(1)
+        except Exception:
+            pass
+        return frame, audio
+
+    def skip(self, target="pgm"):
+        """스킵: PGM 현재 항목은 PVW로 TAKE하고, PVW 항목은 그다음 항목으로."""
+        target = (target or "pgm").lower()
+        if target == "pvw":
+            with self.lock:
+                cur = self.pvw_index
+            if cur < 0:
+                return False, "PVW에 대기 중인 항목이 없습니다."
+            nxt = self._next_for_pvw(cur)
+            with self.lock:
+                pgm = self.current
+            if nxt is None or nxt == pgm:
+                with self.lock:
+                    self._clear_pvw_locked()
+                return True, "PVW에 세울 다음 항목이 없어 PVW를 비웠습니다."
+            ok, msg = self.cue_pvw(nxt)
+            return True, "PVW 항목을 건너뛰었습니다. " + msg
+        with self.lock:
+            ready = self.pvw_ready
+        if ready:
+            ok, msg = self.take()
+            if ok:
+                return True, "현재 항목을 건너뛰고 PVW 항목으로 전환했습니다."
+        with self.lock:
+            cur = self.current
+        nxt = self._next_for_pvw(cur)
+        if nxt is None:
+            return False, "건너뛸 다음 항목이 없습니다."
+        ok, msg = self.goto(nxt, 0, play=True)
+        return ok, "현재 항목을 건너뛰었습니다. " + msg
+
+    def adjust_length(self, index, delta):
+        """항목 길이를 ±1초 조절한다. 재생 중에도 지금 위치를 유지한 채 즉시 반영."""
+        try:
+            delta = float(delta)
+        except (TypeError, ValueError):
+            return False, "바꿀 초를 숫자로 넣어 주세요."
+        reopen = False
+        with self.lock:
+            if not (0 <= index < len(self.items)):
+                return False, "항목을 찾을 수 없습니다."
+            item = self.items[index]
+            start, end = self._trim(item)
+            dur = float(item.get("duration") or 0)
+            if end is None:
+                end = dur or 0
+            if end <= 0:
+                return False, "파일 길이를 알 수 없어 조절할 수 없습니다."
+            new_end = end + delta
+            if dur:
+                new_end = min(new_end, dur)
+            new_end = max(new_end, start + 1.0)
+            if dur and new_end >= dur - 0.01:
+                item["trimEnd"] = None
+            else:
+                item["trimEnd"] = round(new_end, 3)
+            total = self.item_frames(item)
+            if index == self.current:
+                if self.position >= total:
+                    self.position = max(0, total - 1)
+                self._state_seq += 1
+                # 늘린 경우 디코더가 예전 끝(-t)에서 먼저 끝나 버리므로
+                # 지금 위치에서 같은 자리로 다시 연다 (화면은 마지막 프레임 유지)
+                reopen = (self.mode == "play" and end is not None
+                          and new_end > end + 0.01)
+            name = item["name"]
+            position = self.position
+            adjusted = (item["trimEnd"] if item["trimEnd"] is not None
+                        else dur)
+        if reopen:
+            self._open_decoder(index, position, self.active)
+        with self.lock:
+            same_pvw = (index == self.pvw_index and self.pvw_ready)
+            if same_pvw:
+                self.pvw_token += 1
+                self.pvw_index = -1
+                self.pvw_ready = False
+            need_cue = same_pvw or self.pvw_index < 0
+        if need_cue:
+            self._cue_pvw_async(index if same_pvw else None)
+        return True, (f"{name} 길이를 {adjusted - start:.1f}초로 바꿨습니다 "
+                      f"({delta:+.0f}초).")
+
+    def seek_rel(self, delta):
+        """±10초 감기: 지금 위치에서 더하고 뺀다 (처음으로 돌아가지 않는다)."""
+        try:
+            delta = float(delta)
+        except (TypeError, ValueError):
+            return False, "이동할 초를 숫자로 넣어 주세요."
+        with self.lock:
+            item = self.current_item()
+            if item is None:
+                return False, "재생 중인 항목이 없습니다."
+            std = self.std
+            fps = std["num"] / std["den"]
+            total_frames = self.item_frames(item)
+            total = total_frames / fps
+            now = self.position / fps
+            target = min(max(0.0, now + delta), max(0.0, total - 0.05))
+            frame = int(round(target * fps))
+            frame = max(0, min(frame, total_frames - 1))
+            idx = self.current
+            self.position = frame
+            if self.mode == "end-hold":
+                self.mode = "play"
+            elif self.mode == "stop":
+                self.mode = "standby"
+            self._state_seq += 1
+            name = item["name"]
+        self._stop_decoders(keep_pvw=True)
+        self._open_decoder(idx, frame, self.active)
+        self.start_clock()
+        return True, (f"{name} {fmt_seconds(target)}로 이동했습니다 "
+                      f"({delta:+.0f}초).")
 
     # --- 시계 -------------------------------------------------------------
     def start_clock(self):
@@ -2575,6 +3073,7 @@ class ProgramPlayer:
         frame = None
         audio = None
         advance = False
+        stale = False
         if mode == "play" and item:
             dec = self.decoders.get(active)
             if dec is None:
@@ -2586,21 +3085,26 @@ class ProgramPlayer:
                 with self.lock:
                     if (self._state_seq != version or self.current != start_idx
                             or self.mode != "play" or self.active != active):
-                        return
-                if frame is None:
-                    if dec.eof:
-                        advance = True
+                        stale = True
+                if not stale:
+                    if frame is None:
+                        if dec.eof:
+                            advance = True
+                        else:
+                            frame = self._hold_or_black()
                     else:
-                        frame = self._hold_or_black()
-                else:
-                    audio = dec.take_audio(samples)
-                    with self.lock:
-                        self.position += 1
-                        self.hold = frame
-                    self._maybe_preload()
+                        audio = dec.take_audio(samples)
+                        if self._take_fade:
+                            # 방금 TAKE한 항목의 첫 소리: 이전 소리와 20ms 크로스페이드
+                            audio = crossfade_audio(self._last_audio, audio)
+                            self._take_fade = False
+                        with self.lock:
+                            self.position += 1
+                            self.hold = frame
+                        self._maybe_preload()
             else:
                 frame = self._hold_or_black()
-            if not advance and frame is not None:
+            if not stale and not advance and frame is not None:
                 with self.lock:
                     done = self.position >= self.item_frames(item)
                 if done:
@@ -2609,34 +3113,50 @@ class ProgramPlayer:
             frame = self._hold_or_black()
         elif mode == "pause" or mode == "end-hold":
             frame = self._hold_or_black()
-        else:
-            frame = None
-        if frame is None:
-            # 멈춤 항목의 마지막 프레임에서는 블랙으로 떨어지지 않고 마지막 화면을 이어 낸다
-            # (다음 틱부터는 end-hold 상태가 같은 hold 화면을 계속 내보낸다).
-            last = None
+        # stop 일 때도 SDI 신호는 끊기지 않게 블랙 프레임을 계속 보낸다
+        if frame is None and not advance and not stale:
+            frame = self._black(std)
+        if audio is None:
+            audio = silence(samples)
+        if not stale:
             if advance:
                 with self.lock:
                     cur_item = self.current_item()
-                    if cur_item and cur_item.get("stopAfter") and self.hold:
-                        last = self.hold
-            if last is not None:
-                frame = last
-            else:
-                frame = PROGRAM_BLACK.get(id(std)) or _black_frame(std)
-                PROGRAM_BLACK[id(std)] = frame
-        if audio is None:
-            audio = silence(samples)
-        with self.lock:
-            still_same = (self._state_seq == version and self.current == start_idx
-                          and self.mode == mode and self.active == active)
-        if mode == "play" and not still_same:
-            return
-        if advance and not still_same:
-            advance = False
-        self.bus.publish(frame, audio)
-        with self.lock:
-            self.frames_out += 1
+                    hold_end = bool(cur_item and (cur_item.get("stopAfter")
+                                                  or cur_item.get("loop")))
+                # 연속 항목 끝: PVW에 준비된 항목이 있으면 프레임 경계에서 바로
+                # TAKE한다 (같은 틱에서 새 항목의 첫 프레임을 내보낸다).
+                # 멈춤·반복 항목은 자동으로 넘기지 않는다 (끝 화면 유지 / 반복).
+                took = (self._switch_to_pvw(in_tick=True)
+                        if (self.pvw_ready and not hold_end) else None)
+                if took is not None:
+                    frame, audio = took
+                    audio = crossfade_audio(self._last_audio, audio)
+                    advance = False
+                    self._cue_pvw_async()
+                else:
+                    # 멈춤 항목은 마지막 화면을 이어 내고 (블랙 금지)
+                    if hold_end:
+                        with self.lock:
+                            last = self.hold
+                        if last is not None:
+                            frame = last
+                    audio = silence(samples)
+            if frame is None:
+                frame = self._hold_or_black()
+            if audio is None:
+                audio = silence(samples)
+            self.bus.publish(frame, audio)
+            with self.lock:
+                self.frames_out += 1
+                self._last_audio = audio[:4096]
+                try:
+                    self.pgm_peak = audio_peak(audio)
+                except Exception:
+                    pass
+        # PVW: 매 틱 한 프레임 (준비 중/대기 없을 때도 신호와 화면을 유지)
+        pframe, paudio = self._pvw_pack(std, samples)
+        self.pvw_bus.publish(pframe, paudio)
         if advance:
             self._advance()
 
@@ -2656,6 +3176,19 @@ class ProgramPlayer:
                 return None, None
             item = dict(self.items[index])
         std = std or self.std
+        if is_live_item(item):
+            dev = load_settings().get("port_record_in2", "") or "__test__"
+            args = ["-fflags", "nobuffer", "-flags", "low_delay",
+                    "-probesize", "1000000", "-analyzeduration", "1000000",
+                    "-f", "decklink", "-i", dev]
+            if dev == "__test__":
+                args = ["-re", "-f", "lavfi",
+                        "-i", "testsrc2=size=1280x720:rate=30000/1001"]
+            dec = RawDecoder(f"{slot}:hd1", args, std, has_audio=(dev != "__test__"),
+                             info={"fps": "30000/1001", "audio": dev != "__test__"},
+                             buffer_max=3)
+            dec.deinterlace = False
+            return item, dec
         start, end = self._trim(item)
         offset = start + position * std["den"] / std["num"]
         if end is not None and offset >= end:
@@ -2702,6 +3235,9 @@ class ProgramPlayer:
         with self.lock:
             item = self.current_item()
             if not item or self.mode != "play":
+                return
+            # PVW가 다음 항목을 이미 맡고 있으면 그 디코더를 그대로 쓴다
+            if self.pvw_ready or self.pvw_pending:
                 return
             remain = self.item_frames(item) - self.position
             if remain > 60:
@@ -2750,14 +3286,22 @@ class ProgramPlayer:
         if stale:
             dec.stop()
 
-    def _stop_decoders(self):
+    def _stop_decoders(self, keep_pvw=False):
+        """디코더를 모두 멈춘다. keep_pvw=True면 PVW 대기 항목은 살려 둔다
+        (멈춤 항목의 끝 화면을 잡고 있을 때 다음 항목 대기를 유지)."""
         with self.lock:
             self._preload_token += 1
             self._state_seq += 1
-            decs = list(self.decoders.items())
-            for slot, _dec in decs:
+            pvw_slot = self.other_slot()
+            decs = []
+            for slot, dec in list(self.decoders.items()):
+                if keep_pvw and slot == pvw_slot and self.pvw_ready:
+                    continue
+                decs.append((slot, dec))
                 self.decoders[slot] = None
             self.preload_idx = -1
+            if not keep_pvw:
+                self._clear_pvw_locked()
         for _slot, dec in decs:
             if dec is not None:
                 dec.stop()
@@ -2773,9 +3317,12 @@ class ProgramPlayer:
         clean = []
         for it in items or []:
             path = str(it.get("path") or "")
-            if not path:
+            source = str(it.get("source") or "")
+            if not path and source not in LIVE_SOURCES:
                 continue
-            entry = {"path": path, "name": it.get("name") or Path(path).name,
+            entry = {"path": path,
+                     "name": it.get("name") or Path(path).name, "source": source,
+                     "clip": str(it.get("clip") or it.get("name") or ""),
                      "duration": float(it.get("duration") or 0),
                      "trimStart": float(it.get("trimStart") or 0),
                      "trimEnd": it.get("trimEnd"),
@@ -2786,7 +3333,7 @@ class ProgramPlayer:
                 entry["trimEnd"] = None
             elif entry["trimEnd"] is not None:
                 entry["trimEnd"] = float(entry["trimEnd"])
-            if not entry["duration"]:
+            if not entry["duration"] and path:
                 info = probe(path) or {}
                 entry["duration"] = float(info.get("duration") or 0)
             clean.append(entry)
@@ -2819,6 +3366,15 @@ class ProgramPlayer:
                 self._state_seq += 1
         if changed:
             self._stop_decoders()
+        # 목록이 바뀌어 PVW 항목 자리가 어긋났으면 다시 세운다
+        with self.lock:
+            stale_pvw = (self.pvw_index >= len(self.items)
+                         or (0 <= self.pvw_index < len(self.items)
+                             and self.pvw_path
+                             and self.items[self.pvw_index]["path"] != self.pvw_path))
+            if stale_pvw:
+                self._clear_pvw_locked()
+        self._cue_pvw_async()
         return len(clean)
 
     def play(self):
@@ -2863,6 +3419,7 @@ class ProgramPlayer:
         else:
             dec.clear_audio()
         self.start_clock()
+        self._cue_pvw_async()
         return True, f"재생: {item['name']}"
 
     def pause(self):
@@ -2880,10 +3437,11 @@ class ProgramPlayer:
             self.position = 0
             self._state_seq += 1
             self.hold = None
-        self._stop_decoders()
+        # PVW 대기 항목은 살려 둔다: PGM을 멈춰도 4번 출력의 스탠바이 화면은 유지
+        self._stop_decoders(keep_pvw=True)
         self.bus.publish(PROGRAM_BLACK.setdefault(id(self.std), _black_frame(self.std)),
                          silence(program_samples(self.std, max(1, self._tick_n))))
-        return True, "정지했습니다 (블랙 + 무음)."
+        return True, "정지했습니다 (PGM 블랙 + 무음 · PVW 스탠바이 유지)."
 
     def standby(self, index=None):
         with self.lock:
@@ -2907,6 +3465,7 @@ class ProgramPlayer:
         if dec is not None:
             dec.clear_audio()
         self.start_clock()
+        self._cue_pvw_async()
         return True, f"재생 준비중: {item['name']} 첫 화면에서 대기합니다."
 
     def next(self):
@@ -2939,6 +3498,7 @@ class ProgramPlayer:
         self._stop_decoders()
         self._open_decoder(index, 0, self.active)
         self.start_clock()
+        self._cue_pvw_async()
         return True, f"{index + 1}번 {item['name']}"
 
     def goto(self, index, seconds=0.0, play=True):
@@ -2958,6 +3518,7 @@ class ProgramPlayer:
         self._stop_decoders()
         self._open_decoder(index, frame, self.active)
         self.start_clock()
+        self._cue_pvw_async()
         return True, f"{index + 1}번 {name}" + ("" if play else " 준비")
 
     def seek(self, seconds):
@@ -2977,34 +3538,44 @@ class ProgramPlayer:
             self.mode = keep_mode
             self._state_seq += 1
             idx = self.current
-        self._stop_decoders()
+        self._stop_decoders(keep_pvw=True)
         self._open_decoder(idx, frame, self.active)
         self.start_clock()
+        self._cue_pvw_async()
         return True, f"{fmt_seconds(frame * self.std['den'] / self.std['num'])}로 이동"
 
     def trim(self, index, trim_start=None, trim_end=None):
+        """구간 시작/끝을 바꾸다. 끝만 바뀌면 재생을 끊지 않고 그대로 이어진다."""
+        reopen = False
         with self.lock:
             if not (0 <= index < len(self.items)):
                 return False, "항목을 찾을 수 없습니다."
             item = self.items[index]
+            old_start, old_end = self._trim(item)
             if trim_start is not None:
                 item["trimStart"] = float(trim_start)
             if trim_end is not None:
                 item["trimEnd"] = None if trim_end == "" else float(trim_end)
+            new_start, new_end = self._trim(item)
+            name = item["name"]
             if index == self.current:
-                self.position = 0
-                self.mode = "standby" if self.mode in ("stop",) else self.mode
+                start_changed = abs(new_start - old_start) > 0.01
+                if start_changed:
+                    self.position = 0
+                total = self.item_frames(item)
+                if self.position >= total:
+                    self.position = max(0, total - 1)
                 self._state_seq += 1
-                name = item["name"]
+                # 끝을 늘렸으면 디코더가 예전 끝에서 먼저 끝나므로 지금 위치에서 다시 연다
+                reopen = bool(self.mode == "play" and new_end is not None
+                              and (old_end is None or new_end > old_end + 0.01))
                 idx = index
-                restart = True
+                position = self.position
             else:
-                name = item["name"]
-                restart = False
-        if restart:
-            self._stop_decoders()
-            self._open_decoder(idx, 0, self.active)
-            self.start_clock()
+                idx = None
+        if reopen:
+            self._open_decoder(idx, position, self.active)
+        self._cue_pvw_async()
         return True, f"{name} 구간을 바꿨습니다."
 
     def set_loop(self, mode):
@@ -3012,6 +3583,7 @@ class ProgramPlayer:
             return False, "루프 모드는 off/all/one 중 하나입니다."
         with self.lock:
             self.loop = mode
+        self._cue_pvw_async()
         return True, {"off": "루프를 껐습니다.",
                       "all": "전체 반복으로 바꿨습니다.",
                       "one": "한 파일 반복으로 바꿨습니다."}[mode]
@@ -3026,6 +3598,7 @@ class ProgramPlayer:
             item_loop = bool(item and item.get("loop"))
         if loop == "one" or item_loop:
             self._swap_to(cur, 0, "play")
+            self._cue_pvw_async()
             return
         if stop_after:
             # v1.9.3: 멈춤 항목은 끝에서 블랙/다음 화면으로 넘어가지 않고
@@ -3033,7 +3606,8 @@ class ProgramPlayer:
             with self.lock:
                 self.mode = "end-hold"
                 self._state_seq += 1
-            self._stop_decoders()
+            # PVW의 다음 항목 스탠바이는 유지한다 (TAKE하면 바로 넘어간다)
+            self._stop_decoders(keep_pvw=True)
             return
         nxt = self.next_playable(cur)
         if nxt is None:
@@ -3045,7 +3619,7 @@ class ProgramPlayer:
                 self.mode = "stop"
                 self.position = 0
                 self._state_seq += 1
-            self._stop_decoders()
+            self._stop_decoders(keep_pvw=True)
             return
         self._swap_to(nxt, 0, "play")
 
@@ -3076,6 +3650,7 @@ class ProgramPlayer:
             dec.clear_audio()
             if old is not None:
                 old.stop()
+            self._cue_pvw_async()
             return
         with self.lock:
             self.current = index
@@ -3090,6 +3665,7 @@ class ProgramPlayer:
                 with self.lock:
                     self.hold = first
             dec.clear_audio()
+        self._cue_pvw_async()
 
     def note_preview(self, delta):
         with self.lock:
@@ -3105,17 +3681,22 @@ def fmt_seconds(value):
 
 
 class ProgramOut:
-    """1번 SDI 프로그램 출력. 세션 내내 살아 있는 ffmpeg 하나.
+    """SDI 출력 하나(3번 PGM / 4번 PVW). 세션 내내 살아 있는 ffmpeg 하나.
 
     영상은 stdin 파이프(uyvy422 4,147,200바이트/프레임), 소리는 로컬 TCP로
     받는다. 클립 전환은 프레임을 만드는 쪽만 바꾸는 일이라 이 프로세스는
     건드리지 않는다 → 전환 때 신호가 끊기지 않는다.
     """
 
-    def __init__(self):
+    def __init__(self, bus=None, label="PGM", port_key="port_pgm_out",
+                 silent=False):
         self.proc = None
         self.device = ""
         self.error = ""
+        self.label = label          # PGM / PVW (화면·메시지에 쓰는 이름)
+        self.port_key = port_key     # 설정 키 (port_pgm_out / port_pvw_out)
+        self.silent = silent         # True면 소리를 무음으로 내보낸다 (PVW)
+        self.bus = bus if bus is not None else PROGRAM.bus
         self.written = 0
         self.dropped = 0
         self.started_at = 0.0
@@ -3133,6 +3714,7 @@ class ProgramOut:
     def build_cmd(self, device):
         std = self.std
         argv = [FFMPEG, "-hide_banner", "-loglevel", "error",
+                "-filter_threads", "1", "-threads", "1",
                 "-f", "rawvideo", "-pix_fmt", "uyvy422",
                 "-s", f"{std['w']}x{std['h']}",
                 "-r", f"{std['num']}/{std['den']}", "-i", "pipe:0",
@@ -3158,7 +3740,7 @@ class ProgramOut:
     def start(self, device=None, std=None):
         self.stop()
         if device is None:
-            device = load_settings().get("port_play_out", "")
+            device = load_settings().get(self.port_key, "")
         self.device = device or "__test__"
         if std is not None:
             self.std = std
@@ -3167,7 +3749,7 @@ class ProgramOut:
         try:
             self._audio_srv, self.audio_port = _listen_local()
         except OSError as e:
-            self.error = f"프로그램 소리 포트를 열 수 없습니다: {e}"
+            self.error = f"{self.label} 소리 포트를 열 수 없습니다: {e}"
             return False, self.error
         cmd = self.build_cmd(self.device)
         try:
@@ -3185,7 +3767,7 @@ class ProgramOut:
             self.dropped = 0
             self.started_at = time.time()
             self._run = True
-        log_event("program", f"ProgramOut 시작: device={self.device} "
+        log_event("program", f"{self.label} 출력 시작: device={self.device} "
                              f"std={self.std.get('label')}")
         threading.Thread(target=self._watch, args=(proc,), daemon=True).start()
         threading.Thread(target=self._accept_audio, daemon=True).start()
@@ -3199,11 +3781,11 @@ class ProgramOut:
         if proc.poll() is not None:
             reason = (self.error or "").strip().splitlines()
             self.stop()
-            self.error = ("1번 SDI 출력 시작 실패: "
+            self.error = (f"{self.label} SDI 출력 시작 실패: "
                           + (reason[-1] if reason else "장치를 확인하세요."))
             return False, self.error
         PROGRAM.start_clock()
-        return True, f"1번 SDI 프로그램 출력을 켰습니다 ({self.device})."
+        return True, f"{self.label} SDI 출력을 켰습니다 ({self.device})."
 
     def _watch(self, proc):
         tail = []
@@ -3264,12 +3846,14 @@ class ProgramOut:
                 if not self._run:
                     return
                 proc = self.proc
-            seq, frame, audio = PROGRAM.bus.wait_next(last, 0.5)
+            seq, frame, audio = self.bus.wait_next(last, 0.5)
             if seq == last:
                 continue
             last = seq
             if proc is None or proc.poll() is not None:
                 continue
+            if self.silent:
+                audio = b"\x00" * len(audio)
             try:
                 try:
                     self._audio_q.put_nowait(audio)
@@ -3331,18 +3915,21 @@ class ProgramOut:
                     proc.kill()
                 except Exception:
                     pass
-        return True, "1번 SDI 프로그램 출력을 멈췄습니다."
+        return True, f"{self.label} SDI 출력을 멈췄습니다."
 
 
 class ProgramFeed:
-    """프로그램 화면을 960x540 H.264(fMP4)로 인코딩해 브라우저에 보여 준다.
+    """화면 하나를 960x540 H.264(fMP4)로 인코딩해 브라우저에 보여 준다.
 
     CPU(x264)로 인코딩해 NVENC 세션(소비자용 8개 한도)을 쓰지 않는다.
     브라우저가 끊겨도 이 프로세스만 영향을 받고 ProgramOut은 그대로다.
+    bus를 지정하면 PGM/PVW 중 그 화면을 미리보기로 보낸다.
     """
 
-    def __init__(self):
+    def __init__(self, bus=None, name="PGM"):
         self.proc = None
+        self.name = name
+        self.bus = bus or PROGRAM.bus
         self.error = ""
         self.subs = []
         self.lock = threading.Lock()
@@ -3378,6 +3965,7 @@ class ProgramFeed:
             vf.append("yadif=0:-1:0")
         vf.extend([f"scale={w}:{h}", "setsar=1", "format=yuv420p"])
         cmd = [FFMPEG, "-hide_banner", "-loglevel", "error",
+               "-filter_threads", "1",
                "-f", "rawvideo", "-pix_fmt", "uyvy422",
                "-s", f"{std['w']}x{std['h']}",
                "-r", f"{std['num']}/{std['den']}", "-i", "pipe:0",
@@ -3386,6 +3974,7 @@ class ProgramFeed:
                "-map", "0:v:0", "-map", "1:a:0",
                "-vf", ",".join(vf),
                "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
+               "-threads", "2",
                "-b:v", "2500k", "-g", "30", "-sc_threshold", "0",
                "-c:a", "aac", "-b:a", "128k", "-ar", str(AUDIO_RATE), "-ac", "2",
                "-f", "mp4",
@@ -3469,7 +4058,7 @@ class ProgramFeed:
                 if not self._run:
                     return
                 proc = self.proc
-            seq, frame, audio = PROGRAM.bus.wait_next(last, 0.5)
+            seq, frame, audio = self.bus.wait_next(last, 0.5)
             if seq == last:
                 continue
             last = seq
@@ -3903,6 +4492,10 @@ class MonitorOut:
     def on_record_start(self, channel, device):
         if self.status()["running"]:
             return True, f"모니터 출력은 {self.source} 유지 중입니다."
+        if not device:
+            # 2번 포트는 이제 하이퍼덱 1 입력이다. 모니터 출력 포트를 따로
+            # 배정하지 않았으면 아무것도 켜지 않는다 (입력 포트를 빼앗지 않게).
+            return True, ""
         return self.start(channel, device)
 
     def on_record_stop(self, channel, device):
@@ -3918,7 +4511,7 @@ class MonitorOut:
 
 
 class ProgramOutputs:
-    """프로그램 송출(1번)·미리보기·모니터(2번)를 한 곳에서 관리한다."""
+    """PGM(3번)·PVW(4번) 송출과 미리보기를 한 곳에서 관리한다."""
 
     def __init__(self):
         self.lock = threading.Lock()
@@ -3933,75 +4526,85 @@ class ProgramOutputs:
             self._watchdog.start()
 
     def _watch_loop(self):
-        """ProgramOut이 죽으면 0.5초 안에 다시 켜고 화면에 알린다."""
-        restarts = 0
+        """PGM/PVW 출력이 죽으면 0.3초 안에 다시 켜고 화면에 알린다."""
+        restarts = {"PGM": 0, "PVW": 0}
         while True:
             time.sleep(0.3)
-            try:
-                if not PROGRAM_OUT.running and PROGRAM_OUT.device \
-                        and PROGRAM_OUT.was_running:
-                    if restarts < 5:
-                        restarts += 1
-                        ok, msg = PROGRAM_OUT.start(PROGRAM_OUT.device)
-                        if not ok:
-                            PROGRAM._set_alert("1번 SDI 출력이 끊겨 다시 켜지 못했습니다: "
-                                               + msg)
+            for out in (PROGRAM_OUT, PVW_OUT):
+                try:
+                    if not out.running and out.device and out.was_running:
+                        if restarts[out.label] < 5:
+                            restarts[out.label] += 1
+                            ok, msg = out.start(out.device)
+                            if not ok:
+                                PROGRAM._set_alert(
+                                    f"{out.label} SDI 출력이 끊겨 다시 켜지 못했습니다: "
+                                    + msg)
+                            else:
+                                PROGRAM._set_alert(
+                                    f"{out.label} SDI 출력이 끊겨 다시 켰습니다 "
+                                    f"({restarts[out.label]}번째).")
                         else:
-                            PROGRAM._set_alert("1번 SDI 출력이 끊겨 다시 켰습니다 "
-                                               f"({restarts}번째).")
+                            out.was_running = False
+                            PROGRAM._set_alert(
+                                f"{out.label} SDI 출력이 반복해서 끊깁니다. "
+                                "장치·케이블을 확인하세요.")
                     else:
-                        PROGRAM_OUT.was_running = False
-                        PROGRAM._set_alert("1번 SDI 출력이 반복해서 끊깁니다. "
-                                           "장치·케이블을 확인하세요.")
-                else:
-                    restarts = 0
-            except Exception:
-                pass
+                        restarts[out.label] = 0
+                except Exception:
+                    pass
 
     def status(self):
         return {"program": PROGRAM.status(), "out": PROGRAM_OUT.status(),
-                "feed": PROGRAM_FEED.status(), "monitor": MONITOR.status()}
+                "pvw_out": PVW_OUT.status(),
+                "feed": PROGRAM_FEED.status(), "pvw_feed": PVW_FEED.status(),
+                "monitor": MONITOR.status()}
 
 
 PROGRAM = ProgramPlayer()
-PROGRAM_OUT = ProgramOut()
+PROGRAM_OUT = ProgramOut(PROGRAM.bus, "PGM", "port_pgm_out")
 PROGRAM_OUT.was_running = False
-PROGRAM_FEED = ProgramFeed()
+PVW_OUT = ProgramOut(PROGRAM.pvw_bus, "PVW", "port_pvw_out", silent=True)
+PVW_OUT.was_running = False
+PROGRAM_FEED = ProgramFeed(PROGRAM.bus, "PGM")
+PVW_FEED = ProgramFeed(PROGRAM.pvw_bus, "PVW")
 MONITOR = MonitorOut()
 PROGRAM_OUTPUTS = ProgramOutputs()
 
 
 def program_onair(on=True):
-    """1번 SDI 프로그램 출력을 켜고 끈다.
+    """PGM(3번)·PVW(4번) SDI 출력을 켜고 끈다.
 
-    v1.9.3: 1번 SDI를 켜면 2번 출력(MonitorOut)도 같은 프로그램 SDI를
-    동시에 내보낸다 (메인 + 예비/분배). 2번 출력의 소스는 기본 'program'이며,
-    녹화 채널(CH1/CH2)을 모니터링하려고 골라 둔 경우에는 그 선택을 그대로 둔다.
+    두 출력은 한 세션 내내 살아 있는 ffmpeg으로 유지된다(무블랙).
+    PGM은 재생 중인 항목과 소리를, PVW는 다음 항목 첫 화면 스틸을 무음으로
+    내보낸다. 출력 포트는 서로 고정되어 있고, TAKE는 엔진 역할만 바꾼다.
     """
     if on:
         PROGRAM_OUTPUTS.ensure_watchdog()
         settings = load_settings()
-        ok, msg = PROGRAM_OUT.start(settings.get("port_play_out", ""))
+        pgm_dev = (settings.get("port_pgm_out")
+                   or settings.get("port_play_out", ""))
+        pvw_dev = settings.get("port_pvw_out", "")
+        ok, msg = PROGRAM_OUT.start(pgm_dev)
         if ok:
             PROGRAM_OUT.was_running = True
             PROGRAM.start_clock()
-            PROGRAM_FEED.start()
-            mon_port = settings.get("port_monitor_out", "")
-            if mon_port and not MONITOR.status()["running"]:
-                if MONITOR.source != "program":
-                    MONITOR.set_source("program")
-                mok, mmsg = MONITOR.start(None, mon_port)
-                if mok:
-                    msg += " · 2번 SDI도 같은 프로그램 화면을 동시에 내보냅니다."
-                else:
-                    msg += " · 2번 SDI 동시 출력은 시작하지 못했습니다: " + mmsg
+            pvw_ok, pvw_msg = PVW_OUT.start(pvw_dev)
+            if pvw_ok:
+                PVW_OUT.was_running = True
+                msg += " · 4번 PVW 출력도 켰습니다(다음 항목 스탠바이)."
+            else:
+                msg += " · 4번 PVW 출력은 시작하지 못했습니다: " + pvw_msg
+            PROGRAM._cue_pvw_async(force=True)
         return ok, msg
     PROGRAM_OUT.was_running = False
+    PVW_OUT.was_running = False
+    PVW_OUT.stop()
     ok, msg = PROGRAM_OUT.stop()
     st = MONITOR.status()
     if st["running"] and st["source"] == "program":
         MONITOR.stop()
-        msg += " · 2번 모니터 출력(프로그램)도 멈췄습니다."
+        msg += " · 모니터 출력(프로그램)도 멈췄습니다."
     PROGRAM.stop()
     return ok, msg
 
@@ -4036,6 +4639,17 @@ class Handler(BaseHTTPRequestHandler):
                 ok, msg = PROGRAM.stop()
             elif action == "standby":
                 ok, msg = PROGRAM.standby(d.get("index"))
+            elif action == "take":
+                ok, msg = PROGRAM.take()
+            elif action == "pvw":
+                ok, msg = PROGRAM.cue_pvw(d.get("index"))
+            elif action == "skip":
+                ok, msg = PROGRAM.skip(d.get("target") or "pgm")
+            elif action == "seekrel":
+                ok, msg = PROGRAM.seek_rel(d.get("delta") or 0)
+            elif action == "length":
+                ok, msg = PROGRAM.adjust_length(int(d.get("index", -1)),
+                                                d.get("delta") or 0)
             elif action == "next":
                 ok, msg = PROGRAM.next()
             elif action == "prev":
@@ -4154,7 +4768,10 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"files": files})
         elif u.path == "/api/decklink/devices":
             devices, note = list_decklink_devices()
-            self._json({"devices": devices, "note": note})
+            d1, d2 = default_decklink_inputs()
+            self._json({"devices": devices, "note": note,
+                        "default_inputs": [d1, d2],
+                        "port_warnings": port_warnings(load_settings())})
         elif u.path == "/api/ndi/sources":
             sources, note = list_ndi_sources()
             self._json({"available": ndi_available(),
@@ -4188,7 +4805,19 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path == "/api/program/status":
             self._json(PROGRAM.status())
         elif u.path == "/api/program/preview":
-            self._program_preview()
+            self._program_preview(q.get("bus", ["pgm"])[0].lower())
+        elif u.path == "/api/program/still":
+            which = q.get("bus", ["pvw"])[0].lower()
+            data = program_still("pvw" if which == "pvw" else "pgm")
+            if not data:
+                self._json({"error": "화면이 없습니다."}, 404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
         elif u.path == "/api/logs":
             self._json({"files": [str(LOG_FILE)], "lines": log_tail(120)})
         elif u.path == "/api/settings":
@@ -4372,18 +5001,19 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             rec.unsubscribe_preview(q)
 
-    def _program_preview(self):
+    def _program_preview(self, which="pgm"):
         """방송에 나가는 화면 그대로를 브라우저에 보여 준다 (fMP4).
 
-        미리보기는 ProgramFeed를 거치므로, 브라우저가 끊겨도 1번 SDI 송출은
-        영향을 받지 않는다.
+        미리보기는 ProgramFeed를 거치므로, 브라우저가 끊겨도 SDI 송출은
+        영향을 받지 않는다. which=pvw면 4번 PVW 화면을 보낸다.
         """
-        ok, err = PROGRAM_FEED.start()
+        feed = PVW_FEED if which == "pvw" else PROGRAM_FEED
+        ok, err = feed.start()
         if not ok:
             self._json({"error": err}, 500)
             return
         PROGRAM.start_clock()
-        q, init = PROGRAM_FEED.subscribe()
+        q, init = feed.subscribe()
         try:
             self.send_response(200)
             self.send_header("Content-Type", "video/mp4")
@@ -4392,15 +5022,15 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             self.end_headers()
             if not init:
-                PROGRAM_FEED.init_ready.wait(timeout=10)
-                init = PROGRAM_FEED.init_seg
+                feed.init_ready.wait(timeout=10)
+                init = feed.init_seg
             if init:
                 self.wfile.write(init)
             while True:
                 try:
                     chunk = q.get(timeout=5)
                 except queue.Empty:
-                    if not PROGRAM_FEED.status()["running"]:
+                    if not feed.status()["running"]:
                         break
                     continue
                 if chunk is None:
@@ -4409,7 +5039,7 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
         finally:
-            PROGRAM_FEED.unsubscribe(q)
+            feed.unsubscribe(q)
 
     def _preview(self, q):
         device = q.get("device", ["__test__"])[0]
@@ -4473,7 +5103,16 @@ class Handler(BaseHTTPRequestHandler):
             if rec is None:
                 self._json({"ok": False, "message": "채널은 1 또는 2입니다."})
                 return
-            ok, msg = rec.start(d.get("device", ""), d.get("codec", "h264"),
+            # 입력 포트가 비어 있으면 1번·2번 기본 배정을 쓴다 (3·4번은 PGM/PVW 출력)
+            device = d.get("device", "")
+            if not device and (d.get("source_kind", "decklink") == "decklink"):
+                defaults = load_settings()
+                device = (defaults.get("port_record_in") if ch == 1
+                          else defaults.get("port_record_in2")) or ""
+                if not device:
+                    d1, d2 = default_decklink_inputs()
+                    device = d1 if ch == 1 else d2
+            ok, msg = rec.start(device, d.get("codec", "h264"),
                                 d.get("folder", ""), d.get("name", ""),
                                 d.get("resolution", st["resolution"]),
                                 d.get("gpu", st["gpu"]),
@@ -4497,6 +5136,8 @@ class Handler(BaseHTTPRequestHandler):
             mon = MONITOR.status()
             self._json({"ok": ok, "message": msg, "channel": ch,
                         "outfile": rec.outfile if ok else "",
+                        "device": device,
+                        "port_warning": record_port_warning(device, st),
                         "monitor_active": mon["running"],
                         "monitor_channel": mon["channel"],
                         "monitor_device": mon["device"],
@@ -4630,7 +5271,10 @@ class Handler(BaseHTTPRequestHandler):
             if problem:
                 self._json({"ok": False, "message": problem, **load_settings()})
                 return
-            self._json({"ok": True, **save_settings(allowed)})
+            warnings = port_warnings(merged)
+            self._json({"ok": True, **save_settings(allowed),
+                        "warnings": warnings,
+                        "warning": " ".join(warnings)})
         elif u.path == "/api/monitor/select":
             d = self._body_json()
             ch = d.get("channel", 1)
@@ -4786,6 +5430,10 @@ def stop_all_media(timeout=4.0):
     for rec in RECORDERS.values():
         calls.append(rec.stop)
     calls.append(MONITOR.stop)
+    calls.append(lambda: PROGRAM_OUT.stop())
+    calls.append(lambda: PVW_OUT.stop())
+    calls.append(lambda: PROGRAM_FEED.stop())
+    calls.append(lambda: PVW_FEED.stop())
     calls.append(lambda: STREAMER.stop("업데이트 재시작으로 송출을 멈췄습니다."))
     for kind in list(OUTPUTTER.status().keys()):
         calls.append(lambda k=kind: OUTPUTTER.stop(k))
@@ -5010,11 +5658,16 @@ DEFAULT_SETTINGS = {
     "drive_enabled": False,
     "rclone_remote": "gdrive:",   # rclone config로 사용자가 자기 계정 연결
     "drive_folder": "SDI녹화",
-    # 덱링크 포트 배정 (Duo 2 기준 4포트: 녹화 입력 2 + 재생 출력 + 모니터 출력)
-    "port_record_in": "",     # 녹화 입력 1 (채널 1)
-    "port_record_in2": "",    # 녹화 입력 2 (채널 2)
-    "port_play_out": "",      # 재생 출력 1
-    "port_monitor_out": "",   # 모니터 출력 1
+    # 덱링크 포트 배정 (Duo 2 4포트 기준)
+    #   1·2번 = 입력 (1번 라우터 PGM 확인, 2번 하이퍼덱 1 SDI 쓰루아웃)
+    #   3번 = PGM 출력, 4번 = PVW 출력 (고정)
+    "port_record_in": "",     # 입력 1 (CH1 = 라우터 PGM 확인 / 녹화)
+    "port_record_in2": "",    # 입력 2 (CH2 = 하이퍼덱 1 쓰루아웃 / 녹화)
+    "port_pgm_out": "",       # 3번 · PGM 출력 (현재 재생 중인 항목)
+    "port_pvw_out": "",       # 4번 · PVW 출력 (다음 항목 첫 화면 스탠바이)
+    # v1.9.x 이전 설정과 호환용. port_pgm_out이 비면 port_play_out을 PGM으로 쓴다.
+    "port_play_out": "",
+    "port_monitor_out": "",   # 예전 모니터 출력 (기본 미사용: 2번은 이제 입력)
     "monitor_source": "program",  # program=프로그램 동시 출력(기본), ch1/ch2=녹화 채널
     "monitor_channel": 1,     # 모니터 출력으로 내보낼 녹화 채널 (1/2 전환)
     "resolution": "hd",       # sd / hd / 4k
@@ -5249,10 +5902,15 @@ OUTPUTTER = Outputter()
 
 
 def validate_ports(settings):
-    """포트 중복 배정 검사. 빈 값(미사용)은 허용."""
+    """포트 중복 배정 검사. 빈 값(미사용)은 허용.
+
+    입력과 출력이 같은 포트를 쓸 때는 저장을 막지 않고 경고만 한다
+    (port_warnings). 사용자가 일부러 확인하려고 같은 포트를 볼 수도 있고,
+    녹화를 임의로 끄지 말라는 요구 때문이다.
+    """
     used = {}
-    labels = {"port_record_in": "녹화 입력 1", "port_record_in2": "녹화 입력 2",
-              "port_play_out": "재생 출력", "port_monitor_out": "모니터 출력"}
+    labels = {"port_record_in": "녹화 입력 1",
+              "port_record_in2": "녹화 입력 2"}
     for key, label in labels.items():
         dev = (settings.get(key) or "").strip()
         if not dev or dev == "__test__":
@@ -5260,7 +5918,81 @@ def validate_ports(settings):
         if dev in used:
             return f"{used[dev]}와 {label}에 같은 포트가 배정됐습니다: {dev}"
         used[dev] = label
+    # 예전 키(port_play_out/port_monitor_out)는 같은 방향(출력)끼리 중복만 막는다
+    outs = {}
+    for key, label in (("port_pgm_out", "PGM 출력"),
+                       ("port_pvw_out", "PVW 출력"),
+                       ("port_play_out", "재생 출력"),
+                       ("port_monitor_out", "모니터 출력")):
+        dev = (settings.get(key) or "").strip()
+        if not dev or dev == "__test__":
+            continue
+        if dev in outs:
+            return f"{outs[dev]}와 {label}에 같은 포트가 배정됐습니다: {dev}"
+        outs[dev] = label
     return ""
+
+
+def port_warnings(settings):
+    """입력과 출력이 같은 포트를 쓸 때의 경고 (저장은 허용).
+
+    녹화 입력과 PGM/PVW 출력이 겹치면 녹화를 임의로 끄지 않고 화면에만
+    경고를 띄운다.
+    """
+    warnings = []
+    ins = {"입력 1": (settings.get("port_record_in") or "").strip(),
+           "입력 2": (settings.get("port_record_in2") or "").strip()}
+    outs = {"PGM(3번)": (settings.get("port_pgm_out")
+                        or settings.get("port_play_out") or "").strip(),
+            "PVW(4번)": (settings.get("port_pvw_out") or "").strip(),
+            "모니터": (settings.get("port_monitor_out") or "").strip()}
+    for iname, idev in ins.items():
+        if not idev or idev == "__test__":
+            continue
+        for oname, odev in outs.items():
+            if odev and odev != "__test__" and odev == idev:
+                warnings.append(
+                    f"{iname}와 {oname} 출력이 같은 포트입니다: {idev} — "
+                    "녹화는 그대로 두지만, 이 포트는 동시에 입력·출력할 수 없습니다.")
+    pgm = outs["PGM(3번)"]
+    pvw = outs["PVW(4번)"]
+    if pgm and pvw and pgm == pvw:
+        warnings.append(f"PGM과 PVW 출력이 같은 포트입니다: {pgm}")
+    return warnings
+
+
+def record_port_warning(device, settings=None):
+    """녹화 입력으로 고른 포트가 PGM/PVW 출력과 겹치는지 (경고만)."""
+    settings = settings or load_settings()
+    device = (device or "").strip()
+    if not device or device == "__test__":
+        return ""
+    outs = {"PGM(3번)": (settings.get("port_pgm_out")
+                        or settings.get("port_play_out") or ""),
+            "PVW(4번)": (settings.get("port_pvw_out") or "")}
+    for name, dev in outs.items():
+        if dev and dev == device:
+            return (f"녹화 입력 {device}가 {name} 출력과 같은 포트입니다 — "
+                    "녹화는 끄지 않고 그대로 두지만, 한 포트를 입력과 출력에"
+                    " 동시에 쓸 수는 없습니다.")
+    return ""
+
+
+def default_decklink_inputs():
+    """녹화 입력 기본 배정: 장치 목록에서 1번·2번 포트를 골라 준다.
+
+    장치 이름은 PC마다 다르지만 보통 끝에 (1)(2) 번호가 붙는다.
+    번호를 못 찾으면 목록 순서대로 첫 번째·두 번째를 쓴다.
+    """
+    devices, _note = list_decklink_devices()
+    if not devices:
+        return "", ""
+    def pick(num):
+        for name in devices:
+            if f"({num})" in name or f"[{num}]" in name:
+                return name
+        return devices[num - 1] if len(devices) >= num else ""
+    return pick(1), pick(2)
 
 
 
@@ -5541,6 +6273,66 @@ class HyperDeckManager:
     def command(self, index, action):
         deck = self._deck(index)
         return deck.command(action) if deck else (False, "하이퍼덱은 1 또는 2입니다.")
+
+    def _ensure_connected(self, index):
+        """연결이 안 돼 있으면 저장된 IP로 붙어 본다. (덱, 오류문) 반환."""
+        deck = self._deck(index)
+        if deck is None:
+            return None, "하이퍼덱은 1 또는 2입니다."
+        if deck.status(refresh=False)["connected"]:
+            return deck, ""
+        ip = str(load_settings().get(f"hyperdeck{int(index)}_ip") or "").strip()
+        if not ip:
+            return None, "하이퍼덱 IP가 설정되지 않았습니다."
+        ok, msg = deck.connect(ip)
+        return (deck, "") if ok else (None, msg)
+
+    def cue_for_preview(self, index, clip):
+        """PVW 차례: 그 클립 첫 화면에서 멈춰 SDI 출력(2번 입력)으로 내보낸다.
+
+        PC로 파일을 복사하지 않고 TCP 9993만 쓴다. `goto`로 그 클립을 고른 뒤
+        `play`→`stop`을 보내 첫 프레임에서 서게 한다. 화면이 실제로 어느
+        프레임에 멈추는지는 덱의 정지 동작에 따르며 프레임 단위 정밀도는
+        보장되지 않는다(장비 없이 확인할 수 없는 부분).
+        """
+        deck, err = self._ensure_connected(index)
+        if deck is None:
+            return False, err
+        try:
+            with deck.lock:
+                name = str(clip or "").strip()
+                if name:
+                    cmd = (f"goto: clip id: {name}" if name.isdigit()
+                           else f"goto: clip: {name}")
+                    code, title, _f, _l = deck._command_locked(cmd)
+                    if not hyperdeck_ok(code):
+                        return False, ("클립을 고르지 못했습니다 ("
+                                       + hyperdeck_error_text(code, title) + ")")
+                code, title, _f, _l = deck._command_locked("play")
+                if not hyperdeck_ok(code):
+                    return False, ("재생 명령 실패 ("
+                                   + hyperdeck_error_text(code, title) + ")")
+                time.sleep(0.4)      # 첫 프레임이 SDI로 나올 시간
+                deck._command_locked("stop")
+                deck._refresh_locked()
+            return True, f"하이퍼덱 {index} '{clip}' 첫 화면에서 대기"
+        except Exception as e:
+            deck._close_locked()
+            return False, f"하이퍼덱 큐잉 실패: {e}"
+
+    def play_for_pgm(self, index):
+        """TAKE: PVW에 세워 둔 하이퍼덱 항목을 실제로 재생한다."""
+        deck, err = self._ensure_connected(index)
+        if deck is None:
+            return False, err
+        return deck.command("play")
+
+    def stop_after_pgm(self, index):
+        """하이퍼덱 항목이 PGM에서 빠지면 덱을 멈춘다."""
+        deck, err = self._ensure_connected(index)
+        if deck is None:
+            return False, err
+        return deck.command("stop")
 
     def record_together(self, index):
         """PC 녹화 시작에 맞춰 하이퍼덱도 녹화한다.

@@ -352,6 +352,47 @@
   .onairbar .oasel{display:flex;align-items:center;gap:5px;font-size:12.5px;font-weight:700;
                    flex:0 0 auto;white-space:nowrap}
   .onairbar .oasel select{font-size:12.5px;padding:5px 5px;max-width:96px}
+  /* ===== v2.0 스위처: PGM(빨강) / PVW(초록) 나란히 ===== */
+  .switcher{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:8px}
+  .switcher .swpane{border:4px solid #94a3b8;border-radius:12px;background:#0f172a;padding:6px;
+                    display:flex;flex-direction:column;gap:6px;min-width:0}
+  .swpane.pgm{border-color:#dc2626;box-shadow:0 0 0 3px #fee2e2 inset}
+  .swpane.pvw{border-color:#16a34a;box-shadow:0 0 0 3px #dcfce7 inset}
+  .swhead{display:flex;align-items:center;gap:8px;font-weight:900;color:#e2e8f0}
+  .swtag{font-size:20px;letter-spacing:1px;color:#fff;padding:3px 12px;border-radius:7px;background:#475569}
+  .swpane.pgm .swtag{background:#dc2626}
+  .swpane.pvw .swtag{background:#16a34a}
+  .swout{font-size:12px;font-weight:700;color:#94a3b8}
+  .swbadge{margin-left:auto;font-size:13px;font-weight:900;padding:3px 10px;border-radius:999px;
+           background:#334155;color:#e2e8f0}
+  .swpane.pgm .swbadge.on{background:#dc2626;color:#fff}
+  .swpane.pvw .swbadge.ready{background:#16a34a;color:#fff}
+  .swpane.pvw .swbadge.pending{background:#d97706;color:#fff}
+  .swpane.pvw .swbadge.fail{background:#b91c1c;color:#fff}
+  .swinfo{display:flex;align-items:center;gap:8px;min-width:0;color:#e2e8f0;font-size:14px}
+  .swinfo b{flex:0 0 auto;font-size:15px;background:#1e293b;border-radius:6px;padding:2px 8px;color:#fff}
+  .swinfo .swfile{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:700}
+  .swinfo .swstate{flex:0 0 auto;font-size:12px;font-weight:800;color:#cbd5e1}
+  .pvwbox{position:relative;background:#000;aspect-ratio:16/9;overflow:hidden}
+  .pvwbox video,.pvwbox img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000}
+  .pvwbox .pvwempty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+    color:#94a3b8;font-size:14px;font-weight:700;text-align:center;padding:8px;background:#0b1220}
+  .pvwbox.hasvideo .pvwempty{display:none}
+  .pvwbox .pvwready{position:absolute;left:10px;top:10px;display:none;background:#16a34a;color:#fff;
+    font-weight:900;padding:5px 12px;border-radius:6px;letter-spacing:.5px}
+  .pvwbox.ready .pvwready{display:block}
+  .takebtn{align-self:stretch;font-size:24px;font-weight:900;letter-spacing:3px;padding:12px;
+    border:0;border-radius:10px;background:#16a34a;color:#fff;cursor:pointer;min-height:54px}
+  .takebtn .hint{font-size:12px;letter-spacing:0;font-weight:700;opacity:.85}
+  .takebtn:disabled{background:#334155;color:#94a3b8;cursor:not-allowed}
+  .takebtn:not(:disabled):hover{background:#15803d}
+  #playVideoBox{aspect-ratio:16/9;width:100%;background:#000;overflow:hidden;display:flex;align-items:center}
+  /* PGM 칸이 남는 높이를 채워 화면을 더 크게 (16:9 유지, 남는 곳은 검은 여백) */
+  .swpane.pgm .previewwrap{flex:1 1 auto;min-height:0}
+  .swpane.pgm #playVideoBox{aspect-ratio:auto;height:100%}
+  .swpane.pvw .pvwbox{flex:1 1 auto;min-height:120px}
+  #playVideoBox>video{width:100%;height:100%;object-fit:contain;background:#000}
+  @media (max-width:760px){.switcher{grid-template-columns:1fr}}
   #playVideoBox .progprev{display:none}
   #playVideoBox.progmon .progprev{display:block;width:100%;height:100%;object-fit:contain;background:#000}
   #playVideoBox.progmon>video:not(.progprev){visibility:hidden}
@@ -780,6 +821,8 @@
   }
 
   /* 재생 시간·총 길이·클립 남은 시간: 라벨과 함께 크게 */
+  #pagePlay .timebar .counter,#pagePlay .timebar .remain{font-size:22px;font-weight:900}
+  #pagePlay .timebar .timelbl{font-size:12px}
   .timebar{display:flex;gap:22px;align-items:flex-end;flex-wrap:wrap;margin-top:10px}
   .timeitem{display:flex;flex-direction:column;gap:3px}
   .timelbl{font-size:14px;font-weight:800;color:#33475f}
@@ -1216,8 +1259,8 @@
   .tabs{width:100%;max-width:none;margin:0;padding:8px 12px 0}
   main{width:100%;max-width:none;margin:0;padding:8px 12px 10px}
 
-  /* 재생 탭 2단: 왼쪽(.right = 플레이리스트 58%) | 오른쪽(.left = 미리보기·조작 42%) */
-  #pagePlay.on{display:grid;grid-template-columns:minmax(430px,var(--col1,58%)) 14px minmax(400px,1fr);
+  /* 재생 탭 2단: 왼쪽(.right = 플레이리스트 54%) | 오른쪽(.left = PGM/PVW 미리보기·조작 46%) */
+  #pagePlay.on{display:grid;grid-template-columns:minmax(430px,var(--col1,54%)) 14px minmax(470px,1fr);
     grid-template-rows:minmax(0,1fr);gap:0 6px;align-items:stretch;
     height:calc(var(--refh) - var(--chrome) - 10px);min-height:560px;
     width:100%;max-width:none;margin:0;padding:8px 12px 10px}
@@ -1284,7 +1327,7 @@
   #pagePlay .onairbar>.oabtn{font-size:11.5px;padding:4px 8px;border-radius:7px}
   #pagePlay .onairbar>.oasel{font-size:11px;gap:3px}
   #pagePlay .onairbar .oasel select{font-size:11.5px;padding:3px 4px;max-width:142px}
-  /* 미리보기 소리 켜기/끄기 — PC 모니터링만 (1번 SDI 송출 소리와 무관) */
+  /* 미리보기 소리 켜기/끄기 — PC 모니터링만 (PGM(3번) 송출 소리와 무관) */
   #pagePlay .videobox .prevMuteBtn{position:absolute;right:8px;bottom:8px;z-index:8;display:inline-flex;
     align-items:center;gap:4px;min-height:30px;padding:4px 10px;border-radius:8px;
     border:1.5px solid rgba(255,255,255,.6);background:rgba(13,60,107,.82);color:#fff;
@@ -1392,23 +1435,42 @@
       <div class="onairbar" id="onairBar" role="status">
         <span class="oastate" id="oaState">● 송출 꺼짐</span>
         <span class="oamode" id="oaMode">정지</span>
-        <span class="oaitem" id="oaItem">재생 준비</span>
         <span class="oatime" id="oaTime">0:00 / 0:00 · 남은 0:00</span>
-        <span class="oanext" id="oaNext"></span>
         <span class="oastd" id="oaStd">1080i59.94</span>
-        <button class="oabtn" id="btnProgOn">1번 SDI 송출 켜기</button>
-        <label class="oasel">모니터
-          <select id="progMonitorSource" title="2번 SDI 모니터 출력으로 내보낼 화면 — 기본은 1번과 같은 프로그램 동시 출력">
-            <option value="program">프로그램 (동시 출력)</option>
-            <option value="ch1">CH1 (녹화 신호)</option>
-            <option value="ch2">CH2 (녹화 신호)</option>
-          </select>
-        </label>
+        <span class="oanext" id="oaNext"></span>
+        <button class="oabtn" id="btnProgOn">3·4번 SDI 송출 켜기</button>
       </div>
-      <div class="previewwrap videorow">
-        <div class="sidemeter" title="오디오 레벨 L"><div class="meter"><div id="meterL"></div></div><span>L</span></div>
-        <div class="videobox" id="playVideoBox"><video id="progPreview" class="progprev" playsinline></video><video id="video" playsinline></video><video id="videoB" playsinline></video><div class="onairtag" id="onairTag">ON AIR</div><div class="remainoverlay" id="remainOverlay">남은 시간 <b id="remainBig">0:00:00</b></div><div class="standbytag" id="standbyTag"></div><button type="button" class="prevMuteBtn" id="btnPreviewMute" aria-pressed="false" title="미리보기 소리를 끕니다 (PC 모니터링만 · 1번 SDI 송출 소리는 그대로)">🔊 소리</button></div>
-        <div class="sidemeter" title="오디오 레벨 R"><div class="meter"><div id="meterR"></div></div><span>R</span></div>
+      <!-- 스위처: PGM(빨강·3번 출력) / PVW(초록·4번 출력)를 나란히 크게 -->
+      <div class="switcher" id="switcher">
+        <!-- 방송 스위처 표준 배치: 왼쪽 PVW(초록·4번) / 오른쪽 PGM(빨강·3번) -->
+        <div class="swpane pvw" id="panePvw">
+          <div class="swhead">
+            <span class="swtag">PVW</span>
+            <span class="swout" id="pvwOut">4번 출력</span>
+            <span class="swbadge" id="pvwBadge">대기 없음</span>
+          </div>
+          <div class="videobox pvwbox">
+            <img id="pvwStill" alt="PVW 다음 화면" hidden>
+            <div class="pvwempty" id="pvwEmpty">PVW에 세울 다음 항목이 없습니다</div>
+            <div class="pvwready" id="pvwReadyTag">● 스탠바이 완료</div>
+          </div>
+          <div class="swinfo"><b id="pvwNo">-</b><span class="swfile" id="pvwName">없음</span><span class="swstate" id="pvwState">대기</span></div>
+          <button type="button" class="takebtn" id="btnTake" disabled
+                  title="PVW에 대기 중인 다음 항목을 PGM으로 올립니다 (스페이스바). 준비가 끝났을 때만 동작합니다.">TAKE <span class="hint">스페이스바</span></button>
+        </div>
+        <div class="swpane pgm" id="panePgm">
+          <div class="swhead">
+            <span class="swtag">PGM</span>
+            <span class="swout" id="pgmOut">3번 출력</span>
+            <span class="swbadge" id="pgmBadge">정지</span>
+          </div>
+          <div class="previewwrap videorow">
+            <div class="sidemeter" title="PGM 오디오 레벨 L"><div class="meter"><div id="meterL"></div></div><span>L</span></div>
+            <div class="videobox" id="playVideoBox"><video id="progPreview" class="progprev" playsinline></video><video id="video" playsinline></video><video id="videoB" playsinline></video><div class="onairtag" id="onairTag">ON AIR</div><div class="remainoverlay" id="remainOverlay">남은 시간 <b id="remainBig">0:00:00</b></div><div class="standbytag" id="standbyTag"></div><button type="button" class="prevMuteBtn" id="btnPreviewMute" aria-pressed="false" title="미리보기 소리를 끕니다 (PC 모니터링만 · PGM SDI 송출 소리는 그대로)">🔊 소리</button></div>
+            <div class="sidemeter" title="PGM 오디오 레벨 R"><div class="meter"><div id="meterR"></div></div><span>R</span></div>
+          </div>
+          <div class="swinfo"><b id="pgmNo">-</b><span class="swfile" id="pgmName">재생할 파일을 고르세요</span><span class="swstate" id="pgmState">정지</span></div>
+        </div>
       </div>
       <div class="now" id="nowTitle">재생할 파일을 목록에서 고르세요</div>
       <div class="timebar"><span class="timeitem"><span class="timelbl">재생 시간</span><span class="counter" id="counter">0:00:00</span></span><span class="timeitem"><span class="timelbl">총 길이</span><span class="counter total" id="dur">0:00:00</span></span><span class="timeitem"><span class="timelbl">클립 남은 시간</span><span class="remain" id="remain">0:00:00</span></span><span class="timeitem"><span class="timelbl">현재 시각</span><span class="playclock" id="playClock">--:--:--</span></span></div>
@@ -1735,18 +1797,23 @@
           송출할 때 녹화도 같이 하기 (송출 시작 시 선택 채널 녹화 자동 시작)</label>
       </div>
       <div class="card">
-        <h2>🔌 덱링크 포트 배정 · SDI 출력</h2>
-        <div class="note">4채널 덱링크(Duo 2) 기준 배정입니다.
-          <b>1번 SDI 실제 출력 · 2번 모니터용 출력 · 3번 녹화 입력 1(CH1) · 4번 녹화 입력 2(CH2)</b>.
-          포트 이름이 PC마다 다를 수 있으니 아래에서 바꿔 고르면 됩니다. 같은 포트를 두 곳에 배정할 수 없습니다.</div>
-        <label class="f">1번 · SDI 실제 출력 (재생 영상)</label>
-        <select id="portPlayOut"></select>
-        <label class="f">2번 · 모니터용 출력 (모니터 화면)</label>
-        <select id="portMonitorOut"></select>
-        <label class="f">3번 · 녹화 입력 1 (CH1)</label>
+        <h2>🔌 덱링크 포트 배정 · PGM/PVW 스위처</h2>
+        <div class="note">Duo 2 4포트 기준입니다.
+          <b>1·2번은 입력, 3번은 PGM 출력, 4번은 PVW 출력</b>으로 씁니다.
+          1번에는 라우터 PGM(확인용)을, 2번에는 하이퍼덱 1의 SDI 쓰루아웃을 넣습니다.
+          포트 이름은 PC마다 다를 수 있으니 아래에서 바꿔 고르면 됩니다.</div>
+        <label class="f">1번 · 입력 (라우터 PGM 확인 · 녹화 CH1)</label>
         <select id="portRecordIn"></select>
-        <label class="f">4번 · 녹화 입력 2 (CH2)</label>
+        <label class="f">2번 · 입력 (하이퍼덱 1 SDI 쓰루아웃 · 녹화 CH2)</label>
         <select id="portRecordIn2"></select>
+        <label class="f">3번 · PGM 출력 (지금 재생 중인 화면 + 소리)</label>
+        <select id="portPgmOut"></select>
+        <label class="f">4번 · PVW 출력 (다음 항목 첫 화면 스탠바이 · 무음)</label>
+        <select id="portPvwOut"></select>
+        <label class="f">추가 모니터 출력 (선택 · 4포트를 다 쓰면 비워 두세요)</label>
+        <select id="portMonitorOut"></select>
+        <div class="note">녹화 입력과 PGM/PVW 출력에 같은 포트가 배정되면 <b>녹화를 끄지 않고
+          화면에 경고만</b> 표시합니다 (한 포트를 입력과 출력에 동시에 쓸 수는 없습니다).</div>
         <label class="f">1번 · SDI 출력 규격 (방송 표준)</label>
         <select id="progStandard">
           <option value="1080i59.94">1080i59.94 (방송 표준 · 1080i TFF)</option>
@@ -1778,10 +1845,8 @@
         </div>
         <div class="note"><b>SDI 실제 출력</b>은 재생 탭에서 재생 중인 화면을,
           <b>모니터용 출력</b>은 위에서 고른 화면(재생/녹화 입력)을 SDI로 내보냅니다.
-          기본값은 <b>프로그램 (동시 출력)</b>이라 1번 SDI 송출을 켜면 2번 SDI도 같은
-          프로그램 화면이 함께 나갑니다(메인 + 예비/분배). 다시 누르면 꺼집니다.
-          녹화를 시작하면 모니터용 출력은 자동으로 켜지고,
-          큰 미리보기 아래 CH1/CH2 버튼으로 내보낼 채널을 전환할 수 있습니다.</div>
+                 v2.0부터 3번은 PGM, 4번은 PVW 출력이고 <b>2번은 입력</b>입니다.
+          추가 모니터 출력을 따로 배정한 경우에만 녹화를 시작할 때 그 포트로 모니터가 나갑니다.</div>
       </div>
       <div class="card">
         <h2>🧪 장치 점검 (덱링크 · ffmpeg · GPU)</h2>
@@ -2032,8 +2097,8 @@ function setPreviewMuted(on){
     b.setAttribute("aria-pressed", previewMuted ? "true" : "false");
     b.textContent = previewMuted ? "🔇 음소거" : "🔊 소리";
     b.title = previewMuted
-      ? "미리보기 소리를 켭니다 (PC 모니터링만 · 1번 SDI 송출 소리는 그대로)"
-      : "미리보기 소리를 끕니다 (PC 모니터링만 · 1번 SDI 송출 소리는 그대로)";
+      ? "미리보기 소리를 켭니다 (PC 모니터링만 · PGM 3번 송출 소리는 그대로)"
+      : "미리보기 소리를 끕니다 (PC 모니터링만 · PGM 3번 송출 소리는 그대로)";
   }
 }
 if ($("btnPreviewMute")) $("btnPreviewMute").onclick = e => {
@@ -2307,9 +2372,9 @@ function showCtxMenu(i, x, y){
     menu.appendChild(b);
   };
   add("▶ 재생", () => play(i), excluded);
-  add("⏸ 스탠바이 (첫 화면 대기)", () => {
+  add("⏸ PVW에 세우기 (다음 화면 대기)", () => {
     cueStandby(i);
-    progCmd("standby", { index: i });
+    progCmd("pvw", { index: i }).then(r => { if (r && r.message) msg(r.message); });
   }, excluded);
   add(i === current ? "⏭ 스킵 (다음 파일로)"
       : excluded ? "⏭ 스킵 해제" : "⏭ 스킵 (재생에서 제외)",
@@ -2362,7 +2427,7 @@ function render(){
         <img alt="" loading="lazy" decoding="async"></div>
       <div class="meta"><div class="name"></div>
       <div class="sub">${channelOf(it) ? '<span class="listch">CH'+channelOf(it)+'</span>' : ""}${it.width ? '<span class="dims">'+it.width+"×"+it.height+'</span>' : ""}${codecText ? (it.width ? '<span class="sep">·</span>' : "") + '<span class="codecmeta">' + codecText + '</span>' : ""}</div></div>
-      <span class="durcell" title="${hasTrim(it) ? "구간 길이 (전체 " + fmt(it.duration) + ")" : ""}">${fmt(segDur(it))}</span><span class="startcell${starts[i] && starts[i].blocked ? " blocked" : ""}" title="${starts[i] ? starts[i].title : ""}">${starts[i] ? starts[i].text : "--:--:--"}</span>${st}
+      <span class="durcell" title="${hasTrim(it) ? "구간 길이 (전체 " + fmt(it.duration) + ")" : ""}">${it.live ? "LIVE" : fmt(segDur(it))}</span><span class="startcell${starts[i] && starts[i].blocked ? " blocked" : ""}" title="${starts[i] ? starts[i].title : ""}">${starts[i] ? starts[i].text : "--:--:--"}</span>${st}
       <button class="modebtn ${itemMode(it)}"
         aria-pressed="${itemMode(it) !== "cont"}" aria-label="${ITEM_MODE_TITLE[itemMode(it)]}" ${isExcluded(it) ? "disabled" : ""}
         title="${isExcluded(it) ? "재생에서 제외된 항목" : ITEM_MODE_TITLE[itemMode(it)] + " · 누르면 연속 → 멈춤 → 반복"}">${ITEM_MODE_ICON[itemMode(it)]}</button>
@@ -2549,6 +2614,16 @@ function play(i, startAt, keepPaused){
     return;
   }
   const it = items[i];
+  if (it.live) {
+    if (progState.onair) {
+      current = i; render();
+      progCmd("pvw", { index:i }).then(r => { if (r && r.message) msg(r.message); pollProgram(); });
+      msg((i + 1) + "번 " + it.name + " — PVW에 세웠습니다. TAKE하면 PGM(3번)으로 나갑니다.");
+    } else {
+      msg("하이퍼덱 1 클립은 PC 파일이 아닙니다. 3·4번 SDI 송출을 켠 뒤 PVW에 세우고 TAKE로 내보내세요.");
+    }
+    return;
+  }
   const endPoint = trimEnd(it) || itemDuration(it) || 0;
   const at = (startAt == null) ? trimStart(it)
     : Math.min(Math.max(startAt, trimStart(it)), Math.max(trimStart(it), endPoint - 0.1));
@@ -2772,6 +2847,11 @@ function seekTo(t){
 }
 function seekBy(d){
   if (!cur()) { msg("재생 중인 파일이 없습니다."); return; }
+  if (progState.onair) {
+    /* 송출 중 ±10초: 서버에 지금 위치에서 ±10초를 요청한다 (처음으로 돌아가지 않음) */
+    progCmd("seekrel", { delta:d }).then(r => { if (r && r.message) msg(r.message); pollProgram(); });
+    return;
+  }
   const target = pos() + d;
   msg((d > 0 ? "+" : "") + d + "초 이동: " + fmt(pos()) + " → " + fmt(target));
   seekTo(target);
@@ -2848,11 +2928,11 @@ $("btnStandby").onclick = () => {
     return;
   }
   if (progState.onair) {
-    progCmd("standby", { index: i });
+    /* 송출 중 스탠바이는 PVW(4번)에 그 항목을 세운다 */
+    progCmd("pvw", { index: i }).then(r => { if (r && r.message) msg(r.message); pollProgram(); });
     return;
   }
   cueStandby(i);
-  progCmd("standby", { index: i });
 };
 /* 멈춤 항목은 스킵해도 다음 파일을 바로 재생하지 않고 마지막 화면에서 멈춘다.
    (v1.9.3: 다음 항목 첫 화면을 띄우던 것을 이 항목의 마지막 화면 프리즈로 바꿨다.)
@@ -2890,8 +2970,11 @@ function atEndScreen(){
    단, 지금 항목이 멈춤이면 끝 화면에서 멈추고 바로 재생하지 않는다. */
 function nextItem(){
   if (progState.onair) {
-    /* 송출 중 다음은 서버가 정한다. 브라우저는 상태를 따라가기만 한다 */
-    progCmd("next");
+    /* 송출 중 스킵: 지금 항목을 건너뛰고 PVW 항목으로 TAKE한다 */
+    progCmd("skip", { target:"pgm" }).then(r => {
+      if (r && r.message) msg(r.message);
+      pollProgram();
+    });
     return;
   }
   if (cur() && cur().stopAfter && video.src && !atEndScreen()) {
@@ -3610,7 +3693,7 @@ async function loadDevices(){
     }
     if (prev) sel.value = prev;
   });
-  ["portRecordIn","portRecordIn2","portPlayOut","portMonitorOut"].forEach(id => {
+  ["portRecordIn","portRecordIn2","portPgmOut","portPvwOut","portMonitorOut"].forEach(id => {
     const s = $(id); const prev = s.value; s.innerHTML = "";
     const none = document.createElement("option");
     none.value = ""; none.textContent = "(사용 안 함)"; s.appendChild(none);
@@ -3623,7 +3706,7 @@ async function loadDevices(){
     s.appendChild(t);
     if (prev) s.value = prev;
   });
-  loadPorts();
+  loadPorts(d);
   $("deviceNote").innerHTML = d.note
     ? '<span class="warn">' + d.note + "</span>" : "";
   loadNdi();
@@ -3838,32 +3921,110 @@ function renderProgState(st){
                      "end-hold":"끝 화면", stop:"정지" }[st.mode] || st.mode;
   $("oaState").textContent = st.onair ? "● ON AIR" : "● 송출 꺼짐";
   $("oaMode").textContent = modeName;
-  $("oaItem").textContent = st.item ? ("CH1 " + st.item) : "재생 준비";
-  $("oaItem").title = st.item || "";
   $("oaTime").textContent = fmtProgTime(st.position) + " / " + fmtProgTime(st.duration)
     + (st.duration ? (" · 남은 " + fmtProgTime(st.remain)) : "");
   $("oaNext").textContent = st.next ? ("다음 " + st.next) : "";
   $("oaStd").textContent = st.standard_label || st.standard || "";
-  $("btnProgOn").textContent = st.onair ? "1번 SDI 송출 끄기" : "1번 SDI 송출 켜기";
+  $("btnProgOn").textContent = st.onair ? "3·4번 SDI 송출 끄기" : "3·4번 SDI 송출 켜기";
   /* 서버는 1배속만 지원한다 → 송출 중 배속 선택을 막는다 */
   const sp = $("speed");
   if (sp) {
     sp.disabled = !!st.onair;
     if (st.onair) sp.value = "1";
   }
-  const mon = st.monitor || {};
-  const sel = $("progMonitorSource");
-  if (sel && mon.source) sel.value = mon.source;
-  if (sel) sel.title = mon.running
-    ? ("2번 모니터 출력 중: " + mon.source + " (" + (mon.device || "") + ")")
-    : "2번 모니터 출력 대기";
+  renderSwitcher(st);
   const al = st.alert || {};
   if (al.id && al.id > lastProgAlertId){ lastProgAlertId = al.id; showAlert("⚠ " + al.text); }
-  /* 송출 중이면 미리보기를 '방송에 나가는 화면'으로 바꾸고 서버 상태에 맞춘다 */
+  /* 송출 중이면 미리보기를 '방송에 나가는 화면'(PGM·PVW)으로 바꾼다 */
   if (st.onair && !progPreviewing) startProgPreview();
   else if (!st.onair && progPreviewing) stopProgPreview();
+  if (st.onair) refreshPvwStill(st); else stopPvwPreview();
   if (st.onair) followProgramState(st);
 }
+
+/* PGM(빨강) / PVW(초록) 두 화면의 머리말·파일명·상태·TAKE 버튼을 서버 상태로 그린다 */
+function renderSwitcher(st){
+  const outs = st.outputs || {};
+  const pgmOut = outs.pgm || st.output || {};
+  const pvwOut = outs.pvw || {};
+  const devName = d => (!d || d === "__test__") ? "테스트 출력" : d;
+  if ($("pgmOut")) $("pgmOut").textContent = pgmOut.running
+    ? ("3번 · " + devName(pgmOut.device)) : "3번 출력 (꺼짐)";
+  if ($("pvwOut")) $("pvwOut").textContent = pvwOut.running
+    ? ("4번 · " + devName(pvwOut.device)) : "4번 출력 (꺼짐)";
+  if ($("pgmOut")) $("pgmOut").title = pgmOut.error || "";
+  if ($("pvwOut")) $("pvwOut").title = pvwOut.error || "";
+  const pgmIdx = Number.isInteger(st.pgm_index) ? st.pgm_index : st.current;
+  $("pgmNo").textContent = pgmIdx >= 0 ? (pgmIdx + 1) + "번" : "-";
+  $("pgmName").textContent = st.pgm_item || st.item || "재생할 파일을 고르세요";
+  $("pgmName").title = st.path || "";
+  const modeName = { play:"재생 중", pause:"일시정지", standby:"스탠바이",
+                     "end-hold":"끝 화면 유지", stop:"정지" }[st.mode] || st.mode;
+  $("pgmState").textContent = modeName + (st.pgm_engine ? " · 엔진 " + st.pgm_engine : "");
+  const badge = $("pgmBadge");
+  badge.textContent = modeName;
+  badge.classList.toggle("on", st.mode === "play");
+  /* PVW */
+  const pvwIdx = Number.isInteger(st.pvw_index) ? st.pvw_index : -1;
+  const pvwBadge = $("pvwBadge");
+  const box = document.querySelector(".pvwbox");
+  pvwBadge.classList.remove("ready", "pending", "fail");
+  if (pvwIdx >= 0 && st.pvw_ready){
+    pvwBadge.textContent = "● 스탠바이 완료";
+    pvwBadge.classList.add("ready");
+    $("pvwState").textContent = "TAKE 준비됨 · 엔진 " + (st.pvw_engine || "");
+  } else if (pvwIdx >= 0 && st.pvw_pending){
+    pvwBadge.textContent = "준비 중…";
+    pvwBadge.classList.add("pending");
+    $("pvwState").textContent = "첫 화면 준비 중";
+  } else if (st.pvw_error){
+    pvwBadge.textContent = "준비 실패";
+    pvwBadge.classList.add("fail");
+    $("pvwState").textContent = st.pvw_error;
+  } else {
+    pvwBadge.textContent = "대기 없음";
+    $("pvwState").textContent = st.onair ? "다음 항목 없음" : "송출 꺼짐";
+  }
+  $("pvwNo").textContent = pvwIdx >= 0 ? (pvwIdx + 1) + "번" : "-";
+  $("pvwName").textContent = st.pvw_item || "없음";
+  $("pvwName").title = st.pvw_path || "";
+  if (box){
+    box.classList.toggle("ready", !!(pvwIdx >= 0 && st.pvw_ready));
+    box.classList.toggle("hasvideo", !!(st.onair && pvwIdx >= 0));
+  }
+  /* 미리보기 아래 현재 파일 줄: 재생 중이면 항목 번호·파일명·상태, 없을 때만 안내문 */
+  const now = $("nowTitle");
+  if (now){
+    const nm = st.pgm_item || st.item || "";
+    if (st.onair && nm){
+      now.textContent = (pgmIdx + 1) + "번 · " + nm + " — " + modeName
+        + (st.live ? " (LIVE SDI 입력)" : "");
+      now.title = nm;
+      now.classList.add("playing");
+    } else if (!st.onair){
+      const it = cur();
+      if (it && !isExcluded(it)){
+        now.textContent = (current + 1) + "번 · " + it.name;
+        now.title = it.name;
+        now.classList.add("playing");
+      } else {
+        now.textContent = "재생할 파일을 목록에서 고르세요";
+        now.title = "";
+        now.classList.remove("playing");
+      }
+    }
+  }
+  const take = $("btnTake");
+  const canTake = !!(st.onair && st.pvw_ready);
+  if (take){
+    take.disabled = !canTake;
+    take.title = canTake
+      ? ("PVW " + (pvwIdx + 1) + "번 " + (st.pvw_item || "") + "을 PGM으로 올립니다 (스페이스바)")
+      : (st.onair ? "PVW가 준비되면 TAKE할 수 있습니다 (지금은 준비 중) "
+                  : "3·4번 SDI 송출을 먼저 켜 주세요");
+  }
+}
+
 let lastProgAlertId = 0;
 
 function startProgPreview(){
@@ -3878,7 +4039,34 @@ function startProgPreview(){
   el.muted = previewMuted;    /* 미리보기 소리 토글 상태를 그대로 따른다 (송출과 무관) */
   el.src = "/api/program/preview?t=" + Date.now();
   el.play().catch(()=>{});
-  msg("미리보기는 1번 SDI로 나가는 방송 화면입니다 (지연 약 0.2초).");
+  msg("미리보기는 PGM(3번 SDI)으로 나가는 방송 화면입니다 (지연 약 0.2초).");
+}
+/* PVW는 '다음 항목 첫 화면 한 장'이므로 영상 대신 그 순간의 스틸(JPEG)을 받아 보여 준다.
+   서버는 PVW 버스에 실제로 나가고 있는 프레임을 그대로 JPEG으로 만든다. */
+let pvwStillKey = "";
+function refreshPvwStill(st){
+  const img = $("pvwStill");
+  if (!img) return;
+  const key = (st.pvw_index >= 0 && st.pvw_ready)
+    ? (st.pvw_index + ":" + (st.pvw_path || st.pvw_item || "")) : "";
+  if (!key) { img.hidden = true; img.removeAttribute("src"); pvwStillKey = ""; return; }
+  if (key === pvwStillKey && img.complete && img.naturalWidth) return;
+  pvwStillKey = key;
+  img.hidden = false;
+  img.src = "/api/program/still?bus=pvw&t=" + Date.now();
+}
+function startPvwPreview(){ /* 스틸 그림이라 따로 시작할 것이 없다 */ }
+function stopPvwPreview(){
+  const img = $("pvwStill");
+  pvwStillKey = "";
+  if (img){ img.hidden = true; img.removeAttribute("src"); }
+}
+/* TAKE: PVW에 대기 중인 항목을 PGM으로 올린다 (준비 완료일 때만) */
+async function doTake(){
+  const d = await progCmd("take");
+  if (d) msg(d.message);
+  pollProgram();
+  return d;
 }
 function stopProgPreview(){
   const el = $("progPreview");
@@ -3916,10 +4104,11 @@ function renderDeviceReport(d){
       : dl.driver === false ? '<span class="bad">설치 안 됨</span>'
       : "확인 불가 (윈도우에서만 확인)");
   h += devRow("NDI", '<span class="bad">지원 안 됨</span> — ' + escHtml(nd.note || ""));
-  h += devRow("포트", "1번 " + escHtml(p.port_play_out || "미배정")
-      + " · 2번 " + escHtml(p.port_monitor_out || "미배정")
-      + " · 녹화 " + escHtml(p.port_record_in || "미배정")
-      + "/" + escHtml(p.port_record_in2 || "미배정"));
+  h += devRow("포트", "1번 입력 " + escHtml(p.port_record_in || "미배정")
+      + " · 2번 입력 " + escHtml(p.port_record_in2 || "미배정")
+      + " · 3번 PGM " + escHtml(p.port_pgm_out || "미배정")
+      + " · 4번 PVW " + escHtml(p.port_pvw_out || "미배정")
+      + (p.port_monitor_out ? " · 모니터 " + escHtml(p.port_monitor_out) : ""));
   h += devRow("GPU", escHtml(g.auto || "") + " "
       + Object.keys(g.available || {}).filter(k => g.available[k]).join(", "));
   if (d.problems && d.problems.length)
@@ -3976,11 +4165,20 @@ $("btnProgOn").onclick = async () => {
   if (d) msg(d.message);
   pollProgram();
 };
-$("progMonitorSource").onchange = async e => {
-  const d = await progCmd("monitor", { source: e.currentTarget.value });
-  if (d) msg(d.message);
-  pollProgram();
-};
+if ($("btnTake")) $("btnTake").onclick = () => doTake();
+/* 스페이스바 = TAKE. 입력 칸에 글을 쓰는 중이거나 다른 탭에서는 동작하지 않는다. */
+document.addEventListener("keydown", e => {
+  if (e.code !== "Space" && e.key !== " ") return;
+  const page = $("pagePlay");
+  if (!page || !page.classList.contains("on")) return;
+  const t = e.target;
+  if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA"
+            || t.tagName === "SELECT" || t.isContentEditable)) return;
+  e.preventDefault();
+  if (progState.onair) doTake();
+  else if ($("btnPlay")) $("btnPlay").click();
+});
+
 
 async function pollRecord(){
   try {
@@ -4336,13 +4534,19 @@ setInterval(pollUploads, 2000);
 loadSettings(); pollUploads();
 
 /* 덱링크 포트 배정/출력 */
-async function loadPorts(){
+async function loadPorts(deviceInfo){
   const r = await fetch("/api/settings");
   const d = await r.json();
-  $("portRecordIn").value = d.port_record_in || "";
-  $("portRecordIn2").value = d.port_record_in2 || "";
-  $("portPlayOut").value = d.port_play_out || "";
-  $("portMonitorOut").value = d.port_monitor_out || "";
+  /* 4포트 기본 배정: 1번·2번 = 입력, 3번 = PGM, 4번 = PVW.
+     저장된 값이 없으면 장치 목록의 1·2번(입력), 3·4번(출력)을 골라 둔다. */
+  const devs = (deviceInfo && deviceInfo.devices) || [];
+  const def = (deviceInfo && deviceInfo.default_inputs) || [];
+  const pick = i => devs[i] || "";
+  $("portRecordIn").value = d.port_record_in || def[0] || pick(0);
+  $("portRecordIn2").value = d.port_record_in2 || def[1] || pick(1);
+  if ($("portPgmOut")) $("portPgmOut").value = d.port_pgm_out || d.port_play_out || pick(2);
+  if ($("portPvwOut")) $("portPvwOut").value = d.port_pvw_out || pick(3);
+  if ($("portMonitorOut")) $("portMonitorOut").value = d.port_monitor_out || "";
   $("monitorSource").value = d.monitor_source || "program";
   if ($("progStandard")) $("progStandard").value = d.program_standard || "1080i59.94";
   if ($("ffmpegPath")) $("ffmpegPath").value = d.ffmpeg_path || "";
@@ -4356,14 +4560,16 @@ $("btnPortsSave").onclick = async () => {
     body:JSON.stringify({
       port_record_in:$("portRecordIn").value,
       port_record_in2:$("portRecordIn2").value,
-      port_play_out:$("portPlayOut").value,
+      port_pgm_out:($("portPgmOut") ? $("portPgmOut").value : ""),
+      port_pvw_out:($("portPvwOut") ? $("portPvwOut").value : ""),
       port_monitor_out:$("portMonitorOut").value,
       monitor_source:$("monitorSource").value,
       program_standard:($("progStandard") ? $("progStandard").value : "1080i59.94"),
       audio_tracks:($("audioTracks") ? $("audioTracks").value : "auto") }) });
   const d = await r.json();
+  const warns = (d.warnings || []).map(w => '<span class="warn">⚠ ' + w + "</span>").join("<br>");
   $("portMsg").innerHTML = d.ok
-    ? "포트 배정을 저장했습니다."
+    ? ("포트 배정을 저장했습니다." + (warns ? "<br>" + warns : ""))
     : '<span class="warn">' + d.message + "</span>";
   if (d.ok && $("portRecordIn").value) $("device1").value = $("portRecordIn").value;
   if (d.ok && $("portRecordIn2").value) $("device2").value = $("portRecordIn2").value;
@@ -4627,10 +4833,11 @@ function stopPreview(ch){
 });
 
 /* 재생 탭 2단 너비 조절: 경계를 끌어서 왼쪽 플레이리스트 너비를 바꾼다 (오른쪽 미리보기·조작은 나머지).
-   너비는 %로 저장되고, 두 번 누르면 기본 너비(58%)로 돌아간다. */
+   기본은 플레이리스트 54% · 미리보기 46% (미리보기 창이 너무 넓다는 지적 반영).
+   너비는 %로 저장되고, 두 번 누르면 기본 너비(54%)로 돌아간다. */
 (function(){
   const KEY = "playRecoderColWidths";   /* v1.9.2까지의 3단 값({c1,c2})은 버리고 2단 값({pl})만 쓴다 */
-  const DEF = 58, MIN = 42, MAX = 70;
+  const DEF = 54, MIN = 38, MAX = 68;
   let pl = DEF;
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) || "null");
@@ -4780,6 +4987,7 @@ function fmtRemain(sec){
         s = sec % 60;
   return (h ? h + "시간 " : "") + m + "분 " + String(s).padStart(2, "0") + "초";
 }
+const hdAddedResults = new Set();   /* 하이퍼덱에서 가져온 파일을 한 번만 목록에 넣기 */
 function updateHyperDeckUI(d){
   if (!d || !d.decks) return;
   [1, 2].forEach(i => {
@@ -4818,6 +5026,23 @@ function updateHyperDeckUI(d){
     (j.result && j.state === "완료" ? " · " + escHtml(j.result) : "") +
     '</div><div class="xferbar"><div style="width:' + j.progress + '%"></div></div></div>'
   ).join("");
+  /* 하이퍼덱 2·소니에서 FTP로 가져온 파일은 다 받으면 플레이리스트에 바로 넣는다
+     (진행률은 위 막대로 보고, HD422 MXF도 PC 파일이라 그대로 재생된다). */
+  jobs.filter(j => j.direction === "download" && j.state === "완료" && j.result)
+      .forEach(j => {
+        if (hdAddedResults.has(j.result)) return;
+        if (items.some(it => it.path === j.result)) { hdAddedResults.add(j.result); return; }
+        hdAddedResults.add(j.result);
+        fetch("/api/probe?path=" + encodeURIComponent(j.result))
+          .then(r => r.json())
+          .then(info => {
+            if (!info || !info.path) return;
+            items.push(info);
+            selected = items.length - 1;
+            render();
+            msg("하이퍼덱에서 가져온 '" + info.name + "'을 플레이리스트에 넣었습니다.");
+          }).catch(() => {});
+      });
 }
 async function pollHyperDeck(){
   try {
@@ -4894,8 +5119,22 @@ $("btnHdFiles").onclick = async () => {
   $("hdFileList").innerHTML = d.files.map(f =>
     '<div class="hdfile"><div class="meta"><div class="name">' + escHtml(f.name) +
     '</div><div class="sub">' + fmtBytes(f.size) + '</div></div>' +
+    (deck === 1
+      ? '<button data-hd-sw="' + escHtml(f.name) + '" title="PC로 복사하지 않고 스위처 목록에 넣습니다 (PVW에 세웠다가 TAKE하면 2번 SDI 입력으로 나갑니다)">스위처 목록</button>'
+      : '') +
     '<button data-hd-download="' + escHtml(f.name) + '">가져오기</button></div>'
   ).join("");
+  document.querySelectorAll("[data-hd-sw]").forEach(btn => {
+    btn.onclick = () => {
+      const nm = btn.dataset.hdSw;
+      items.push({ name:"하이퍼덱1 · " + nm, source:"hyperdeck1", clip:nm,
+                   live:true, duration:0, trimStart:0, trimEnd:null });
+      selected = items.length - 1;
+      render();
+      msg("하이퍼덱 1 '" + nm + "'을 스위처 목록에 넣었습니다. 3·4번 SDI 송출을 켠 뒤 "
+          + "'PVW에 세우기' → TAKE로 내보냅니다 (PC로 복사하지 않고 2번 SDI 입력을 씁니다).");
+    };
+  });
   document.querySelectorAll("[data-hd-download]").forEach(btn => {
     btn.onclick = async () => {
       const res = await hdPost("/api/hyperdeck/download",

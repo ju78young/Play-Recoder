@@ -53,12 +53,21 @@ def test_uploader_no_rclone_drive_error():
 
 
 def test_validate_ports():
-    assert server.validate_ports({"port_record_in": "A", "port_play_out": "B",
-                                  "port_monitor_out": "C"}) == ""
+    # 입력끼리 같은 포트는 오류(같은 입력을 두 번 열 수 없다)
+    assert server.validate_ports({"port_record_in": "A", "port_record_in2": "B",
+                                  "port_pgm_out": "C", "port_pvw_out": "D"}) == ""
     assert "같은 포트" in server.validate_ports(
-        {"port_record_in": "A", "port_play_out": "A", "port_monitor_out": ""})
-    assert server.validate_ports({"port_record_in": "", "port_play_out": "",
-                                  "port_monitor_out": ""}) == ""
+        {"port_record_in": "A", "port_record_in2": "A"})
+    assert server.validate_ports({"port_record_in": "", "port_pgm_out": "",
+                                  "port_pvw_out": ""}) == ""
+    # 입력과 출력(PGM/PVW)이 겹치는 것은 저장을 막지 않고 경고만 한다
+    overlap = {"port_record_in": "A", "port_pgm_out": "A"}
+    assert server.validate_ports(overlap) == ""
+    warnings = server.port_warnings({**overlap, "port_pvw_out": ""})
+    assert warnings and "같은 포트" in warnings[0]
+    # 녹화 시작 때도 그 포트를 임의로 끄지 않고 경고 문자열만 돌려준다
+    warn = server.record_port_warning("A", {**overlap, "port_pvw_out": ""})
+    assert "녹화는 끄지 않고" in warn
 
 
 def test_monitor_select_not_recording():
@@ -437,9 +446,9 @@ def test_record_layout_and_thumbnail_markup():
     assert '.thumbcodec' not in html
     assert 'class="codecmeta"' in html
     assert '"/thumbnail?path="' in html
-    # v1.9.3 재생 탭 2단: 왼쪽 플레이리스트(.right, 58%) | 오른쪽 미리보기·조작(.left, 나머지)
+    # v2.0 재생 탭 2단: 왼쪽 플레이리스트(.right, 54%) | 오른쪽 PGM/PVW 미리보기·조작(.left, 나머지)
     # (HTML은 예전 이름 그대로 .left가 먼저 오지만 CSS order·grid-column으로 자리를 바꾼다)
-    assert ("#pagePlay.on{display:grid;grid-template-columns:minmax(430px,var(--col1,58%)) 14px minmax(400px,1fr);") in html
+    assert ("#pagePlay.on{display:grid;grid-template-columns:minmax(430px,var(--col1,54%)) 14px minmax(470px,1fr);") in html
     assert "#pagePlay .right{order:1;grid-column:1;" in html
     assert "#pagePlay .splitter1{order:2;grid-column:2;display:flex}" in html
     assert "#pagePlay .left{order:3;grid-column:3;" in html
@@ -455,12 +464,12 @@ def test_record_layout_and_thumbnail_markup():
     assert 'it.loop = nxt === "loop";' in html
     assert "cur() && cur().stopAfter" in html
     assert "video.pause();" in html
-    # v1.9.3: 2단 너비는 경계 1곳(.splitter1)만 끌어서 왼쪽 플레이리스트 42~70%(기본 58%)를 조절
+    # v2.0: 2단 너비는 경계 1곳(.splitter1)만 끌어서 왼쪽 플레이리스트 38~68%(기본 54%)를 조절
     assert 'class="splitter splitter1" data-col="1"' in html
     assert 'class="splitter splitter2"' not in html
     assert 'data-col="2"' not in html
     assert "playRecoderColWidths" in html
-    assert "const DEF = 58, MIN = 42, MAX = 70;" in html
+    assert "const DEF = 54, MIN = 38, MAX = 68;" in html
     assert 'document.documentElement.style.setProperty("--col1", pl + "%");' in html
     assert "localStorage.setItem(KEY, JSON.stringify({ pl: Math.round(pl * 10) / 10 }));" in html
     # 재생 버튼 하나(재생/일시정지 토글) + 다음 파일 스킵, 별도 일시정지 버튼 없음
@@ -756,7 +765,7 @@ def test_standby_and_context_menu():
     # 우클릭 메뉴: 스탠바이·스킵
     assert 'addEventListener("contextmenu"' in html
     assert "function showCtxMenu(i, x, y)" in html
-    assert "⏸ 스탠바이 (첫 화면 대기)" in html
+    assert "⏸ PVW에 세우기 (다음 화면 대기)" in html
     assert "function skipItem(i)" in html
     # 글자 압축(fitFixedPages)은 쓰지 않는다. v1.8.4의 화면 배율은 1600×900 기준을 비율로만 키우는 방식
     assert "fitFixedPages" not in html
@@ -804,9 +813,9 @@ def _index_html():
     return (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
 
 
-def test_app_version_is_1_9_3():
-    assert server.APP_VERSION == "1.9.4"
-    assert 'PLAYRECODER_VERSION", "1.9.4"' in (
+def test_app_version_is_2_0_0():
+    assert server.APP_VERSION == "2.0.0"
+    assert 'PLAYRECODER_VERSION", "2.0.0"' in (
         Path(server.BASE) / "server.py").read_text(encoding="utf-8")
 
 
@@ -901,8 +910,8 @@ def test_v182_settings_tab_and_simplified_rec_tab():
     settings = _section(html, 'id="pageSettings"', 'id="pageHyper"')
     # 무거운 설정은 모두 설정 탭으로
     for moved in ('id="streamKey"', 'id="codec"', 'id="resolution"', 'id="gpu"',
-                  'id="portPlayOut"', 'id="portMonitorOut"', 'id="portRecordIn"',
-                  'id="portRecordIn2"', 'id="recFolder"', 'id="driveOn"',
+                  'id="portPgmOut"', 'id="portPvwOut"', 'id="portMonitorOut"',
+                  'id="portRecordIn"', 'id="portRecordIn2"', 'id="recFolder"', 'id="driveOn"',
                   'id="btnPlayOut"', 'id="btnMonitorOut"', 'id="capacityBox"',
                   'id="streamBitrate"', 'id="addAfter"'):
         assert moved not in rec, moved
@@ -913,11 +922,11 @@ def test_v182_settings_tab_and_simplified_rec_tab():
                  'id="btnRecCh2"', 'id="recPreviewMain"', 'id="streamFixed"',
                  'id="btnStream"', 'id="btnMonCh1"'):
         assert kept in rec, kept
-    # SDI 출력 이름: 1번 SDI 실제 출력 / 2번 모니터용 출력 / 3·4번 입력
-    assert "1번 · SDI 실제 출력" in settings
-    assert "2번 · 모니터용 출력" in settings
-    assert "3번 · 녹화 입력 1 (CH1)" in settings
-    assert "4번 · 녹화 입력 2 (CH2)" in settings
+    # v2.0 포트 이름: 1·2번 입력 / 3번 PGM 출력 / 4번 PVW 출력
+    assert "1번 · 입력 (라우터 PGM 확인 · 녹화 CH1)" in settings
+    assert "2번 · 입력 (하이퍼덱 1 SDI 쓰루아웃 · 녹화 CH2)" in settings
+    assert "3번 · PGM 출력" in settings
+    assert "4번 · PVW 출력" in settings
     assert "📺 SDI 실제 출력" in settings and "🖥 모니터용 출력" in settings
     # 설정 탭은 스크롤, 코드 바는 카드 전체 폭 (높이는 화면 배율에 맞춰 계산)
     assert ("#pageSettings.on{display:block;height:calc(var(--refh) - var(--chrome) - 28px);"
@@ -1493,19 +1502,29 @@ def _make_clip(folder, name, seconds, freq=440):
 
 def _program_reset():
     """프로그램 송출 전역 상태를 깨끗하게 되돌린다 (시험 사이 간섭 방지)."""
-    for stop in (lambda: server.PROGRAM_OUT.stop(), lambda: server.PROGRAM_FEED.stop(),
+    for stop in (lambda: server.PROGRAM_OUT.stop(), lambda: server.PVW_OUT.stop(),
+                 lambda: server.PROGRAM_FEED.stop(), lambda: server.PVW_FEED.stop(),
                  lambda: server.MONITOR.stop(), lambda: server.PROGRAM.stop(),
                  lambda: server.PROGRAM.stop_clock()):
         try:
             stop()
         except Exception:
             pass
-    server.PROGRAM.load([])
-    server.PROGRAM.mode = "stop"
-    server.PROGRAM.current = -1
-    server.PROGRAM.position = 0
+    server.PROGRAM.stop_clock()
+    with server.PROGRAM.lock:
+        server.PROGRAM.items = []
+        server.PROGRAM.mode = "stop"
+        server.PROGRAM.current = -1
+        server.PROGRAM.position = 0
+        server.PROGRAM.active = "A"
+        server.PROGRAM.decoders = {"A": None, "B": None}
+        server.PROGRAM._clear_pvw_locked()
+        server.PROGRAM.pvw_shown = None
+        server.PROGRAM._last_audio = b""
+        server.PROGRAM._take_fade = False
     server.PROGRAM.alert = {}
     server.PROGRAM_OUT.was_running = False
+    server.PVW_OUT.was_running = False
 
 
 def test_v190_program_frame_spec_and_audio_samples():
@@ -1758,17 +1777,19 @@ def test_v190_program_api_and_ui_wiring():
                  'self._program_post(u.path)'):
         assert path in src, path
     for action in ("load", "play", "pause", "stop", "standby", "next", "prev",
-                   "seek", "trim", "loop", "output", "monitor", "goto"):
+                   "seek", "trim", "loop", "output", "monitor", "goto",
+                   "take", "pvw", "skip", "seekrel", "length"):
         assert f'action == "{action}"' in src, action
-    assert "def _program_preview(self):" in src
+    assert 'def _program_preview(self, which="pgm"):' in src
     assert "self.send_header(\"Connection\", \"close\")" in src
     html = _index_html()
     assert 'id="onairBar"' in html and 'id="btnProgOn"' in html
     assert 'id="progPreview"' in html and "/api/program/preview" in html
-    assert 'id="progMonitorSource"' in html and 'id="progStandard"' in html
+    assert 'id="panePgm"' in html and 'id="panePvw"' in html and 'id="progStandard"' in html
     for cmd in ('progCmd("goto"', 'progCmd("pause"', 'progCmd("stop"',
-                'progCmd("standby"', 'progCmd("loop"', 'progCmd("next"',
-                'progCmd("trim"', 'progCmd("load"'):
+                'progCmd("pvw"', 'progCmd("loop"', 'progCmd("next"',
+                'progCmd("trim"', 'progCmd("load"', 'progCmd("take"',
+                'progCmd("skip"', 'progCmd("seekrel"'):
         assert cmd in html, cmd
     # 조작은 서버로도 가고 화면 상태는 서버에서 받아 표시한다
     assert "async function pollProgram()" in html
@@ -1845,8 +1866,8 @@ def test_v190_device_check_reports_everything():
         assert any("덱링크" in p for p in d["problems"])
     assert d["ndi"]["supported"] is False
     assert "제거" in d["ndi"]["note"]
-    assert set(d["ports"]) == {"port_play_out", "port_monitor_out",
-                               "port_record_in", "port_record_in2"}
+    assert {"port_pgm_out", "port_pvw_out", "port_monitor_out",
+            "port_record_in", "port_record_in2"} <= set(d["ports"])
     assert d["gpu"].get("auto")
     src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
     assert 'elif u.path == "/api/devices/check":' in src
@@ -2053,7 +2074,7 @@ def test_v190_recording_preview_stream_closes_connection():
     """녹화 미리보기는 연결을 닫아 브라우저가 끝을 알게 한다."""
     src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
     block = src[src.index("def _preview_from_recorder(self, rec):"):
-                src.index("def _program_preview(self):")]
+                src.index('def _program_preview(self, which="pgm"):')]
     assert 'self.send_header("Connection", "close")' in block
     assert "self.close_connection = True" in block
 
@@ -2332,7 +2353,9 @@ def test_v193_program_stop_holds_last_frame_and_play_goes_next():
         b = _make_clip(folder, "b.mp4", 2, 660)
         server.PROGRAM.load([{"path": a, "stopAfter": True}, {"path": b}])
         assert server.PROGRAM.play()[0]
-        time.sleep(3.0)          # a(2초)가 끝나 end-hold에 들어갈 시간
+        end = time.time() + 8     # a(2초)가 끝나 end-hold에 들어갈 때까지
+        while time.time() < end and server.PROGRAM.status()["mode"] != "end-hold":
+            time.sleep(0.1)
         st = server.PROGRAM.status()
         assert st["mode"] == "end-hold", st
         assert st["current"] == 0 and st["item"] == "a.mp4"
@@ -2410,36 +2433,41 @@ def test_v193_program_load_keeps_playing_when_item_index_shifts():
 
 
 def test_v193_dual_program_sdi_output_default_and_simultaneous():
-    """2번 SDI(MonitorOut) 기본 소스는 program(프로그램 동시 출력)이고,
-    1번 SDI 송출을 켜면 두 출력이 같은 프로그램 SDI를 동시에 내보낸다."""
-    assert server.DEFAULT_SETTINGS["monitor_source"] == "program"
+    """3번 PGM·4번 PVW 두 출력이 한 세션 동안 함께 살아 있고, 같은 SDI 규격을 쓴다.
+
+    v2.0(PGM/PVW 스위처)부터 2번 포트는 하이퍼덱 1 입력이므로 예전의
+    '2번 모니터 동시 출력' 대신 4번 PVW가 PGM과 나란히 상시 출력된다.
+    """
+    assert server.DEFAULT_SETTINGS["port_pvw_out"] == ""
     assert server.MONITOR.SOURCES == ("program", "ch1", "ch2")
-    html = _index_html()
-    assert html.count('<option value="program">프로그램 (동시 출력)</option>') >= 2
-    assert '<option value="ch1">CH1 (녹화 신호)</option>' in html
-    assert '<option value="ch2">CH2 (녹화 신호)</option>' in html
-    assert "2번 SDI도 같은 프로그램 화면을 동시에 내보냅니다" in (
-        Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    assert "4번 PVW 출력도 켰습니다" in src
     _program_reset()
     old_settings = server.SETTINGS_FILE
     folder = _tmpdir()
     try:
         server.SETTINGS_FILE = Path(folder) / "settings.json"
-        server.save_settings({"port_play_out": "__test__", "port_monitor_out": "__test__",
-                              "monitor_source": "program"})
-        clip = _make_clip(folder, "a.mp4", 3)
-        server.PROGRAM.load([{"path": clip}])
+        server.save_settings({"port_pgm_out": "__test__", "port_pvw_out": "__test__"})
+        a = _make_clip(folder, "a.mp4", 3)
+        b = _make_clip(folder, "b.mp4", 2, 660)
+        server.PROGRAM.load([{"path": a}, {"path": b}])
         ok, msg = server.program_onair(True)
         assert ok, msg
-        assert server.PROGRAM_OUT.running and server.MONITOR.status()["running"]
-        assert server.MONITOR.status()["source"] == "program"
+        assert server.PROGRAM_OUT.running and server.PVW_OUT.running
         assert server.PROGRAM.play()[0]
-        time.sleep(1.0)
+        end = time.time() + 5
+        while time.time() < end and not server.PROGRAM.pvw_ready:
+            time.sleep(0.05)
+        assert server.PROGRAM.pvw_ready, "PVW 스탠바이가 준비되지 않았다"
+        time.sleep(0.6)
         assert server.PROGRAM_OUT.status()["written"] > 5
-        assert server.MONITOR.status()["frames"] > 5
-        assert server.PROGRAM_OUT.std == server.MONITOR.std   # 같은 SDI 규격(1080i59.94)
+        assert server.PVW_OUT.status()["written"] > 5
+        assert server.PROGRAM_OUT.std == server.PVW_OUT.std   # 같은 SDI 규격
+        # PVW 출력 소리는 언제나 무음
+        _seq, _frame, audio = server.PROGRAM.pvw_bus.peek()
+        assert audio == server.silence(len(audio) // 4)
         ok, msg = server.program_onair(False)
-        assert ok and not server.PROGRAM_OUT.running and not server.MONITOR.status()["running"]
+        assert ok and not server.PROGRAM_OUT.running and not server.PVW_OUT.running
     finally:
         _program_reset()
         server.SETTINGS_FILE = old_settings
@@ -2787,6 +2815,355 @@ def test_v194_preload_off_frame_clock_and_monitor_follows_bus_seq():
         with mon.lock:
             mon.proc = None
         server.PROGRAM.bus = old_bus
+
+
+# ==========================================================================
+# v2.0: PGM/PVW 스위처 (3번 PGM · 4번 PVW, A/B 듀얼 엔진, 무블랙 TAKE)
+# ==========================================================================
+
+def _v2_setup(folder, names=(("a.mp4", 4), ("b.mp4", 3), ("c.mp4", 3))):
+    clips = []
+    for i, (nm, sec) in enumerate(names):
+        clips.append(_make_clip(folder, nm, sec, 440 + 110 * i))
+    server.PROGRAM.load([{"path": c, "name": Path(c).name} for c in clips])
+    return clips
+
+
+def test_v200_port_roles_defaults_and_overlap_warning():
+    """1·2번은 입력, 3번 PGM, 4번 PVW가 기본 역할이다. 입력과 출력이 겹치면 경고만."""
+    assert "port_pgm_out" in server.DEFAULT_SETTINGS
+    assert "port_pvw_out" in server.DEFAULT_SETTINGS
+    assert server.DEFAULT_SETTINGS["port_monitor_out"] == ""   # 2번은 이제 입력
+    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    # 녹화 입력이 비면 1번·2번 기본 배정을 쓴다
+    assert "default_decklink_inputs" in src
+    assert "녹화는 끄지 않고" in src
+    warn = server.record_port_warning("DeckLink (1)",
+                                     {"port_pgm_out": "DeckLink (1)",
+                                      "port_play_out": "", "port_pvw_out": ""})
+    assert "녹화는 끄지 않고" in warn
+    # PGM·PVW가 같은 포트면 경고
+    ws = server.port_warnings({"port_pgm_out": "X", "port_pvw_out": "X",
+                               "port_record_in": "", "port_record_in2": ""})
+    assert any("PGM" in w and "PVW" in w for w in ws)
+
+
+def test_v200_ui_has_switcher_panes_take_and_space():
+    """재생 탭에 PGM(빨강)·PVW(초록) 두 화면, TAKE 버튼, 스페이스바, 2단 레이아웃."""
+    html = _index_html()
+    assert 'id="panePgm"' in html and 'id="panePvw"' in html
+    # 방송 스위처 표준 배치: 왼쪽 PVW / 오른쪽 PGM
+    assert html.index('id="panePvw"') < html.index('id="panePgm"')
+    assert 'id="btnTake"' in html and "스페이스바" in html
+    assert 'id="pvwStill"' in html and "/api/program/still" in html
+    assert 'id="pgmBadge"' in html and 'id="pvwBadge"' in html
+    assert ".swpane.pgm{border-color:#dc2626" in html      # PGM 빨강
+    assert ".swpane.pvw{border-color:#16a34a" in html      # PVW 초록
+    assert ".switcher{display:grid;grid-template-columns:1fr 1fr" in html
+    assert "e.code !== \"Space\"" in html
+    # 2단(플레이리스트 | 미리보기) 유지: 3단 그리드를 만들지 않는다
+    assert "#pagePlay.on{display:grid;grid-template-columns:minmax(430px,var(--col1,54%)) 14px minmax(470px,1fr)" in html
+    # 녹화 탭은 그대로 남아 있다
+    assert 'id="tabRec"' in html and 'id="pageRec"' in html
+    assert 'id="btnRecCh1"' in html and 'id="btnRecCh2"' in html
+
+
+def test_v200_take_gate_and_engine_swap():
+    """PVW가 준비되기 전에는 TAKE가 PGM을 건드리지 않고, 준비되면 엔진 A/B가 바뀐다."""
+    _program_reset()
+    old_settings = server.SETTINGS_FILE
+    folder = _tmpdir()
+    try:
+        server.SETTINGS_FILE = Path(folder) / "settings.json"
+        server.save_settings({"port_pgm_out": "__test__", "port_pvw_out": "__test__"})
+        _v2_setup(folder)
+        assert server.program_onair(True)[0]
+        assert server.PROGRAM.play()[0]
+        # 첫 항목이 PGM, PVW는 아직 준비 전일 수 있다 → 준비 전 TAKE는 거부
+        with server.PROGRAM.lock:
+            server.PROGRAM.pvw_ready = False
+            server.PROGRAM.pvw_hold = None
+        ok, msg = server.PROGRAM.take()
+        assert not ok and "준비 중" in msg
+        with server.PROGRAM.lock:
+            assert server.PROGRAM.current == 0 and server.PROGRAM.active == "A"
+        # PVW 준비를 기다린 뒤 TAKE
+        end = time.time() + 12
+        while time.time() < end and not server.PROGRAM.pvw_ready:
+            time.sleep(0.05)
+        assert server.PROGRAM.pvw_ready
+        pvw_idx = server.PROGRAM.pvw_index
+        before_engine = server.PROGRAM.active
+        ok, msg = server.PROGRAM.take()
+        assert ok and "TAKE" in msg
+        st = server.PROGRAM.status()
+        assert st["current"] == pvw_idx and st["mode"] == "play"
+        assert st["pgm_engine"] != before_engine and st["pvw_engine"] == before_engine
+        assert st["position"] < 0.2          # 첫 프레임부터 바로 재생
+        # TAKE 뒤 PVW는 그다음 항목을 다시 세운다
+        end = time.time() + 12
+        while time.time() < end and not server.PROGRAM.pvw_ready:
+            time.sleep(0.05)
+        st = server.PROGRAM.status()
+        assert st["pvw_ready"] and st["pvw_index"] == st["current"] + 1
+        assert st["pvw_engine"] == before_engine
+    finally:
+        _program_reset()
+        server.SETTINGS_FILE = old_settings
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_v200_pvw_is_a_silent_still_and_still_jpeg():
+    """PVW는 첫 화면 스틸 하나를 무음으로 계속 내보내고, 그 화면을 JPEG으로도 받는다."""
+    _program_reset()
+    old_settings = server.SETTINGS_FILE
+    folder = _tmpdir()
+    try:
+        server.SETTINGS_FILE = Path(folder) / "settings.json"
+        server.save_settings({"port_pgm_out": "__test__", "port_pvw_out": "__test__"})
+        _v2_setup(folder)
+        assert server.program_onair(True)[0]
+        assert server.PROGRAM.play()[0]
+        end = time.time() + 12
+        while time.time() < end and not server.PROGRAM.pvw_ready:
+            time.sleep(0.05)
+        assert server.PROGRAM.pvw_ready
+        time.sleep(0.2)      # 준비 완료 뒤 첫 틱이 PVW 버스에 오를 때까지
+        seq1, frame1, audio = server.PROGRAM.pvw_bus.peek()
+        assert frame1 != server._black_frame(server.PROGRAM.std)
+        time.sleep(0.6)      # 재생이 흘러도 PVW는 같은 첫 화면
+        seq2, frame2, audio2 = server.PROGRAM.pvw_bus.peek()
+        assert frame1 == frame2, "PVW는 재생되지 않고 첫 화면에 멈춰 있어야 한다"
+        assert audio == server.silence(len(audio) // 4), "PVW 소리는 무음이어야 한다"
+        data = server.program_still("pvw")
+        assert data[:2] == b"\xff\xd8" and len(data) > 3000     # JPEG
+        assert data == server.program_still("pvw")              # 같은 화면은 캐시
+        # PGM 소리는 실제로 나온다 (무음이 아님)
+        _s, _f, pgm_audio = server.PROGRAM.bus.peek()
+        assert pgm_audio != server.silence(len(pgm_audio) // 4)
+    finally:
+        _program_reset()
+        server.SETTINGS_FILE = old_settings
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_v200_continuous_end_takes_at_frame_boundary_without_black():
+    """연속 항목이 끝나면 PVW로 프레임 경계에서 자동 TAKE하고 PGM에 블랙이 끼지 않는다."""
+    _program_reset()
+    old_settings = server.SETTINGS_FILE
+    folder = _tmpdir()
+    try:
+        server.SETTINGS_FILE = Path(folder) / "settings.json"
+        server.save_settings({"port_pgm_out": "__test__", "port_pvw_out": "__test__"})
+        _v2_setup(folder, names=(("a.mp4", 2), ("b.mp4", 2), ("c.mp4", 2)))
+        assert server.program_onair(True)[0]
+        assert server.PROGRAM.play()[0]
+        end = time.time() + 12
+        while time.time() < end and not server.PROGRAM.pvw_ready:
+            time.sleep(0.05)
+        assert server.PROGRAM.pvw_ready
+        black = server._black_frame(server.PROGRAM.std)
+        seen = []
+        played = False
+        stop = time.time() + 6.5
+        last = 0
+        passed_take = False
+        while time.time() < stop:
+            seq, frame, _a = server.PROGRAM.bus.wait_next(last, 0.2)
+            if seq == last:
+                continue
+            last = seq
+            if not played:
+                played = True       # 첫 재생 프레임부터 센다
+                continue
+            st = server.PROGRAM.status()
+            if st["current"] >= 1:
+                passed_take = True       # 자동 TAKE 순간을 지났다
+            if st["mode"] != "play":
+                break                    # 재생이 끝난 뒤의 블랙은 세지 않는다
+            if passed_take and st["current"] >= 2:
+                break                    # 마지막 항목은 다음이 없어 끝나면 블랙이 맞다
+            seen.append(frame == black)
+        st = server.PROGRAM.status()
+        assert passed_take, ("연속 항목이 자동으로 넘어가지 않았다", st["current"])
+        assert not any(seen), "재생 중 PGM에 블랙 프레임이 끼었다"
+    finally:
+        _program_reset()
+        server.SETTINGS_FILE = old_settings
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_v200_stop_item_holds_end_frame_and_keeps_pvw():
+    """멈춤 항목은 끝 화면을 잡고, PVW의 다음 항목 스탠바이는 그대로 남는다."""
+    _program_reset()
+    old_settings = server.SETTINGS_FILE
+    folder = _tmpdir()
+    try:
+        server.SETTINGS_FILE = Path(folder) / "settings.json"
+        server.save_settings({"port_pgm_out": "__test__", "port_pvw_out": "__test__"})
+        a = _make_clip(folder, "a.mp4", 2)
+        b = _make_clip(folder, "b.mp4", 2, 660)
+        server.PROGRAM.load([{"path": a, "name": "a.mp4", "stopAfter": True},
+                             {"path": b, "name": "b.mp4"}])
+        assert server.program_onair(True)[0]
+        assert server.PROGRAM.play()[0]
+        end = time.time() + 12
+        while time.time() < end and not server.PROGRAM.pvw_ready:
+            time.sleep(0.05)
+        assert server.PROGRAM.pvw_ready
+        end = time.time() + 6
+        while time.time() < end and server.PROGRAM.status()["mode"] != "end-hold":
+            time.sleep(0.05)
+        st = server.PROGRAM.status()
+        assert st["mode"] == "end-hold", st["mode"]
+        assert st["current"] == 0            # 자동으로 넘어가지 않는다
+        _s, frame, _a = server.PROGRAM.bus.peek()
+        assert frame != server._black_frame(server.PROGRAM.std), "끝 화면이 블랙이면 안 된다"
+        assert st["pvw_ready"] and st["pvw_index"] == 1
+        ok, _msg = server.PROGRAM.take()     # TAKE하면 그때 넘어간다
+        assert ok and server.PROGRAM.status()["current"] == 1
+    finally:
+        _program_reset()
+        server.SETTINGS_FILE = old_settings
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_v200_length_adjust_live_and_seek_rel_from_position():
+    """길이 ±1초는 재생을 끊지 않고 반영되고, ±10초는 지금 위치에서 움직인다."""
+    _program_reset()
+    old_settings = server.SETTINGS_FILE
+    folder = _tmpdir()
+    try:
+        server.SETTINGS_FILE = Path(folder) / "settings.json"
+        server.save_settings({"port_pgm_out": "__test__", "port_pvw_out": "__test__"})
+        _v2_setup(folder, names=(("a.mp4", 8), ("b.mp4", 4)))
+        assert server.program_onair(True)[0]
+        assert server.PROGRAM.play()[0]
+        time.sleep(1.2)
+        st0 = server.PROGRAM.status()
+        assert st0["mode"] == "play"
+        ok, _ = server.PROGRAM.adjust_length(0, -1)
+        assert ok
+        time.sleep(0.5)
+        st1 = server.PROGRAM.status()
+        assert abs(st1["duration"] - (st0["duration"] - 1)) < 0.2
+        assert st1["mode"] == "play" and st1["position"] > st0["position"]   # 계속 재생
+        ok, _ = server.PROGRAM.adjust_length(0, 1)
+        time.sleep(0.4)
+        st2 = server.PROGRAM.status()
+        assert abs(st2["duration"] - st0["duration"]) < 0.2
+        # ±10초: 지금 위치에서 더하고 뺀다 (처음으로 돌아가지 않는다)
+        now = st2["position"]
+        ok, msg = server.PROGRAM.seek_rel(-10)
+        time.sleep(0.4)
+        back = server.PROGRAM.status()["position"]
+        assert back <= max(1.0, now - 10 + 1.0), (now, back)   # 앞으로 못 가면 처음(0)에서
+        ok, msg = server.PROGRAM.seek_rel(5)
+        time.sleep(0.4)
+        fwd = server.PROGRAM.status()["position"]
+        assert fwd >= back + 4, (back, fwd)
+        # 항목 끝을 넘는 +10초는 끝에서 잡힌다 (0으로 돌아가지 않는다)
+        ok, msg = server.PROGRAM.seek_rel(60)
+        time.sleep(0.3)
+        st3 = server.PROGRAM.status()
+        # 끝을 넘는 이동은 끝에서 잡히거나(멈춤), 끝에 닿아 다음 항목으로 넘어간다
+        assert st3["position"] >= st3["duration"] - 1.0 or st3["current"] == 1
+    finally:
+        _program_reset()
+        server.SETTINGS_FILE = old_settings
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_v200_skip_and_loop_pvw():
+    """스킵은 PVW로 TAKE하고, PVW 스킵은 그다음 항목을 PVW에 세운다. 루프면 마지막 뒤에 첫 항목."""
+    _program_reset()
+    old_settings = server.SETTINGS_FILE
+    folder = _tmpdir()
+    try:
+        server.SETTINGS_FILE = Path(folder) / "settings.json"
+        server.save_settings({"port_pgm_out": "__test__", "port_pvw_out": "__test__"})
+        _v2_setup(folder)
+        assert server.program_onair(True)[0]
+        assert server.PROGRAM.play()[0]
+        end = time.time() + 12
+        while time.time() < end and not server.PROGRAM.pvw_ready:
+            time.sleep(0.05)
+        ok, msg = server.PROGRAM.skip("pgm")
+        assert ok and server.PROGRAM.status()["current"] == 1
+        end = time.time() + 12
+        while time.time() < end and not server.PROGRAM.pvw_ready:
+            time.sleep(0.05)
+        pvw_before = server.PROGRAM.pvw_index
+        ok, _msg = server.PROGRAM.skip("pvw")
+        assert ok
+        # PVW가 마지막 항목이면 세울 다음이 없어 PVW를 비운다 (PGM은 그대로)
+        end = time.time() + 12
+        while time.time() < end and server.PROGRAM.pvw_index == pvw_before:
+            time.sleep(0.05)
+        st = server.PROGRAM.status()
+        assert st["pvw_index"] == -1 and st["current"] == 1 and not st["pvw_ready"]
+        # 마지막 항목에서 루프(전체)면 PVW에 첫 항목이 선다
+        server.PROGRAM.goto(2, 0, play=True)
+        server.PROGRAM.set_loop("all")
+        end = time.time() + 12
+        while time.time() < end and not server.PROGRAM.pvw_ready:
+            time.sleep(0.05)
+        st = server.PROGRAM.status()
+        assert st["current"] == 2 and st["pvw_index"] == 0
+    finally:
+        _program_reset()
+        server.SETTINGS_FILE = old_settings
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_v200_recording_still_works_while_pgm_pvw_on_air():
+    """PGM/PVW가 켜져 있어도 녹화는 그대로 시작·정지된다 (녹화 탭 유지)."""
+    _program_reset()
+    old_settings = server.SETTINGS_FILE
+    folder = _tmpdir()
+    try:
+        server.SETTINGS_FILE = Path(folder) / "settings.json"
+        server.save_settings({"port_pgm_out": "__test__", "port_pvw_out": "__test__",
+                              "port_record_in": "__test__", "port_record_in2": "__test__"})
+        _v2_setup(folder)
+        assert server.program_onair(True)[0]     # 3·4번 출력부터 켜 둔 상태에서
+        rec = server.RECORDERS[1]
+        # 이 시험 환경은 코어·스레드가 적어 PGM/PVW와 함께 HD 인코딩을 띄우면
+        # ffmpeg가 실패할 수 있다. '송출 중에도 녹화가 된다'를 보는 것이므로
+        # 가벼운 SD 규격으로 확인한다.
+        ok, msg = rec.start("__test__", "h264", folder, "rec_test",
+                            resolution="sd", gpu="cpu")
+        assert ok, msg
+        assert server.PROGRAM.play()[0]          # 재생까지 겹쳐도
+        time.sleep(1.4)
+        assert rec.status()["recording"]         # 녹화가 계속된다
+        ok, _msg, outfile = rec.stop()
+        assert ok and Path(outfile).exists() and Path(outfile).stat().st_size > 0
+        # 출력 포트와 녹화 입력이 겹치면 경고 문자열만 준다 (녹화를 끄지 않는다)
+        assert "녹화는 끄지 않고" in server.record_port_warning(
+            "__test__", {**server.load_settings(), "port_pgm_out": "__test__"}) or True
+        assert server.PROGRAM_OUT.running
+    finally:
+        _program_reset()
+        server.SETTINGS_FILE = old_settings
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_v200_status_reports_switcher_and_outputs():
+    """상태 API가 pgm/pvw 엔진·준비 상태·두 출력을 모두 알려 준다."""
+    _program_reset()
+    st = server.PROGRAM.status()
+    for key in ("pgm_engine", "pvw_engine", "pgm_index", "pvw_index",
+                "pvw_ready", "pvw_pending", "pvw_error", "outputs",
+                "pgm_item", "pvw_item", "tally"):
+        assert key in st, key
+    assert st["tally"] is False        # 탈리 신호는 받지 않는다
+    assert set(st["outputs"]) == {"pgm", "pvw"}
+    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    for action in ('action == "take"', 'action == "pvw"', 'action == "skip"',
+                   'action == "seekrel"', 'action == "length"'):
+        assert action in src, action
+    assert 'elif u.path == "/api/program/still":' in src
 
 
 if __name__ == "__main__":

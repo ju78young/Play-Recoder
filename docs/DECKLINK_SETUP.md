@@ -97,23 +97,24 @@ C:/ffmpeg-decklink/bin/ffmpeg.exe -encoders 2>&1 | grep -E 'libx264|libx265|libm
 
 1. **Desktop Video 설치** — 재부팅 후 카드가 장치 관리자에 정상으로 보이는지 확인
 2. **Desktop Video Setup 실행** → `Connectors`(커넥터) 탭에서 4개를 **각각 따로(Individual)**
-   사용하도록 설정. (SDI 1 = 출력, SDI 2 = 출력, SDI 3 = 입력, SDI 4 = 입력)
+   사용하도록 설정. (**SDI 1 = 입력, SDI 2 = 입력, SDI 3 = PGM 출력, SDI 4 = PVW 출력**)
 3. **ffmpeg 배치** — 아래 중 한 가지
    - `C:\ffmpeg-decklink\bin\ffmpeg.exe` 를 Play-Recoder 폴더의 `ffmpeg.exe` 로 복사, 또는
    - Play-Recoder › ⚙ 설정 › **ffmpeg 경로**에 `C:\ffmpeg-decklink\bin\ffmpeg.exe` (또는 그 폴더) 지정
 4. **⚙ 설정 › 장치 점검** 눌러 확인 — ffmpeg 버전, 덱링크 입력/출력 지원, 장치 이름,
    드라이버, 포트 배정, GPU가 한 번에 보입니다.
-5. **포트 배정** — 1번 SDI 실제 출력 / 2번 모니터용 출력 / 녹화 입력 CH1·CH2.
-   같은 포트를 두 곳에 배정하면 저장이 거부됩니다(카드가 한 포트를 두 번 열 수 없음).
+5. **포트 배정** — 1·2번은 입력(1번=라우터 PGM 확인·녹화 CH1, 2번=하이퍼덱 1 쓰루아웃·녹화 CH2),
+   3번은 PGM 출력, 4번은 PVW 출력. 입력과 출력에 같은 포트를 배정하면 **녹화를 끄지 않고
+   화면에 경고만** 띄웁니다(한 포트를 동시에 입력·출력할 수는 없습니다).
 
 ## 5. 테스트 신호로 단자 대조
 
 카드·케이블·모니터가 맞게 연결됐는지 확인하는 가장 빠른 방법입니다.
 
 ```bat
-:: 1번 커넥터로 컬러바를 내보낸다 (모니터에 컬러바가 보이면 정상)
+:: 3번 커넥터(PGM)로 컬러바를 내보낸다 (모니터에 컬러바가 보이면 정상)
 ffmpeg -re -f lavfi -i "smptebars=size=1920x1080:rate=30000/1001" ^
-  -vf setfield=tff -c:v rawvideo -pix_fmt uyvy422 -f decklink "DeckLink Duo 2 (1)"
+  -vf setfield=tff -c:v rawvideo -pix_fmt uyvy422 -f decklink "DeckLink Duo 2 (3)"
 ```
 
 - 신호가 나가면 그 커넥터는 **출력**으로 설정된 것입니다.
@@ -129,14 +130,16 @@ ffmpeg -f decklink -list_devices 1 -i dummy
 ## 6. Play-Recoder에서의 연결 구조
 
 ```
-[파일 재생]  ProgramPlayer(서버 타임라인) ─ ProgramOut ─→ 1번 SDI (프로그램, 1080i59.94 uyvy422)
-                                        └ ProgramFeed ─→ 브라우저 미리보기 (960x540 H.264)
-[SDI 입력]   CH1/CH2 녹화 파이프라인 ─ FeedBroker ─→ 2번 SDI (모니터: 프로그램/CH1/CH2)
+[스위처]  ProgramPlayer(타임라인·엔진 A/B) ─ PGM 버스 ─ ProgramOut ─→ 3번 SDI (PGM, 1080i59.94 uyvy422)
+                                        │            └ ProgramFeed ─→ 브라우저 PGM 미리보기
+                                        └ PVW 버스 ─ ProgramOut ─→ 4번 SDI (PVW 첫 화면 스틸 · 무음)
+[SDI 입력] 1번 ← 라우터 PGM 확인 / 녹화 CH1,  2번 ← 하이퍼덱 1 SDI 쓰루아웃 / 녹화 CH2
 ```
 
-- 1번·2번 출력 프로세스는 **세션 내내 살아 있습니다.** 클립을 바꿔도 신호가 끊기지 않습니다.
-- 2번 모니터는 소스만 바꾸므로 전환할 때 화면이 깜박이지 않습니다.
-- 방송 표준은 ⚙ 설정 › **1번 SDI 출력 규격**에서 고릅니다(기본 1080i59.94).
+- 3번(PGM)·4번(PVW) 출력 프로세스는 **세션 내내 살아 있습니다.** TAKE는 두 엔진의 역할만 바꾸므로
+  전환할 때 신호가 끊기거나 검게 뜨지 않습니다.
+- PVW는 다음 항목의 **첫 프레임을 미리 디코딩해 둔 상태**로 기다리고, TAKE하면 그 첫 프레임부터 바로 재생합니다.
+- 방송 표준은 ⚙ 설정 › **SDI 출력 규격**에서 고릅니다(기본 1080i59.94). PGM·PVW가 같은 규격을 씁니다.
 - v1.9.4부터 1080i59.94 출력에 1080i 29.97 소스를 넣으면 디인터레이스하지 않고 필드를
   그대로 보냅니다(BFF 소스는 TFF로 변환). 프로그레시브 출력·프레임레이트가 다른 소스·
   브라우저 미리보기는 디인터레이스를 유지합니다.
