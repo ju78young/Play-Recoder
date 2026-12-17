@@ -4114,11 +4114,11 @@ def put_paired(frame_q, audio_q, frame, audio, state):
     """
     dropped = 0
     # 빚 청산: 지난번에 한쪽만 버렸으면 이번 반대쪽을 버린다
-    if state.get("audio_debt", 0) > 0:
+    if state.get("audio_debt", 0) > 0 and not frame_q.full():  # 큐가 가득 찬 동안 상환하면 오디오가 굶어 교착이 유지된다
         state["audio_debt"] -= 1
         audio = None
         dropped += 1
-    if state.get("frame_debt", 0) > 0:
+    if state.get("frame_debt", 0) > 0 and not audio_q.full():  # 큐가 가득 찬 동안 상환하면 반대쪽이 굶는다
         state["frame_debt"] -= 1
         frame = None
         dropped += 1
@@ -4212,7 +4212,7 @@ class ProgramOut:
                 # ffmpeg 8은 소리 입력을 기본 5초(probesize)만큼 모아야 열린다.
                 # 소리는 실시간으로 오므로 그만큼 기다리면 출력이 5초 늦게 시작한다
                 # (ffmpeg 9는 바로 열린다). 포맷을 이미 아므로 32바이트만 본다.
-                "-probesize", "32",
+                "-probesize", "32", "-analyzeduration", "0",
                 "-f", "s16le", "-ar", str(AUDIO_RATE), "-ac", "2",
                 "-i", f"tcp://127.0.0.1:{self.audio_port}"]
         vf = ["-vf", f"setfield={std['setfield']}"] if std.get("setfield") else []
@@ -4670,7 +4670,7 @@ class ProgramFeed:
                "-r", f"{std['num']}/{std['den']}", "-i", "pipe:0"]
         if need_audio:
             # ffmpeg 8은 소리 입력을 기본 5초만큼 모아야 열려 미리보기가 늦는다
-            cmd += ["-probesize", "32",
+            cmd += ["-probesize", "32", "-analyzeduration", "0",
                     "-f", "s16le", "-ar", str(AUDIO_RATE), "-ac", "2",
                     "-i", f"tcp://127.0.0.1:{self.audio_port}"]
         cmd += ["-vf", ",".join(vf), *enc_args]
@@ -5043,7 +5043,7 @@ class MonitorOut:
                 "-s", f"{std['w']}x{std['h']}",
                 "-r", f"{std['num']}/{std['den']}", "-i", "pipe:0",
                 # ffmpeg 8은 소리 입력을 기본 5초만큼 모아야 열린다 (ProgramOut과 같은 이유)
-                "-probesize", "32",
+                "-probesize", "32", "-analyzeduration", "0",
                 "-f", "s16le", "-ar", str(AUDIO_RATE), "-ac", "2",
                 "-i", f"tcp://127.0.0.1:{self.audio_port}"]
         vf = ["-vf", f"setfield={std['setfield']}"] if std.get("setfield") else []
