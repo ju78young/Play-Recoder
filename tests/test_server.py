@@ -481,7 +481,7 @@ def test_record_layout_and_thumbnail_markup():
     assert vcr_order == sorted(vcr_order)
     assert 'class="vcrrow vcr-transport"' in html
     assert 'class="vcrrow vcr-deck"' in html
-    assert "#pagePlay .vcr-transport{grid-template-columns:repeat(6" in html
+    assert "#pagePlay .vcr-transport{grid-template-columns:repeat(7" in html
     assert "#pagePlay .vcr-deck{grid-template-columns:repeat(6" in html
     # 목록 항목 선택 후 스킵하면 재생에서 제외 (다시 선택해 스킵하면 해제)
     assert "let selected = -1" in html
@@ -814,9 +814,9 @@ def _index_html():
     return (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
 
 
-def test_app_version_is_2_1_0():
-    assert server.APP_VERSION == "2.1.0"
-    assert 'PLAYRECODER_VERSION", "2.1.0"' in (
+def test_app_version_is_2_1_1():
+    assert server.APP_VERSION == "2.1.1"
+    assert 'PLAYRECODER_VERSION", "2.1.1"' in (
         Path(server.BASE) / "server.py").read_text(encoding="utf-8")
 
 
@@ -889,11 +889,13 @@ def test_v182_seek_buttons_do_not_restart_and_jog_is_gone():
 def test_v182_standby_button_and_ready_label():
     html = _index_html()
     play = _section(html, 'id="pagePlay"', 'id="pageRec"')
-    assert 'id="btnStandby"' not in play  # v2.0.7 상단 스탠바이 표시 제거
+    # v2.1.1: 스탠바이 버튼은 미리보기 밑 VCR 조작부(재생 옆)에 있다
+    assert 'id="btnStandby"' in play
+    assert play.index('id="btnPlay"') < play.index('id="btnStandby"') < play.index('id="btnStop"')
     assert "재생 준비중" in html
     assert "cueStandby(i);" in html
     assert '<span class="st standby">⏸ 준비중</span>' in html
-    assert 'tag.textContent = on ? "⏸ 재생 준비중 · "' in html
+    assert 'tag.textContent = on ? "⏸ 스탠바이 · "' in html
     # 영상 위에는 남은 시간만 (총 길이는 아래 시간줄에)
     assert '남은 시간 <b id="remainBig">' in play
     assert 'id="durBig"' not in html
@@ -1091,7 +1093,7 @@ def test_v183_play_preview_16_9_and_big_vcr():
     # VCR 버튼은 58px로 크게, 두 줄 6+5 균형
     assert "#pagePlay .vcrrow>button,#pagePlay .vcrrow>select{height:58px;min-height:58px" in html
     assert "#pagePlay .vcr-deck{grid-template-columns:repeat(5,minmax(0,1fr))}" in html
-    assert "#pagePlay .vcr-transport{grid-template-columns:repeat(6,minmax(0,1fr))}" in html
+    assert "#pagePlay .vcr-transport{grid-template-columns:repeat(7,minmax(0,1fr))}" in html
     assert "#pagePlay .vcr{padding:14px;gap:10px;margin-top:12px}" in html
 
 
@@ -4020,7 +4022,7 @@ def test_v207_feedback_ui():
     play = _section(html, 'id="pagePlay"', 'id="pageRec"')
     rec = _section(html, 'id="pageRec"', 'id="pageSettings"')
     hyper = _section(html, 'id="pageHyper"', '<div id="ctxMenu"')
-    assert 'id="btnStandby"' not in html and "● 스탠바이 중" not in html
+    assert "● 스탠바이 중" not in html  # v2.1.1 버튼은 VCR 조작부에 따로 있음
     assert 'id="btnHyperLoad"' in play and 'id="hdModal"' in html
     assert "function loadHyperClips(deck, el)" in html
     assert "function addHyperClipToPlaylist(deck, name)" in html
@@ -4098,3 +4100,13 @@ def test_v210_single_engine_preview_view_and_cueitem():
         {"port": 3, "role": "none", "device": "C"},
         {"port": 4, "role": "passthrough_out", "device": "D"}]}
     assert server.role_port(s2, "passthrough_out") == 4
+
+
+def test_v211_standby_button_puts_selected_still_on_pgm():
+    """스탠바이 버튼: 선택 항목 첫 화면을 PGM에 대기, 재생하면 시작."""
+    html = _index_html()
+    assert 'id="btnStandby"' in html and "⏸ 스탠바이" in html
+    assert "async function standbySelected()" in html
+    assert 'progCmd("standby", { index: i })' in html
+    assert '$("btnStandby").onclick' in html
+    assert "첫 화면이 PGM에 대기 중입니다. 재생을 누르면 시작합니다" in html

@@ -61,6 +61,9 @@
   .vcr button:hover { background:#46598a; }
   .vcr button:active { transform:translateY(1px); }
   .vcr .play { background:#2563eb; font-size:26px; padding:14px 30px; }
+  .vcr .standbybtn { background:#b45309; color:#fff; }
+  .vcr .standbybtn:hover { background:#92400e; }
+  .vcr .standbybtn.on { background:#f59e0b; color:#111827; outline:3px solid #b45309; }
   .vcr .stop { background:#111827; }
   /* 위 줄: 되감기·재생·빨리감기·이전 / 아래 줄: 정지·다음 스킵 크게 */
   .vcrrow { display:flex; gap:10px; width:100%; flex-wrap:wrap; }
@@ -989,7 +992,7 @@
   #pagePlay .vcr .lbl{width:100%;font-size:13px;font-weight:800;color:#65717f;margin:0}
   #pagePlay .vcr .lblsub{font-weight:700;color:#8aa3c2}
   #pagePlay .vcrrow{display:grid;gap:8px;width:100%}
-  #pagePlay .vcr-transport{grid-template-columns:repeat(6,minmax(0,1fr))}
+  #pagePlay .vcr-transport{grid-template-columns:repeat(7,minmax(0,1fr))}
   #pagePlay .vcr-deck{grid-template-columns:repeat(6,minmax(0,1fr))}
   #pagePlay .vcrrow>button,#pagePlay .vcrrow>select{width:100%;min-width:0;height:52px;
     min-height:52px;font-size:15px;font-weight:800;padding:0 3px;border-radius:9px;
@@ -1285,7 +1288,10 @@
   #pagePlay .vcrrow{gap:5px}
   #pagePlay .vcrrow>button,#pagePlay .vcrrow>select{height:46px;min-height:46px;
     font-size:13.5px;letter-spacing:-.3px;padding:0 2px}
-  #pagePlay .vcr-transport{grid-template-columns:minmax(0,.84fr) minmax(0,1fr) minmax(0,1.24fr) minmax(0,.84fr) minmax(0,1fr) minmax(0,.84fr)}
+  #pagePlay .vcr-transport{grid-template-columns:minmax(0,.8fr) minmax(0,.95fr) minmax(0,1.15fr) minmax(0,1.05fr) minmax(0,.8fr) minmax(0,.95fr) minmax(0,.8fr)}
+  #pagePlay .vcr-transport>.standbybtn{background:#b45309;color:#fff;border-color:#92400e;font-size:14px}
+  #pagePlay .vcr-transport>.standbybtn:hover{background:#92400e}
+  #pagePlay .vcr-transport>.standbybtn.on{background:#f59e0b;color:#111827;outline:3px solid #b45309}
   #pagePlay .vcr-deck{grid-template-columns:repeat(5,minmax(0,1fr))}
   #pagePlay .vcr-transport>.play{font-size:15px}
   #pagePlay .vcr-transport>.stop{font-size:14px}
@@ -1575,6 +1581,7 @@
           <button id="btnPrev" title="이전 파일 (재생 제외된 항목은 건너뜁니다)">⏮ 이전</button>
           <button id="btnRew" title="되감기 10초">◀◀ -10초</button>
           <button class="play" id="btnPlay" title="재생 / 일시정지">▶ 재생</button>
+          <button class="standbybtn" id="btnStandby" title="선택한 항목의 첫 화면 스틸을 PGM에 올려 놓고 대기합니다. 재생(또는 스페이스바)을 누르면 그 자리에서 시작합니다.">⏸ 스탠바이</button>
           <button class="stop" id="btnStop" title="정지">■ 정지</button>
           <button id="btnFf" title="빨리감기 10초">+10초 ▶▶</button>
           <button id="btnSkip" title="다음 파일로 (재생 제외된 항목은 건너뜁니다 · 멈춤 항목은 끝 화면에서 멈춤)">⏭ 다음</button>
@@ -2559,7 +2566,7 @@ function render(){
         x.classList.toggle("selected", Number(x.dataset.i) === selected));
       msg((i + 1) + "번 " + it.name + " 선택됨 · " + (isExcluded(it)
         ? "'제외 / 해제'를 누르면 제외가 풀립니다."
-        : "'제외 / 해제'를 누르면 재생에서 제외됩니다."));
+        : "⏸ 스탠바이를 누르면 PGM에 첫 화면이 대기하고, 재생을 누르면 시작합니다."));
     });
     li.addEventListener("dblclick", () => {
       /* 송출 중에는 더블클릭해도 곧바로 송출(PGM)하지 않고 PVW에만
@@ -2894,8 +2901,36 @@ function renderStandbyTag(){
   if (!tag) return;
   const on = standbyIdx >= 0 && standbyIdx === current && items[standbyIdx];
   tag.classList.toggle("on", !!on);
-  tag.textContent = on ? "⏸ 재생 준비중 · " + items[standbyIdx].name : "";
+  tag.textContent = on ? "⏸ 스탠바이 · " + items[standbyIdx].name : "";
+  const sb = $("btnStandby");
+  if (sb) sb.classList.toggle("on", !!on);
 }
+/* 스탠바이 버튼: 선택 항목 첫 화면 스틸을 PGM에 올려 놓고 대기.
+   송출 중이면 서버 standby 명령으로 PGM 출력 자체를 첫 화면 스틸로 바꾸고,
+   재생/스페이스바를 누르면 그 항목이 처음부터 시작된다. */
+async function standbySelected(){
+  let i = (selected >= 0 && items[selected] && !isExcluded(items[selected]))
+    ? selected : (current >= 0 && cur() && !isExcluded(cur())) ? current
+    : playableFrom(0, 1);
+  if (i < 0 || !items[i]) {
+    msg(items.length ? "스탠바이할 항목이 없습니다. 제외를 해제해 주세요."
+                     : "먼저 플레이리스트에 파일을 넣어 주세요.");
+    return;
+  }
+  selected = i;
+  if (progState.onair) {
+    const r = await progCmd("standby", { index: i });
+    if (r && r.ok) {
+      standbyIdx = i; current = i; render();
+      msg("⏸ 스탠바이: " + (i + 1) + "번 " + items[i].name
+          + " 첫 화면이 PGM에 대기 중입니다. 재생을 누르면 시작합니다.");
+    } else if (r && r.message) { msg(r.message); showAlert("⚠ " + r.message); }
+    pollProgram();
+    return;
+  }
+  cueStandby(i, "⏸ 스탠바이:");
+}
+if ($("btnStandby")) $("btnStandby").onclick = () => standbySelected();
 /* 재생 제외/해제: 그 항목에서만, 명시적으로 부를 때만 바뀐다
    (플레이리스트의 '제외 / 해제' 버튼·우클릭 메뉴). 다음/이전은 이 값을 건드리지 않는다. */
 function toggleExcludeAt(i){
