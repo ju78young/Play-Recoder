@@ -5104,7 +5104,11 @@ async function refreshPlaylists(){
       const b = document.createElement("button");
       b.type = "button"; b.textContent = "📋 " + n;
       b.title = "저장 목록 '" + n + "' 불러오기";
-      b.onclick = () => loadPlaylistByName(n);
+      b.onclick = () => {
+        if (confirm("저장 목록 '" + n + "'으로 플레이리스트를 바꿀까요?\n지금 목록은 교체됩니다.")) {
+          loadPlaylistByName(n);
+        }
+      };
       quick.appendChild(b);
     });
   }

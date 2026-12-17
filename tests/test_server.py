@@ -814,9 +814,9 @@ def _index_html():
     return (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
 
 
-def test_app_version_is_2_1_4():
-    assert server.APP_VERSION == "2.1.4"
-    assert 'PLAYRECODER_VERSION", "2.1.4"' in (
+def test_app_version_is_2_1_5():
+    assert server.APP_VERSION == "2.1.5"
+    assert 'PLAYRECODER_VERSION", "2.1.5"' in (
         Path(server.BASE) / "server.py").read_text(encoding="utf-8")
 
 
@@ -4328,4 +4328,7 @@ def test_v212_saved_playlist_quick_buttons_top_left():
     assert html.index("<h2>플레이리스트</h2>") < html.index('id="plQuick"') < html.index('id="codecBadge"')
     assert "d.playlists.slice(0, 2)" in html
     assert "loadPlaylistByName(n)" in html
+    # 빠른 버튼은 확인 창을 거쳐야 교체된다 (실수 클릭 방지)
+    assert 'confirm("저장 목록' in html
+    assert "지금 목록은 교체됩니다" in html
 
