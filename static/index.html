@@ -1566,6 +1566,7 @@
   <button id="tabPlay" class="on">▶ 재생</button>
   <button id="tabRec">● 녹화</button>
   <button id="tabHyper">⏺ 하이퍼덱</button>
+  <button id="tabXdcam">⏏ 소니 XDCAM</button>
   <button id="tabSettings">⚙ 설정</button>
 </div>
 <main class="tabpage on" id="pagePlay">
@@ -2200,6 +2201,67 @@
         <div class="note">파일 목록 새로고침을 누르면 하이퍼덱 안 파일이 보입니다.</div>
       </div>
     </div>
+    </div>
+    </div>
+  </section>
+</main>
+
+<main class="tabpage" id="pageXdcam">
+  <section class="hyperwrap">
+    <div class="hyper-layout">
+    <div class="hyper-prevcol" aria-label="소니 XDCAM 연결과 백업">
+      <div class="card">
+        <h2><span class="chbadge">소니 XDCAM</span><span class="connpill" id="xdConn">연결 안 됨</span>
+          <span class="note" id="xdClipCount" style="margin:0"></span></h2>
+        <div class="note">PDW-HD1500 / PDW-F1600을 기가비트 허브에 연결하세요.
+          XDCAM은 네트워크로 재생 조작이 안 돼서, 디스크 안 클립을 FTP로
+          가져와 메인 플레이리스트(1번 출력)에서 재생합니다.
+          디스크가 들어 있고 <b>정지 상태</b>여야 연결됩니다.</div>
+        <label class="f">IP 주소</label>
+        <input type="text" class="full" id="xdIp" value="192.168.100.13" autocomplete="off">
+        <label class="f">모델</label>
+        <select id="xdModel" class="full">
+          <option value="pdw-hd1500">PDW-HD1500</option>
+          <option value="pdw-f1600">PDW-F1600</option>
+        </select>
+        <label class="f">FTP 아이디</label>
+        <input type="text" class="full" id="xdUser" value="admin" autocomplete="off">
+        <label class="f">FTP 비밀번호 (비우면 모델명)</label>
+        <input type="password" class="full" id="xdPassword" placeholder="비우면 pdw-hd1500 / pdw-f1600" autocomplete="off">
+        <div class="row" style="margin-top:10px">
+          <button id="btnXdConnect" style="flex:2">연결</button>
+          <button id="btnXdDisconnect" style="flex:1;background:#475569">해제</button>
+        </div>
+        <div class="note" id="xdError"></div>
+      </div>
+      <div class="card">
+        <h2>💾 백업하기</h2>
+        <div class="note">디스크 안 클립 전체를 아래 폴더로 복사합니다.
+          이미 같은 파일이 있으면 건너뛰므로, 중단됐다가 다시 눌러도
+          이어서 백업됩니다.</div>
+        <label class="f">백업 폴더 (비우면 xdcam_backup 폴더)</label>
+        <input type="text" class="full" id="xdBackupFolder" placeholder="예: D:\XDCAM백업">
+        <button class="wide" id="btnXdBackup">💾 디스크 전체 백업하기</button>
+        <label class="f">디스크로 보내기 — 이 PC의 HD422 MXF 경로</label>
+        <input type="text" class="full" id="xdUploadPath" placeholder="예: D:\영상\C0001.MXF">
+        <button class="wide" id="btnXdUpload" style="background:#475569">📤 디스크로 보내기 (HD422 MXF만)</button>
+        <div id="xdJobs"></div>
+      </div>
+    </div>
+    <div class="hyper-side" aria-label="소니 XDCAM 클립 목록">
+      <div class="card">
+        <div class="row" style="align-items:center">
+          <b>디스크 클립 목록</b>
+          <button id="btnXdClips" style="margin-left:auto">목록 새로고침</button>
+        </div>
+        <div class="note">[가져오기]를 누르면 PC로 복사한 뒤 메인 플레이리스트에
+          자동으로 들어갑니다. 1번 출력으로 그대로 재생됩니다.</div>
+        <label class="f">가져온 파일 저장 폴더 (비우면 recordings 폴더)</label>
+        <input type="text" class="full" id="xdDownloadFolder" placeholder="예: D:\XDCAM">
+        <div class="hdcliplist tiles" id="xdClipList" style="margin-top:10px">
+          <div class="note">연결하면 디스크 클립 목록이 여기 보입니다.</div>
+        </div>
+      </div>
     </div>
     </div>
   </section>
@@ -4996,12 +5058,15 @@ function showTab(name){
   $("pagePlay").classList.toggle("on", name === "play");
   $("pageRec").classList.toggle("on", name === "rec");
   $("pageHyper").classList.toggle("on", name === "hyper");
+  $("pageXdcam").classList.toggle("on", name === "xdcam");
   $("pageSettings").classList.toggle("on", name === "settings");
   $("tabPlay").classList.toggle("on", name === "play");
   $("tabRec").classList.toggle("on", name === "rec");
   $("tabHyper").classList.toggle("on", name === "hyper");
+  $("tabXdcam").classList.toggle("on", name === "xdcam");
   $("tabSettings").classList.toggle("on", name === "settings");
   if (name === "hyper") { pollHyperDeck(); enterHyperTab(); }
+  if (name === "xdcam") { pollXdcam(); loadXdcamClips(); }
   else leaveHyperTab();
   if (name === "play") {
     /* 재생 탭에 들어오면: 화면 없이도 1·3번 송출은 켜 둔다 (앱이 켜져 있는 동안 상시 송출) */
@@ -5014,6 +5079,7 @@ function showTab(name){
 $("tabPlay").onclick = () => showTab("play");
 $("tabRec").onclick = () => showTab("rec");
 $("tabHyper").onclick = () => showTab("hyper");
+$("tabXdcam").onclick = () => showTab("xdcam");
 $("tabSettings").onclick = () => showTab("settings");
 
 /* 플레이리스트 저장/불러오기 */
@@ -5085,6 +5151,11 @@ async function loadSettings(){
   if (d.hyperdeck2_ip) $("hdIp2").value = d.hyperdeck2_ip;
   if (d.hyperdeck_download_folder)
     $("hdDownloadFolder").value = d.hyperdeck_download_folder;
+  if (d.xdcam_ip) $("xdIp").value = d.xdcam_ip;
+  if (d.xdcam_model) $("xdModel").value = d.xdcam_model;
+  if (d.xdcam_user) $("xdUser").value = d.xdcam_user;
+  if (d.xdcam_download_folder) $("xdDownloadFolder").value = d.xdcam_download_folder;
+  if (d.xdcam_backup_folder) $("xdBackupFolder").value = d.xdcam_backup_folder;
   [1, 2].forEach(i => {
     $("hyperTogether" + i).checked = !!d["hyperdeck" + i + "_record_together"];
     setHyperPreviewChannel(i, d["hyperdeck" + i + "_preview_channel"] || i, false);
@@ -5955,6 +6026,129 @@ $("hdModal").addEventListener("click", e => {
 setInterval(() => {
   if ($("pageHyper").classList.contains("on")) pollHyperDeck();
 }, 1000);
+
+/* 소니 XDCAM 탭: FTP로 클립 가져오기·디스크 전체 백업·디스크로 보내기.
+   가져온 클립은 메인 플레이리스트에 자동으로 들어가 1번 출력으로 나간다. */
+const xdAddedResults = new Set();
+function updateXdcamUI(d){
+  if (!d || !d.xdcam) return;
+  const st = d.xdcam;
+  const pill = $("xdConn");
+  pill.textContent = st.connected ? "연결됨" : "연결 안 됨";
+  pill.classList.toggle("on", !!st.connected);
+  $("xdClipCount").textContent = st.clip_count != null
+    ? "클립 " + st.clip_count + "개" : "";
+  if (st.error) $("xdError").innerHTML =
+    '<span class="warn">' + escHtml(st.error) + "</span>";
+  const jobs = d.xdcam_jobs || [];
+  $("xdJobs").innerHTML = jobs.slice().reverse().map(j =>
+    '<div style="margin-top:14px"><div style="font-size:16px;font-weight:700">' +
+    (j.direction === "backup" ? "💾 백업하기" :
+     j.direction === "upload" ? "📤 디스크로 보내기" : "📥 가져오기") +
+    " · " + escHtml(j.name) + " · " + escHtml(j.phase) + " " + j.progress + "%" +
+    (j.error ? ' <span class="warn">' + escHtml(j.error) + "</span>" : "") +
+    (j.result && j.state === "완료" ? " · " + escHtml(j.result) : "") +
+    '</div><div class="xferbar"><div style="width:' + j.progress + '%"></div></div></div>'
+  ).join("");
+  /* 가져오기가 끝나면 메인 플레이리스트에 바로 넣는다 */
+  jobs.filter(j => j.direction === "download" && j.state === "완료" && j.result)
+      .forEach(j => {
+        if (xdAddedResults.has(j.result)) return;
+        if (items.some(it => it.path === j.result)) { xdAddedResults.add(j.result); return; }
+        xdAddedResults.add(j.result);
+        fetch("/api/probe?path=" + encodeURIComponent(j.result))
+          .then(r => r.json())
+          .then(info => {
+            if (!info || !info.path) return;
+            items.push(info);
+            selected = items.length - 1;
+            render();
+            msg("XDCAM에서 가져온 '" + info.name + "'을 플레이리스트에 넣었습니다.");
+          }).catch(() => {});
+      });
+}
+async function pollXdcam(){
+  try {
+    const r = await fetch("/api/xdcam/status");
+    updateXdcamUI(await r.json());
+  } catch(e) {}
+}
+async function xdPost(path, body){
+  const r = await fetch(path, { method:"POST",
+    headers:{"Content-Type":"application/json"}, body:JSON.stringify(body) });
+  const d = await r.json();
+  updateXdcamUI(d);
+  return d;
+}
+async function loadXdcamClips(){
+  const el = $("xdClipList");
+  el.innerHTML = '<div class="note">XDCAM 클립 목록을 가져오는 중…</div>';
+  try {
+    const r = await fetch("/api/xdcam/files");
+    const d = await r.json();
+    updateXdcamUI(d);
+    if (!d.ok) {
+      el.innerHTML = '<div class="note"><span class="warn">' +
+        escHtml(d.message || "목록을 가져오지 못했습니다. 연결을 확인하세요.") + "</span></div>";
+      return;
+    }
+    const files = d.files || [];
+    if (!files.length) {
+      el.innerHTML = '<div class="note">디스크에 클립이 없습니다.</div>';
+      return;
+    }
+    el.innerHTML = files.map(f =>
+      '<div class="hdclip"><div class="hdthumb">▶</div><div class="meta"><div class="name">' +
+      escHtml(f.name) + '</div><div class="sub">XDCAM · ' + fmtBytes(f.size) +
+      '</div></div><div class="hdclipbtns">' +
+      '<button data-xd-download="' + escHtml(f.name) + '">가져오기</button>' +
+      "</div></div>"
+    ).join("");
+    el.querySelectorAll("[data-xd-download]").forEach(btn => {
+      btn.onclick = async () => {
+        msg("XDCAM '" + btn.dataset.xdDownload + "'을 가져오는 중입니다. 다 받으면 플레이리스트에 자동으로 들어갑니다.");
+        const res = await xdPost("/api/xdcam/download",
+          { name:btn.dataset.xdDownload,
+            folder:$("xdDownloadFolder").value.trim() });
+        if (!res.ok) $("xdError").innerHTML =
+          '<span class="warn">' + escHtml(res.message) + "</span>";
+        pollXdcam();
+      };
+    });
+  } catch(e) {
+    el.innerHTML = '<div class="note"><span class="warn">목록을 가져오지 못했습니다.</span></div>';
+  }
+}
+$("btnXdConnect").onclick = async () => {
+  $("xdError").textContent = "연결 중…";
+  const d = await xdPost("/api/xdcam/connect",
+    { ip:$("xdIp").value.trim(), model:$("xdModel").value,
+      user:$("xdUser").value.trim(), password:$("xdPassword").value });
+  if (!d.ok) $("xdError").innerHTML =
+    '<span class="warn">' + escHtml(d.message) + "</span>";
+  else { $("xdError").textContent = d.message; loadXdcamClips(); }
+};
+$("btnXdDisconnect").onclick = () => xdPost("/api/xdcam/disconnect", {});
+$("btnXdClips").onclick = loadXdcamClips;
+$("btnXdBackup").onclick = async () => {
+  const d = await xdPost("/api/xdcam/backup",
+    { folder:$("xdBackupFolder").value.trim() });
+  if (!d.ok) $("xdError").innerHTML =
+    '<span class="warn">' + escHtml(d.message) + "</span>";
+  else msg(d.message);
+  pollXdcam();
+};
+$("btnXdUpload").onclick = async () => {
+  const d = await xdPost("/api/xdcam/upload",
+    { path:$("xdUploadPath").value.trim() });
+  if (!d.ok) $("xdError").innerHTML =
+    '<span class="warn">' + escHtml(d.message) + "</span>";
+  pollXdcam();
+};
+setInterval(() => {
+  if ($("pageXdcam").classList.contains("on")) pollXdcam();
+}, 1000);
+
 
 /* 하이퍼덱 미리보기: 하이퍼덱 VCR OUT → 덱링크 CH1/CH2 입력을 그대로 본다.
    녹화 탭 미리보기와 같은 입력이라, 녹화 중이 아닐 때는 한쪽만 연다. */

@@ -64,7 +64,7 @@ DATA_DIR = user_data_dir()
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.1.3")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.1.4")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -5830,6 +5830,12 @@ class Handler(BaseHTTPRequestHandler):
             self._json(UPDATER.status())
         elif u.path == "/api/hyperdeck/status":
             self._json(HYPERDECKS.status())
+        elif u.path == "/api/xdcam/status":
+            self._json(XDCAM.status())
+        elif u.path == "/api/xdcam/files":
+            ok, msg, files = XDCAM.list_files()
+            self._json({"ok": ok, "message": msg, "files": files,
+                        **XDCAM.status()})
         elif u.path == "/api/hyperdeck/files":
             try:
                 deck = int(q.get("deck", ["1"])[0])
@@ -6419,6 +6425,36 @@ class Handler(BaseHTTPRequestHandler):
                 d.get("deck", 1), d.get("name", ""), folder)
             self._json({"ok": ok, "message": msg, "job": job,
                         **HYPERDECKS.status()})
+        elif u.path == "/api/xdcam/connect":
+            d = self._body_json()
+            ok, msg = XDCAM.connect(d.get("ip", ""), d.get("model", ""),
+                                    d.get("user", ""), d.get("password", ""))
+            self._json({"ok": ok, "message": msg, **XDCAM.status()})
+        elif u.path == "/api/xdcam/disconnect":
+            self._body_json()
+            ok, msg = XDCAM.disconnect()
+            self._json({"ok": ok, "message": msg, **XDCAM.status()})
+        elif u.path == "/api/xdcam/download":
+            d = self._body_json()
+            folder = (d.get("folder") or "").strip()
+            if folder:
+                save_settings({"xdcam_download_folder": folder})
+            ok, msg, job = XDCAM.start_download(d.get("name", ""), folder)
+            self._json({"ok": ok, "message": msg, "job": job,
+                        **XDCAM.status()})
+        elif u.path == "/api/xdcam/backup":
+            d = self._body_json()
+            folder = (d.get("folder") or "").strip()
+            if folder:
+                save_settings({"xdcam_backup_folder": folder})
+            ok, msg, job = XDCAM.start_backup(folder)
+            self._json({"ok": ok, "message": msg, "job": job,
+                        **XDCAM.status()})
+        elif u.path == "/api/xdcam/upload":
+            d = self._body_json()
+            ok, msg, job = XDCAM.start_upload(d.get("path", ""))
+            self._json({"ok": ok, "message": msg, "job": job,
+                        **XDCAM.status()})
         elif u.path == "/api/update/check":
             self._body_json()
             UPDATER.check_async(force=True)
@@ -6820,6 +6856,11 @@ DEFAULT_SETTINGS = {
     "hyperdeck2_record_together": False,  # CH2 녹화 시작 때 하이퍼덱 2도 같이 녹화
     "hyperdeck1_preview_channel": 2,      # 하이퍼덱 1 미리보기로 볼 덱링크 입력 채널
     "hyperdeck2_preview_channel": 2,      # 하이퍼덱 2 미리보기로 볼 덱링크 입력 채널
+    "xdcam_ip": "192.168.100.13",         # 소니 XDCAM(PDW-HD1500/F1600) IP
+    "xdcam_model": "pdw-hd1500",          # 모델 (FTP 기본 비밀번호가 모델명)
+    "xdcam_user": "admin",                # FTP 아이디 (기본 admin)
+    "xdcam_download_folder": "",          # XDCAM에서 가져온 파일 저장 폴더
+    "xdcam_backup_folder": "",            # XDCAM 디스크 전체 백업 폴더
 }
 
 
@@ -7808,6 +7849,347 @@ class HyperDeckManager:
 
 
 HYPERDECKS = HyperDeckManager()
+
+# --- 소니 XDCAM (PDW-HD1500/F1600) FTP 가져오기·백업 -----------------------
+# XDCAM은 네트워크로 재생/녹화 조작이 안 된다(조작은 본체·RS-422).
+# 기가비트 랜 FTP로 디스크 안 HD422 MXF 클립을 PC로 가져와(복사) 메인
+# 플레이리스트(1번 출력)에서 재생하는 방식이다. FTP 기본 아이디는 admin,
+# 기본 비밀번호는 모델명(pdw-hd1500 / pdw-f1600). 디스크가 들어 있고
+# 정지 상태여야 로그인된다.
+XDCAM_FTP_PORT = int(os.environ.get("PLAYRECODER_XDCAM_FTP_PORT", "21"))
+XDCAM_MODELS = ("pdw-hd1500", "pdw-f1600")
+
+
+class XdcamManager:
+    """소니 XDCAM 1대: FTP 연결·클립 목록·가져오기·전체 백업·보내기."""
+
+    def __init__(self):
+        self.connected = False
+        self.ip = ""
+        self.model = "pdw-hd1500"
+        self.user = "admin"
+        self._password = ""        # 메모리에만 둔다 (설정 파일에 저장 안 함)
+        self.error = ""
+        self.clip_count = None
+        self.jobs = []
+        self.jobs_lock = threading.Lock()
+        self._job_seq = 0
+
+    def status(self):
+        with self.jobs_lock:
+            jobs = [dict(j) for j in self.jobs[-10:]]
+        return {"xdcam": {"connected": self.connected, "ip": self.ip,
+                          "model": self.model, "user": self.user,
+                          "error": self.error,
+                          "clip_count": self.clip_count},
+                "xdcam_jobs": jobs}
+
+    def _credentials(self):
+        """(아이디, 비밀번호). 비밀번호를 비우면 모델명이 기본값이다."""
+        return (self.user or "admin"), (self._password or self.model)
+
+    def _apply_settings(self):
+        st = load_settings()
+        self.ip = str(st.get("xdcam_ip") or "").strip()
+        model = str(st.get("xdcam_model") or "pdw-hd1500").strip().lower()
+        self.model = model if model in XDCAM_MODELS else "pdw-hd1500"
+        self.user = str(st.get("xdcam_user") or "admin").strip() or "admin"
+
+    def _ftp(self):
+        if not self.ip:
+            self._apply_settings()
+        host, port = parse_hyperdeck_host(self.ip)
+        if not host:
+            raise ConnectionError("XDCAM IP가 없습니다. 먼저 IP를 넣고 연결하세요.")
+        if port == HYPERDECK_CONTROL_PORT:
+            port = XDCAM_FTP_PORT
+        ftp = ftplib.FTP()
+        ftp.connect(host, port, timeout=10)
+        user, password = self._credentials()
+        ftp.login(user, password)
+        ftp.set_pasv(True)
+        return ftp
+
+    @staticmethod
+    def _close(ftp):
+        try:
+            ftp.quit()
+        except Exception:
+            try:
+                ftp.close()
+            except Exception:
+                pass
+
+    def _list_clips(self, ftp):
+        """디스크 Clip 폴더의 MXF 목록 [{name, size, path}]."""
+        for folder in ("Clip", "/Clip", ""):
+            try:
+                if folder:
+                    ftp.cwd(folder)
+            except Exception:
+                continue
+            files = []
+            try:
+                for name, facts in ftp.mlsd():
+                    base = Path(name).name
+                    if facts.get("type") == "dir":
+                        continue
+                    if Path(base).suffix.lower() == ".mxf":
+                        files.append({"name": base,
+                                      "size": int(facts.get("size") or 0),
+                                      "path": f"{folder}/{base}" if folder
+                                              else base})
+            except Exception:
+                files = []
+                for name in ftp.nlst():
+                    base = Path(name).name
+                    if Path(base).suffix.lower() != ".mxf":
+                        continue
+                    size = 0
+                    try:
+                        size = ftp.size(name) or 0
+                    except Exception:
+                        pass
+                    files.append({"name": base, "size": size,
+                                  "path": f"{folder}/{base}" if folder
+                                          else base})
+            if files or folder == "":
+                files.sort(key=lambda x: x["name"])
+                return files
+        return []
+
+    def connect(self, ip, model="", user="", password=""):
+        ip = (ip or "").strip()
+        if not ip:
+            return False, "XDCAM IP를 넣어 주세요."
+        self.ip = ip
+        model = (model or "").strip().lower()
+        if model in XDCAM_MODELS:
+            self.model = model
+        self.user = (user or "").strip() or "admin"
+        self._password = password or ""
+        try:
+            ftp = self._ftp()
+            try:
+                clips = self._list_clips(ftp)
+            finally:
+                self._close(ftp)
+        except Exception as e:
+            self.connected = False
+            self.error = (f"XDCAM 연결 실패: {e} "
+                          "(디스크가 들어 있고 정지 상태인지, IP·비밀번호를 확인하세요)")
+            return False, self.error
+        self.connected = True
+        self.error = ""
+        self.clip_count = len(clips)
+        save_settings({"xdcam_ip": self.ip, "xdcam_model": self.model,
+                       "xdcam_user": self.user})
+        return True, f"XDCAM에 연결했습니다. 클립 {len(clips)}개가 있습니다."
+
+    def disconnect(self):
+        self.connected = False
+        self.clip_count = None
+        self.error = ""
+        return True, "XDCAM 연결을 해제했습니다."
+
+    def _ensure(self):
+        if self.connected:
+            return ""
+        if not self.ip:
+            self._apply_settings()
+        ok, msg = self.connect(self.ip, self.model, self.user, self._password)
+        return "" if ok else msg
+
+    def list_files(self):
+        err = self._ensure()
+        if err:
+            return False, err, []
+        try:
+            ftp = self._ftp()
+            try:
+                files = self._list_clips(ftp)
+            finally:
+                self._close(ftp)
+        except Exception as e:
+            self.connected = False
+            self.error = f"클립 목록 조회 실패: {e}"
+            return False, self.error, []
+        self.clip_count = len(files)
+        return True, f"XDCAM 클립 {len(files)}개", files
+
+    # -- 전송 작업 -----------------------------------------------------------
+    def _new_job(self, direction, name):
+        with self.jobs_lock:
+            self._job_seq += 1
+            job = {"id": self._job_seq, "direction": direction, "name": name,
+                   "phase": "준비 중", "progress": 0, "state": "진행 중",
+                   "error": "", "result": ""}
+            self.jobs.append(job)
+            self.jobs = self.jobs[-20:]
+            return job
+
+    def _update_job(self, job, **kw):
+        with self.jobs_lock:
+            job.update(kw)
+
+    @staticmethod
+    def _dest_dir(folder, default_name):
+        dest = Path(folder or "").expanduser() if folder else BASE / default_name
+        if not dest.is_absolute():
+            dest = BASE / dest
+        return dest
+
+    def _fetch_one(self, ftp, clip, dest, on_bytes):
+        """클립 하나를 임시 이름으로 받아 최종 이름으로 바꾼다."""
+        tmp = dest.parent / (".part_" + dest.name)
+        got = [0]
+        with open(tmp, "wb") as f:
+            def _cb(chunk):
+                f.write(chunk)
+                got[0] += len(chunk)
+                on_bytes(len(chunk))
+            ftp.retrbinary(f"RETR {clip['path']}", _cb, blocksize=262144)
+        os.replace(tmp, dest)
+        return got[0]
+
+    def start_download(self, name, folder=""):
+        base = Path(name or "").name
+        if not base:
+            return False, "가져올 클립을 고르세요.", None
+        err = self._ensure()
+        if err:
+            return False, err, None
+        dest_dir = self._dest_dir(folder, "recordings")
+        job = self._new_job("download", base)
+        threading.Thread(target=self._download_worker,
+                         args=(base, dest_dir, job), daemon=True).start()
+        return True, f"XDCAM에서 {base} 가져옵니다.", dict(job)
+
+    def _download_worker(self, name, dest_dir, job):
+        tmp = None
+        try:
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            stem, suffix = Path(name).stem, Path(name).suffix
+            dest = dest_dir / name
+            counter = 2
+            while dest.exists():      # 기존 파일은 덮어쓰지 않는다
+                dest = dest_dir / f"{stem} ({counter}){suffix}"
+                counter += 1
+            tmp = dest_dir / (".part_" + dest.name)
+            self._update_job(job, phase="XDCAM에서 가져오는 중", progress=0,
+                             name=dest.name)
+            ftp = self._ftp()
+            try:
+                clips = {c["name"]: c for c in self._list_clips(ftp)}
+                clip = clips.get(name) or {"name": name, "size": 0,
+                                           "path": f"Clip/{name}"}
+                total = clip["size"]
+                got = [0]
+                def _on(n):
+                    got[0] += n
+                    if total:
+                        self._update_job(
+                            job, progress=min(99, int(got[0] / total * 100)))
+                self._fetch_one(ftp, clip, dest, _on)
+            finally:
+                self._close(ftp)
+            self._update_job(job, phase="가져오기 완료", progress=100,
+                             state="완료", result=str(dest))
+        except Exception as e:
+            try:
+                if tmp is not None and tmp.exists():
+                    tmp.unlink()
+            except OSError:
+                pass
+            self._update_job(job, phase="실패", state="실패", error=str(e))
+
+    def start_backup(self, folder=""):
+        err = self._ensure()
+        if err:
+            return False, err, None
+        dest_dir = self._dest_dir(folder, "xdcam_backup")
+        job = self._new_job("backup", "디스크 전체 백업")
+        threading.Thread(target=self._backup_worker,
+                         args=(dest_dir, job), daemon=True).start()
+        return True, f"XDCAM 디스크 전체를 {dest_dir}에 백업합니다.", dict(job)
+
+    def _backup_worker(self, dest_dir, job):
+        """디스크 클립 전체를 폴더로 복사. 같은 크기 파일은 건너뛴다."""
+        try:
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            ftp = self._ftp()
+            try:
+                clips = self._list_clips(ftp)
+                total = sum(c["size"] for c in clips) or 1
+                done_bytes = [0]
+                copied = skipped = 0
+                for i, clip in enumerate(clips, 1):
+                    dest = dest_dir / clip["name"]
+                    if dest.exists() and clip["size"] and \
+                            dest.stat().st_size == clip["size"]:
+                        skipped += 1
+                        done_bytes[0] += clip["size"]
+                        self._update_job(
+                            job, phase=f"백업 중 {i}/{len(clips)} "
+                                       f"{clip['name']} (이미 있어 건너뜀)",
+                            progress=min(99, int(done_bytes[0] / total * 100)))
+                        continue
+                    self._update_job(
+                        job, phase=f"백업 중 {i}/{len(clips)} {clip['name']}",
+                        progress=min(99, int(done_bytes[0] / total * 100)))
+                    def _on(n):
+                        done_bytes[0] += n
+                        self._update_job(
+                            job, progress=min(99, int(done_bytes[0] / total * 100)))
+                    self._fetch_one(ftp, clip, dest, _on)
+                    copied += 1
+            finally:
+                self._close(ftp)
+            self._update_job(
+                job, phase=f"백업 완료 · 복사 {copied}개 · 건너뜀 {skipped}개",
+                progress=100, state="완료", result=str(dest_dir))
+        except Exception as e:
+            self._update_job(job, phase="실패", state="실패", error=str(e))
+
+    def start_upload(self, path):
+        src = Path(path or "").expanduser()
+        if src.suffix.lower() != ".mxf":
+            return False, "XDCAM 디스크에는 HD422 MXF 파일만 보낼 수 있습니다.", None
+        if not src.is_file():
+            return False, "보낼 파일을 찾을 수 없습니다. PC 경로를 넣어 주세요.", None
+        err = self._ensure()
+        if err:
+            return False, err, None
+        job = self._new_job("upload", src.name)
+        threading.Thread(target=self._upload_worker, args=(src, job),
+                         daemon=True).start()
+        return True, f"{src.name}을 XDCAM 디스크로 보냅니다.", dict(job)
+
+    def _upload_worker(self, src, job):
+        try:
+            total = src.stat().st_size
+            sent = [0]
+            self._update_job(job, phase="XDCAM 디스크로 보내는 중", progress=0)
+            ftp = self._ftp()
+            try:
+                def _cb(chunk):
+                    sent[0] += len(chunk)
+                    if total:
+                        self._update_job(
+                            job, progress=min(99, int(sent[0] / total * 100)))
+                with open(src, "rb") as f:
+                    ftp.storbinary(f"STOR Clip/{src.name}", f,
+                                   blocksize=262144, callback=_cb)
+            finally:
+                self._close(ftp)
+            self._update_job(job, phase="보내기 완료", progress=100,
+                             state="완료", result=src.name)
+        except Exception as e:
+            self._update_job(job, phase="실패", state="실패", error=str(e))
+
+
+XDCAM = XdcamManager()
+
 
 
 def hyperdeck_summary():

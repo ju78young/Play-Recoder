@@ -814,9 +814,9 @@ def _index_html():
     return (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
 
 
-def test_app_version_is_2_1_3():
-    assert server.APP_VERSION == "2.1.3"
-    assert 'PLAYRECODER_VERSION", "2.1.3"' in (
+def test_app_version_is_2_1_4():
+    assert server.APP_VERSION == "2.1.4"
+    assert 'PLAYRECODER_VERSION", "2.1.4"' in (
         Path(server.BASE) / "server.py").read_text(encoding="utf-8")
 
 
@@ -4223,6 +4223,82 @@ def test_v212_lipsync_paired_drop_and_audio_wait():
     threading.Thread(target=_late, daemon=True).start()
     data = dec.take_audio(100, timeout=0.1)
     assert data[:4] == b"\x01\x00\x02\x00" and len(data) == 400
+
+
+def test_v214_xdcam_tab_fetch_and_backup():
+    """소니 XDCAM 탭: FTP 가져오기(플레이리스트 자동 추가)·전체 백업·보내기."""
+    html = _index_html()
+    for token in ("tabXdcam", "pageXdcam", "소니 XDCAM", "btnXdConnect",
+                  "btnXdBackup", "백업하기", "xdClipList", "data-xd-download",
+                  "loadXdcamClips", "pollXdcam", "/api/xdcam/download",
+                  "/api/xdcam/backup", "/api/xdcam/upload",
+                  "pdw-hd1500", "pdw-f1600"):
+        assert token in html, token
+    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    assert '"/api/xdcam/files"' in src and "class XdcamManager" in src
+    assert server.DEFAULT_SETTINGS["xdcam_user"] == "admin"
+    # 비밀번호를 비우면 모델명이 기본값
+    mgr = server.XdcamManager()
+    mgr.model = "pdw-f1600"
+    assert mgr._credentials() == ("admin", "pdw-f1600")
+    mgr._password = "secret"
+    assert mgr._credentials() == ("admin", "secret")
+    # 가짜 FTP로 목록·가져오기·백업(건너뜀)·보내기 확인
+    folder = _tmpdir()
+    data = {"C0001.MXF": b"AAAA", "C0002.MXF": b"BBBBBB"}
+    stored = {}
+    class FakeFTP:
+        def cwd(self, path):
+            assert path in ("Clip", "/Clip")
+            return "250 ok"
+        def mlsd(self):
+            return [(n, {"type": "file", "size": str(len(v))})
+                    for n, v in data.items()]
+        def retrbinary(self, cmd, cb, blocksize=0):
+            cb(data[Path(cmd.split()[-1]).name])
+        def storbinary(self, cmd, f, blocksize=0, callback=None):
+            chunk = f.read()
+            stored[cmd] = chunk
+            if callback:
+                callback(chunk)
+        def quit(self): pass
+        def close(self): pass
+    mgr.connected = True
+    mgr.ip = "127.0.0.1"
+    mgr._ftp = lambda: FakeFTP()
+    try:
+        ok, msg, files = mgr.list_files()
+        assert ok and [f["name"] for f in files] == ["C0001.MXF", "C0002.MXF"]
+        assert files[0]["path"] == "Clip/C0001.MXF"
+        # 가져오기: 기존 파일은 덮어쓰지 않는다
+        dest = Path(folder) / "fetch"
+        dest.mkdir()
+        (dest / "C0001.MXF").write_bytes(b"OLD")
+        job = mgr._new_job("download", "C0001.MXF")
+        mgr._download_worker("C0001.MXF", dest, job)
+        assert job["state"] == "완료", job
+        assert (dest / "C0001.MXF").read_bytes() == b"OLD"
+        assert (dest / "C0001 (2).MXF").read_bytes() == b"AAAA"
+        # 백업: 같은 크기 파일은 건너뛰고 나머지만 복사
+        backup = Path(folder) / "backup"
+        backup.mkdir()
+        (backup / "C0001.MXF").write_bytes(b"AAAA")
+        job = mgr._new_job("backup", "디스크 전체 백업")
+        mgr._backup_worker(backup, job)
+        assert job["state"] == "완료", job
+        assert "복사 1개" in job["phase"] and "건너뜀 1개" in job["phase"]
+        assert (backup / "C0002.MXF").read_bytes() == b"BBBBBB"
+        assert not [p for p in backup.iterdir() if p.name.startswith(".part_")]
+        # 보내기: HD422 MXF만 Clip 폴더로
+        src_file = Path(folder) / "C0009.MXF"
+        src_file.write_bytes(b"ZZZ")
+        job = mgr._new_job("upload", "C0009.MXF")
+        mgr._upload_worker(src_file, job)
+        assert job["state"] == "완료" and stored["STOR Clip/C0009.MXF"] == b"ZZZ"
+        ok, msg, _ = mgr.start_upload(str(Path(folder) / "x.mp4"))
+        assert not ok and "MXF" in msg
+    finally:
+        server.shutil.rmtree(folder, ignore_errors=True)
 
 
 def test_v212_preview_view_buttons_in_preview_pane():
