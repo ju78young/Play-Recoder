@@ -39,7 +39,7 @@ UPLOAD_DIR = BASE / "uploads"
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.0.0")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.0.1")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -122,6 +122,27 @@ def refresh_ffmpeg():
     _ndi_cache = None
     _gpu_cache = None
     return FFMPEG, FFPROBE
+
+
+def ffmpeg_status():
+    """ffmpeg·ffprobe를 실제로 쓸 수 있는지 (없으면 화면에 그대로 안내한다)."""
+    def _found(path):
+        if not path:
+            return False
+        try:
+            if Path(path).exists():
+                return True
+        except OSError:
+            pass
+        return bool(shutil.which(path))
+    ok = _found(FFMPEG) and _found(FFPROBE)
+    message = ""
+    if not ok:
+        message = ("같은 폴더에 ffmpeg.exe가 없습니다. "
+                   "앱 폴더(또는 설정의 ffmpeg 경로)에 ffmpeg.exe와 "
+                   "ffprobe.exe를 넣어 주세요.")
+    return {"ok": ok, "path": FFMPEG or "", "probe": FFPROBE or "",
+            "message": message}
 
 # --- 로그 파일 -------------------------------------------------------------
 # ffmpeg 오류 원문이 남아야 "왜 녹화가 멈췄는지"를 나중에 확인할 수 있다.
@@ -2515,6 +2536,14 @@ class ProgramPlayer:
         self.items = []
         self.current = -1
         self.mode = "stop"      # stop / standby / play / pause / end-hold
+        # 화면 운용 방식
+        #   news   = 뉴스 모드: PVW에 다음 항목을 세우고 TAKE로 하나씩 송출
+        #   simple = 재생 모드: 미리보기 한 창에서 목록을 순서대로 쭉 재생
+        try:
+            self.play_mode = ("news" if load_settings().get("program_play_mode")
+                              == "news" else "simple")
+        except Exception:
+            self.play_mode = "simple"
         self.position = 0       # 현재 클립 시작 기준 프레임
         self.loop = "off"       # off / all / one
         self.alert = {}
@@ -2611,6 +2640,7 @@ class ProgramPlayer:
 
     def status(self):
         with self.lock:
+            play_mode = self.play_mode
             item = self.current_item()
             nxt = None
             idx = self.next_playable(self.current)
@@ -2629,6 +2659,8 @@ class ProgramPlayer:
                 remain = max(0.0, total - self.position * std["den"] / std["num"])
             return {
                 "mode": self.mode,
+                "play_mode": play_mode,
+                "ffmpeg": ffmpeg_status(),
                 "current": self.current,
                 "item": item.get("name") if item else "",
                 "path": item.get("path") if item else "",
@@ -2677,6 +2709,32 @@ class ProgramPlayer:
         log_event("program", "경고: " + text)
 
     # --- 스위처(PGM/PVW) --------------------------------------------------
+    def set_play_mode(self, mode):
+        """뉴스 모드(PVW·TAKE로 하나씩) ↔ 재생 모드(한 창에서 쭉) 전환."""
+        mode = (mode or "").strip().lower()
+        if mode not in ("news", "simple"):
+            return False, "모드는 news(뉴스 모드) 또는 simple(재생 모드)입니다."
+        with self.lock:
+            self.play_mode = mode
+            self._state_seq += 1
+        try:
+            save_settings({"program_play_mode": mode})
+        except Exception:
+            pass
+        if mode == "news":
+            # 다음 항목을 PVW에 세워 둔다 (TAKE 준비)
+            self._cue_pvw_async(force=True)
+            return True, "뉴스 모드: PVW에 다음 항목을 세우고 TAKE로 하나씩 송출합니다."
+        # 재생 모드: PVW 대기를 비우고 4번 출력은 3번과 같은 화면을 내보낸다
+        with self.lock:
+            pvw_slot = self.other_slot()
+            dec = self.decoders.get(pvw_slot)
+            self._clear_pvw_locked()
+            self.decoders[pvw_slot] = None
+        if dec is not None:
+            dec.stop()
+        return True, "재생 모드: 목록을 순서대로 쭉 재생합니다 (TAKE 없음)."
+
     def other_slot(self):
         """지금 PVW 역할을 맡은 엔진 이름."""
         with self.lock:
@@ -2701,6 +2759,8 @@ class ProgramPlayer:
         - 준비는 작업 스레드에서 한다(ffprobe+ffmpeg 시작에 100ms 이상 걸린다).
         """
         with self.lock:
+            if self.play_mode != "news":
+                return False, "재생 모드에서는 PVW를 쓰지 않습니다 (뉴스 모드에서만 TAKE합니다)."
             if not self.items:
                 self._clear_pvw_locked()
                 return False, "PVW에 세울 항목이 없습니다."
@@ -2797,6 +2857,8 @@ class ProgramPlayer:
             except Exception as e:
                 self._set_alert(f"PVW 준비 오류: {e}")
         # 송출 중에만 PVW를 미리 열어 둔다 (꺼져 있으면 디코더만 생긴다)
+        if self.play_mode != "news":
+            return
         if not force and not PROGRAM_OUT.running:
             return
         threading.Thread(target=run, daemon=True, name="pvw-cue-bg").start()
@@ -2840,6 +2902,9 @@ class ProgramPlayer:
         스틸로 계속 내보낸다.
         """
         with self.lock:
+            if self.play_mode != "news":
+                return False, ("재생 모드에서는 TAKE를 쓰지 않습니다 "
+                               "(뉴스 모드로 바꾸면 PVW·TAKE로 하나씩 넘길 수 있습니다).")
             if not (self.pvw_ready and self.pvw_hold is not None
                     and 0 <= self.pvw_index < len(self.items)):
                 return False, "다음 항목 준비 중입니다. PVW가 준비되면 다시 눌러 주세요."
@@ -3142,23 +3207,15 @@ class ProgramPlayer:
                     cur_item = self.current_item()
                     hold_end = bool(cur_item and (cur_item.get("stopAfter")
                                                   or cur_item.get("loop")))
-                # 연속 항목 끝: PVW에 준비된 항목이 있으면 프레임 경계에서 바로
-                # TAKE한다 (같은 틱에서 새 항목의 첫 프레임을 내보낸다).
-                # 멈춤·반복 항목은 자동으로 넘기지 않는다 (끝 화면 유지 / 반복).
-                took = (self._switch_to_pvw(in_tick=True)
-                        if (self.pvw_ready and not hold_end) else None)
-                if took is not None:
-                    frame, audio = took
-                    audio = crossfade_audio(self._last_audio, audio)
-                    advance = False
-                    self._cue_pvw_async()
+                # 뉴스 모드: 항목이 끝나면 끝 화면을 잡고 PVW 다음 항목을 기다린다.
+                # 진행은 사람이 TAKE(또는 ▶ 재생·다음)로 한다.
+                if hold_end:
+                    with self.lock:
+                        last = self.hold
+                    if last is not None:
+                        frame = last
+                    audio = silence(samples)
                 else:
-                    # 멈춤 항목은 마지막 화면을 이어 내고 (블랙 금지)
-                    if hold_end:
-                        with self.lock:
-                            last = self.hold
-                        if last is not None:
-                            frame = last
                     audio = silence(samples)
             if frame is None:
                 frame = self._hold_or_black()
@@ -3173,7 +3230,12 @@ class ProgramPlayer:
                 except Exception:
                     pass
         # PVW: 매 틱 한 프레임 (준비 중/대기 없을 때도 신호와 화면을 유지)
-        pframe, paudio = self._pvw_pack(std, samples)
+        if self.play_mode == "news":
+            pframe, paudio = self._pvw_pack(std, samples)
+        else:
+            # 재생 모드에서는 4번 출력도 3번과 같은 화면을 내보낸다 (PVW 대기 없음)
+            pframe = frame if frame is not None else self._hold_or_black()
+            paudio = silence(samples)
         self.pvw_bus.publish(pframe, paudio)
         if advance:
             self._advance()
@@ -3336,6 +3398,10 @@ class ProgramPlayer:
         current: 조작기(브라우저)가 알려 준 지금 재생 항목의 새 자리 번호.
         재생 중에 앞쪽에 파일을 끼워 넣으면 지금 항목의 번호가 밀리는데,
         그때 같은 파일이면 번호만 따라 옮기고 재생·송출을 끊지 않는다.
+
+        ⚠︎ 켜져 있는 송출을 목록 sync 가 지우면 안 된다:
+        - 빈 목록(다른 창·새로 연 화면이 아직 목록을 못 읽은 상태)은 무시한다.
+        - 서버가 비어 있으면 조작기가 알려 준 자리를 받아들인다.
         """
         clean = []
         for it in items or []:
@@ -3361,6 +3427,11 @@ class ProgramPlayer:
                 entry["duration"] = float(info.get("duration") or 0)
             clean.append(entry)
         with self.lock:
+            # 빈 목록은 켜져 있는 송출을 지우지 않는다 (다른 창의 빈 sync·새로 연 화면)
+            if not clean and self.items and (PROGRAM_OUT.running
+                                             or self.mode != "stop"):
+                log_event("program", "빈 목록 sync 무시 (송출 중인 목록 유지)")
+                return len(self.items)
             keep = self.current
             old_path = (self.items[keep]["path"]
                         if 0 <= keep < len(self.items) else None)
@@ -3379,9 +3450,22 @@ class ProgramPlayer:
                     self.current = keep = nc
                     changed = False
             if not (0 <= keep < len(clean)):
-                self.current = -1
-                self.position = 0
-                self.mode = "stop"
+                # 서버가 재생 중인 항목이 없으면 조작기가 알려 준 자리를 채택한다
+                # (재생을 시작하지는 않는다: 스탠바이 상태로 둔다)
+                try:
+                    nc = int(current) if current is not None else -1
+                except (TypeError, ValueError):
+                    nc = -1
+                if 0 <= nc < len(clean):
+                    self.current = keep = nc
+                    self.position = 0
+                    if self.mode == "stop":
+                        self.mode = "standby"
+                    changed = True
+                else:
+                    self.current = -1
+                    self.position = 0
+                    self.mode = "stop"
             elif changed and self.mode in ("play", "pause", "standby", "end-hold"):
                 self.mode = "stop"
                 self.position = 0
@@ -3437,8 +3521,22 @@ class ProgramPlayer:
                 self._state_seq += 1
                 item = self.items[idx]
             dec = self.decoders.get(self.active)
+            idx_name = item.get("name", "")
         if dec is None or not same:
-            self._open_decoder(idx, resume_at, self.active)
+            opened = self._open_decoder(idx, resume_at, self.active)
+            if opened is None:
+                # 디코더를 열지 못했다(ffmpeg 없음·파일 못 읽음 등): 재생 상태를
+                # 되돌리고 이유를 화면에 보여 준다 (버튼만 반응 없는 일이 없게).
+                with self.lock:
+                    if self.current == idx and self.mode == "play":
+                        self.mode = "stop"
+                        self.position = 0
+                        self._state_seq += 1
+                    reason = str((self.alert or {}).get("text") or "")
+                status = ffmpeg_status()
+                hint = " " + status["message"] if not status["ok"] else ""
+                return False, ("재생할 수 없습니다: " + idx_name
+                               + (" — " + reason if reason else "") + hint)
         else:
             dec.clear_audio()
         self.start_clock()
@@ -3617,10 +3715,20 @@ class ProgramPlayer:
             cur = self.current
             item = self.current_item()
             loop = self.loop
+            mode = self.play_mode
             stop_after = bool(item and item.get("stopAfter"))
             item_loop = bool(item and item.get("loop"))
         if loop == "one" or item_loop:
             self._swap_to(cur, 0, "play")
+            self._cue_pvw_async()
+            return
+        if mode == "news":
+            # 뉴스 모드: 항목이 끝나면 끝 화면을 잡고 PVW 다음 항목을 세워 둔 뒤
+            # TAKE(또는 ▶ 재생·다음)를 기다린다. 저절로 넘어가지 않는다.
+            with self.lock:
+                self.mode = "end-hold"
+                self._state_seq += 1
+            self._stop_decoders(keep_pvw=True)
             self._cue_pvw_async()
             return
         if stop_after:
@@ -4672,6 +4780,8 @@ class Handler(BaseHTTPRequestHandler):
                 ok, msg = PROGRAM.standby(d.get("index"))
             elif action == "take":
                 ok, msg = PROGRAM.take()
+            elif action == "playmode":
+                ok, msg = PROGRAM.set_play_mode(d.get("mode") or "")
             elif action == "pvw":
                 ok, msg = PROGRAM.cue_pvw(d.get("index"))
             elif action == "skip":
@@ -5645,6 +5755,20 @@ def open_browser(url, opener=None, starter=None):
         return False
 
 
+def program_auto_onair():
+    """앱이 켜져 있는 동안 3·4번 SDI 출력을 상시 송출한다 (기본 동작).
+
+    포트가 비어 있거나 덱링크가 없으면 테스트 출력(__test__)으로 떨어진다.
+    """
+    try:
+        if not load_settings().get("auto_output", True):
+            return
+        ok, msg = program_onair(True)
+        log_event("program", "자동 송출 시작: " + ("성공" if ok else "실패 — " + msg))
+    except Exception as e:
+        log_event("program", f"자동 송출 시작 오류: {e}")
+
+
 def main():
     global SERVER
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
@@ -5667,6 +5791,9 @@ def main():
     SERVER = server
     print(f"Play-Recoder v{APP_VERSION}: {url}", flush=True)
     print(f"ffmpeg: {FFMPEG}")
+    # 앱이 켜져 있는 동안 3·4번 SDI 신호는 계속 나간다 (화면 없이도 송출 유지)
+    threading.Thread(target=program_auto_onair, daemon=True,
+                     name="auto-onair").start()
     if "--no-browser" not in sys.argv:
         def _open():
             if not open_browser(url):
@@ -5708,6 +5835,10 @@ DEFAULT_SETTINGS = {
     "ffmpeg_path": "",        # 덱링크용으로 직접 빌드한 ffmpeg 경로 (폴더 또는 exe)
     "program_standard": "1080i59.94",
     "program_loop": "off",    # off / all / one
+    # 화면 운용 방식: news(PVW·TAKE로 하나씩) / simple(한 창에서 순서대로 쭉)
+    "program_play_mode": "simple",
+    # 앱이 켜져 있는 동안 3·4번 SDI 출력을 자동으로 켜 둔다
+    "auto_output": True,
     # 채널별 입력 소스 (OBS식 소스 선택: decklink/ndi/url/test)
     "source1_kind": "decklink", "source1_ndi": "", "source1_url": "",
     "source2_kind": "decklink", "source2_ndi": "", "source2_url": "",

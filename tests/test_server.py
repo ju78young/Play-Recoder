@@ -457,12 +457,11 @@ def test_record_layout_and_thumbnail_markup():
     assert "#pagePlay .exdrawer{position:absolute;inset:0;z-index:30;display:none}" in html
     assert "#pagePlay .exdrawer.on{display:block}" in html
     assert html.index('<div class="exdrawer" id="exDrawer"') < html.index('<div class="splitter splitter1"')
-    # v1.9.3: 재생 방식은 항목마다 연속(↓)·멈춤(■)·반복(↻) 아이콘 버튼, 누르면 세 가지가 돌아간다
-    assert 'class="modebtn' in html
-    assert "function cycleItemMode(i)" in html
-    assert 'it.stopAfter = nxt === "stop";' in html
-    assert 'it.loop = nxt === "loop";' in html
-    assert "cur() && cur().stopAfter" in html
+    # v2.0.1: 항목별 '방식(↓/■/↻)' 열은 없앴다 — 재생 순서는 화면 모드(재생/뉴스)가 정한다
+    assert 'class="modebtn' not in html
+    assert "function cycleItemMode(" not in html
+    assert 'id="btnModePlay"' in html and 'id="btnModeNews"' in html
+    assert "<h2>플레이리스트</h2>" in html
     assert "video.pause();" in html
     # v2.0: 2단 너비는 경계 1곳(.splitter1)만 끌어서 왼쪽 플레이리스트 38~68%(기본 54%)를 조절
     assert 'class="splitter splitter1" data-col="1"' in html
@@ -707,7 +706,7 @@ def test_os_explorer_drag_drop_and_big_start_time():
     assert 'window.addEventListener("drop"' in html        # 빗나가도 화면 안 넘어감
     # 예정 시작 시각·길이·상태 칸 크기 (길이·상태를 크게)
     assert ".startcell{font-size:19px" in html
-    assert "72px 90px 80px 40px 24px" in html
+    assert "26px 52px minmax(110px,1fr) 72px 90px 80px 24px" in html
     assert ".durcell{font-size:17px" in html
     # 미리보기 영상 위 남은 시간
     assert 'id="remainOverlay"' in html and 'id="remainBig"' in html
@@ -742,14 +741,16 @@ def test_rec_hyper_two_column_scroll_screen():
     assert "function attachMeter(" in html
 
 
-def test_bulk_continuous_stop_loop():
-    html = (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
-    assert 'id="btnBulkContinuous"' in html
-    assert 'id="btnBulkStop"' in html
+def test_v201_bulk_loop_only():
+    """하단 일괄 버튼은 '전체 루프'와 '제외/해제'만 (연속/멈춤 일괄 적용은 없어짐)."""
+    html = _index_html()
+    assert 'id="btnBulkContinuous"' not in html
+    assert 'id="btnBulkStop"' not in html
     assert 'id="btnBulkLoop"' in html
+    assert 'id="btnSelExclude"' in html
     assert "function bulkApply(mode)" in html
-    # v1.9.3: 항목별 반복(loop)도 함께 지워 연속·멈춤이 확실히 적용되게
-    assert "items.forEach(it => { it.stopAfter = true; it.loop = false; })" in html
+    assert 'loopMode = "all";' in html
+    # 전체 루프는 항목별 멈춤/반복을 먼저 지우고 목록 전체 반복을 켠다
     assert "items.forEach(it => { it.stopAfter = false; it.loop = false; })" in html
 
 
@@ -813,9 +814,9 @@ def _index_html():
     return (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
 
 
-def test_app_version_is_2_0_0():
-    assert server.APP_VERSION == "2.0.0"
-    assert 'PLAYRECODER_VERSION", "2.0.0"' in (
+def test_app_version_is_2_0_1():
+    assert server.APP_VERSION == "2.0.1"
+    assert 'PLAYRECODER_VERSION", "2.0.1"' in (
         Path(server.BASE) / "server.py").read_text(encoding="utf-8")
 
 
@@ -857,7 +858,7 @@ def test_v182_playlist_row_shows_duration_and_state_big():
     assert ".st.play{color:#fff;background:#dc2626}" in html
     assert ".st.next{color:#fff;background:#15803d}" in html
     assert ".st.standby{color:#fff;background:#b45309}" in html
-    assert ("grid-template-columns:26px 52px minmax(60px,1fr) 72px 90px 80px 40px 24px"
+    assert ("grid-template-columns:26px 52px minmax(110px,1fr) 72px 90px 80px 24px"
             in html)
     # 길이를 못 읽은 항목도 브라우저가 읽은 길이·스트림 끝으로 대신한다
     assert "function itemDuration(it, el)" in html
@@ -1174,10 +1175,11 @@ def test_v184_standby_inside_playlist_header():
     assert 'id="btnStandby"' in title
     assert 'id="standbyNote"' in title
     assert 'id="codecBadge"' in title
-    # 제목 → 상태 문구 → 코덱 → 스탠바이 버튼 순서로 한 줄에
-    assert (title.index("플레이리스트 (1채널 재생 송출)")
-            < title.index('id="standbyNote"') < title.index('id="codecBadge"')
+    # 제목 → 코덱 배지 → 모드(재생/뉴스) → 스탠바이 버튼 순서로 한 줄에
+    assert (title.index("플레이리스트")
+            < title.index('id="codecBadge"') < title.index('id="modeSeg"')
             < title.index('id="btnStandby"'))
+    assert 'id="standbyNote"' in title
     # 예전의 따로 선 줄(plstandby)은 없어졌다
     assert 'class="plstandby"' not in play
     assert ".plstandby{display:flex" not in html
@@ -1514,6 +1516,7 @@ def _program_reset():
     with server.PROGRAM.lock:
         server.PROGRAM.items = []
         server.PROGRAM.mode = "stop"
+        server.PROGRAM.play_mode = "simple"
         server.PROGRAM.current = -1
         server.PROGRAM.position = 0
         server.PROGRAM.active = "A"
@@ -2253,27 +2256,28 @@ def test_v192_vcr_buttons_fit_without_clipping():
     assert "#pagePlay .vcrrow>.lentrim-btn{font-size:13px;letter-spacing:-.4px}" in html
 
 
-def test_v192_play_card_fits_1600x900_and_keeps_onair_bar():
-    """재생 탭 오른쪽 카드: 송출 상태 띠를 두 줄 그리드로 고정하고 카드 전체가 스크롤 없이 들어온다."""
+def test_v201_play_card_fits_without_scroll_and_onair_bar_is_one_row():
+    """재생 탭 오른쪽 카드: 송출 띠는 한 줄(상태·시각·송출 끄기)이고,
+    1600×900·125% 배율에서도 카드 안의 저장/불러오기까지 다 들어온다."""
     html = _index_html()
-    assert ("#pagePlay .onairbar{display:grid;grid-template-columns:auto auto minmax(0,1fr) auto auto;\n"
-            "    grid-template-rows:auto auto;align-items:center;gap:3px 6px;max-height:none;min-height:0;\n"
-            "    padding:4px 8px;font-size:13px;line-height:1.3;overflow:hidden}") in html
-    assert "#pagePlay .onairbar>.oaitem{grid-column:3 / span 2;grid-row:1;min-width:0;justify-self:stretch}" in html
-    assert ("#pagePlay .onairbar>.oanext{grid-column:1 / span 3;grid-row:2;font-size:11.5px;min-width:0;\n"
-            "    justify-self:stretch}") in html
-    assert "#pagePlay .onairbar>.oabtn{grid-column:4;grid-row:2;font-size:12px;padding:4px 7px;min-height:0}" in html
-    assert "#pagePlay .onairbar>.oasel{grid-column:5;grid-row:2;font-size:12px;gap:4px}" in html
-    # 미리보기 최대 크기를 줄이고, 긴 파일명은 두 줄 말줄임 + title 툴팁
-    assert "#pagePlay .videobox{width:min(100%,calc((var(--refh) - 620px) * 16 / 9))}" in html
-    assert "#pagePlay .now{font-size:17px;line-height:1.25;margin:4px 2px 0;" in html
-    assert "-webkit-line-clamp:2" in html
-    assert "#pagePlay .nextbox{margin-top:5px;padding:5px 9px;font-size:13px;line-height:1.3;" in html
-    assert "#pagePlay .progress{margin:6px 0 2px;height:14px}" in html
-    assert "#pagePlay #msg{min-height:0;margin-top:4px;font-size:13px;line-height:1.3;" in html
+    assert ("#pagePlay .onairbar{display:grid;grid-template-columns:auto minmax(0,1fr) auto;"
+            in html)
+    assert "#pagePlay .onairbar>.oastate{grid-column:1;grid-row:1;min-width:0;" in html
+    assert ("#pagePlay .onairbar>.oabtn{grid-column:3;grid-row:1;font-size:12px;padding:4px 8px;"
+            in html)
+    # 카드가 넘치면 카드 안에서 스크롤되고(잘린 채 끝나지 않는다), 남는 높이는 미리보기가 먼저 줄어든다
+    assert ("#pagePlay .left>.card{height:100%;display:flex;flex-direction:column;min-height:0;"
+            "overflow-y:auto;") in html
+    assert "#pagePlay .left>.card>.previewwrap{flex:0 1 auto;min-height:140px;margin-top:0}" in html
+    # 장식 문구·여백을 줄여 높이를 벌었다
+    assert "#pagePlay .vcr .lbl .lblsub{display:none}" in html
+    assert "#pagePlay .playtools .plsave .f{display:none}" in html
+    assert "#pagePlay .vcrrow>button,#pagePlay .vcrrow>select{height:40px;min-height:40px;font-size:14px}" in html
+    # 왼쪽 플레이리스트 카드는 세로 공간을 꽉 채운다
+    assert "#pagePlay .right>.card{height:100%;display:flex;flex-direction:column;min-height:0}" in html
+    assert "#pagePlay .right #list{flex:1 1 auto;min-height:120px}" in html
     assert '$("nextBox").title = $("nextBox").textContent;' in html
     assert '$("nowTitle").title = it.name;' in html
-    assert html.count('$("nowTitle").title = it.name;') >= 2
 
 
 # ==========================================================================
@@ -2302,19 +2306,36 @@ def test_v193_drawer_and_preview_tools_never_touch_playback():
     assert "if (playingItem) current = items.indexOf(playingItem);" in add_os
 
 
-def test_v193_mode_icons_big_bold_and_cycle():
+def test_v201_mode_buttons_switch_and_no_mode_column():
+    """H.264 배지 옆에 '재생 모드 / 뉴스 모드' 버튼이 있고, 방식 열은 없다."""
     html = _index_html()
-    assert 'const ITEM_MODE_ICON = { cont: "↓", stop: "■", loop: "↻" };' in html
-    assert 'cont: "연속 (다음 항목으로)"' in html
-    assert 'stop: "이 항목 끝에서 멈춤 (마지막 화면 정지)"' in html
-    assert 'loop: "반복"' in html
-    assert "function itemMode(it)" in html
-    assert 'const nxt = m === "cont" ? "stop" : m === "stop" ? "loop" : "cont";' in html
-    # 크고 굵게: 20px·800, 최소 44×36
-    assert "font-size:20px;font-weight:800;line-height:1;border-radius:8px" in html
-    assert "min-width:44px;min-height:36px;height:36px" in html
-    assert "#pagePlay #list .modebtn.loop{" in html
-    # 항목별 반복은 서버 ProgramPlayer로도 간다
+    assert 'id="modeSeg"' in html
+    assert 'id="btnModePlay" data-mode="simple"' in html
+    assert 'id="btnModeNews" data-mode="news"' in html
+    assert "function setPlayMode(mode, notify)" in html
+    assert 'progCmd("playmode", { mode: want })' in html
+    # 서버 상태의 play_mode 를 따라 화면이 함께 바뀐다
+    assert "if (st.play_mode && st.play_mode !== playMode) setPlayMode(st.play_mode, false);" in html
+    # 재생 모드에서는 PVW·TAKE 를 숨긴다
+    assert "body.modePlay .switcher #panePvw{display:none}" in html
+    assert "body.modePlay .switcher{grid-template-columns:1fr}" in html
+    # 재생 모드 미리보기 창은 화면 높이(dvh)로 줄이지 않고 가로 폭을 꽉 채운 16:9 로 고정한다
+    assert ("body.modePlay .switcher #panePgm #playVideoBox{\n"
+            "    height:auto;width:100%;max-height:none;\n"
+            "    aspect-ratio:16/9;align-self:stretch}") in html
+    assert "dvh - 620px" not in html
+    assert ("body.modePlay #pagePlay .left>.card>.previewwrap{flex:0 0 auto;min-height:0}"
+            in html)
+    # 상태 띠·스탠바이 버튼도 지금 상태를 글자로 보여 준다
+    assert 'st.onair ? "● 3·4번 송출 중" : "● 송출 꺼짐"' in html
+    assert 'on ? "● 스탠바이 중" : "⏸ 스탠바이"' in html
+    # ffmpeg 가 없으면 화면에 크게 알린다
+    assert 'id="ffmpegWarn"' in html
+    assert '같은 폴더에 ffmpeg.exe가 없습니다' in html
+    # ▶ 재생은 서버가 돌려준 이유를 반드시 보여 준다 (반응 없는 버튼 방지)
+    assert "if (d && d.message) msg(d.message);" in html
+    assert 'if (d && d.ok === false) showAlert("⚠ " + d.message);' in html
+    # 항목별 반복은 서버 ProgramPlayer로도 간다 (자료 구조는 그대로)
     assert "stopAfter: !!it.stopAfter, loop: !!it.loop, excluded: !!it.excluded" in html
     assert 'loop:!!x.loop, excluded:!!x.excluded' in html
     # 예정 시작 시각은 반복 항목 뒤도 확정할 수 없다
@@ -2451,6 +2472,7 @@ def test_v193_dual_program_sdi_output_default_and_simultaneous():
         a = _make_clip(folder, "a.mp4", 3)
         b = _make_clip(folder, "b.mp4", 2, 660)
         server.PROGRAM.load([{"path": a}, {"path": b}])
+        _news_mode()
         ok, msg = server.program_onair(True)
         assert ok, msg
         assert server.PROGRAM_OUT.running and server.PVW_OUT.running
@@ -2677,7 +2699,9 @@ def test_v194_onair_browser_follows_server_without_auto_goto():
     assert nxt.index("if (progState.onair)") < nxt.index('progCmd("next")')
     assert "advanceTo(nxt)" in nxt
     assert "if (progState.onair) { progCmd(\"prev\"); return; }" in html
-    assert "if (progState.mode === \"play\") progCmd(\"pause\");" in html
+    # ▶ 재생: 서버 상태를 보고 재생/일시정지를 보내고, 서버가 준 이유를 화면에 보여 준다
+    assert 'const action = progState.mode === "play" ? "pause" : "play";' in html
+    assert "if (d && d.message) msg(d.message);" in html
     # 송출 중에는 서버가 준 클립·위치로 화면을 맞추고 로컬 영상을 멈춘다
     assert "function followProgramState(st){" in html
     assert "if (idx !== current) { current = idx; dirty = true; }" in html
@@ -2821,11 +2845,18 @@ def test_v194_preload_off_frame_clock_and_monitor_follows_bus_seq():
 # v2.0: PGM/PVW 스위처 (3번 PGM · 4번 PVW, A/B 듀얼 엔진, 무블랙 TAKE)
 # ==========================================================================
 
+def _news_mode():
+    """시험에서 뉴스 모드(PVW·TAKE)를 명시적으로 켜 둔다 (기본값은 재생 모드)."""
+    with server.PROGRAM.lock:
+        server.PROGRAM.play_mode = "news"
+
+
 def _v2_setup(folder, names=(("a.mp4", 4), ("b.mp4", 3), ("c.mp4", 3))):
     clips = []
     for i, (nm, sec) in enumerate(names):
         clips.append(_make_clip(folder, nm, sec, 440 + 110 * i))
     server.PROGRAM.load([{"path": c, "name": Path(c).name} for c in clips])
+    _news_mode()
     return clips
 
 
@@ -2947,8 +2978,12 @@ def test_v200_pvw_is_a_silent_still_and_still_jpeg():
         server.shutil.rmtree(folder, ignore_errors=True)
 
 
-def test_v200_continuous_end_takes_at_frame_boundary_without_black():
-    """연속 항목이 끝나면 PVW로 프레임 경계에서 자동 TAKE하고 PGM에 블랙이 끼지 않는다."""
+def test_v201_news_mode_holds_end_screen_and_waits_for_take():
+    """뉴스 모드: 항목이 끝나면 끝 화면을 잡고 PVW 다음 항목을 세운 뒤 TAKE를 기다린다.
+
+    저절로 다음 항목으로 넘어가지 않고(사용자 결정: 하나씩 TAKE), 끝 화면은
+    블랙이 아니며, TAKE를 누르면 그때 다음 항목이 PGM으로 올라간다.
+    """
     _program_reset()
     old_settings = server.SETTINGS_FILE
     folder = _tmpdir()
@@ -2967,7 +3002,6 @@ def test_v200_continuous_end_takes_at_frame_boundary_without_black():
         played = False
         stop = time.time() + 6.5
         last = 0
-        passed_take = False
         while time.time() < stop:
             seq, frame, _a = server.PROGRAM.bus.wait_next(last, 0.2)
             if seq == last:
@@ -2977,16 +3011,63 @@ def test_v200_continuous_end_takes_at_frame_boundary_without_black():
                 played = True       # 첫 재생 프레임부터 센다
                 continue
             st = server.PROGRAM.status()
-            if st["current"] >= 1:
-                passed_take = True       # 자동 TAKE 순간을 지났다
             if st["mode"] != "play":
-                break                    # 재생이 끝난 뒤의 블랙은 세지 않는다
-            if passed_take and st["current"] >= 2:
-                break                    # 마지막 항목은 다음이 없어 끝나면 블랙이 맞다
+                continue            # 끝 화면 유지 구간의 프레임은 세지 않는다
             seen.append(frame == black)
         st = server.PROGRAM.status()
-        assert passed_take, ("연속 항목이 자동으로 넘어가지 않았다", st["current"])
+        assert st["mode"] == "end-hold", ("뉴스 모드인데 다음 항목으로 저절로 넘어갔다", st)
+        assert st["current"] == 0, st["current"]          # 한 항목도 저절로 넘기지 않는다
         assert not any(seen), "재생 중 PGM에 블랙 프레임이 끼었다"
+        _s, frame, _a = server.PROGRAM.bus.peek()
+        assert frame != black, "끝 화면이 블랙이면 안 된다"
+        assert st["pvw_ready"] and st["pvw_index"] == 1   # 다음 항목이 PVW에 대기
+        ok, msg = server.PROGRAM.take()
+        assert ok and "TAKE" in msg
+        st = server.PROGRAM.status()
+        assert st["current"] == 1 and st["mode"] == "play", st
+    finally:
+        _program_reset()
+        server.SETTINGS_FILE = old_settings
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_v201_simple_mode_plays_the_whole_list_through():
+    """재생 모드: TAKE 없이 목록을 끝까지 이어서 재생한다(클립 전환에 블랙 없음)."""
+    _program_reset()
+    old_settings = server.SETTINGS_FILE
+    folder = _tmpdir()
+    try:
+        server.SETTINGS_FILE = Path(folder) / "settings.json"
+        server.save_settings({"port_pgm_out": "__test__", "port_pvw_out": "__test__"})
+        _v2_setup(folder, names=(("a.mp4", 2), ("b.mp4", 2), ("c.mp4", 2)))
+        server.PROGRAM.set_play_mode("simple")
+        assert server.program_onair(True)[0]
+        assert server.PROGRAM.play()[0]
+        assert server.PROGRAM.status()["play_mode"] == "simple"
+        black = server._black_frame(server.PROGRAM.std)
+        seen = []
+        played = False
+        last = 0
+        stop = time.time() + 7.5
+        reached = 0
+        while time.time() < stop:
+            seq, frame, _a = server.PROGRAM.bus.wait_next(last, 0.2)
+            if seq == last:
+                continue
+            last = seq
+            if not played:
+                played = True
+                continue
+            st = server.PROGRAM.status()
+            reached = max(reached, st["current"])
+            if st["mode"] != "play":
+                break
+            if st["position"] < 0.2:
+                continue            # 첫 디코더 프레임이 오기 전의 검은 대기는 세지 않는다
+            seen.append(frame == black)
+        assert reached >= 2, ("목록을 끝까지 이어서 재생하지 않았다", reached)
+        assert not any(seen), "재생 중 PGM에 블랙 프레임이 끼었다"
+        assert not server.PROGRAM.cue_pvw()[0]    # 재생 모드에는 PVW 대기가 없다
     finally:
         _program_reset()
         server.SETTINGS_FILE = old_settings
@@ -3005,6 +3086,7 @@ def test_v200_stop_item_holds_end_frame_and_keeps_pvw():
         b = _make_clip(folder, "b.mp4", 2, 660)
         server.PROGRAM.load([{"path": a, "name": "a.mp4", "stopAfter": True},
                              {"path": b, "name": "b.mp4"}])
+        _news_mode()
         assert server.program_onair(True)[0]
         assert server.PROGRAM.play()[0]
         end = time.time() + 12
@@ -3164,6 +3246,153 @@ def test_v200_status_reports_switcher_and_outputs():
                    'action == "seekrel"', 'action == "length"'):
         assert action in src, action
     assert 'elif u.path == "/api/program/still":' in src
+
+
+
+# ==========================================================================
+# v2.0.1: 재생·상태 꼬임(빈 목록 sync·조작기 복구), 모드 전환, ffmpeg 안내
+# ==========================================================================
+
+def test_v201_empty_playlist_sync_never_stops_a_live_program():
+    """다른 창(빈 목록)이 load([])를 보내도 켜져 있는 PGM·PVW 상태를 지우지 않는다."""
+    _program_reset()
+    old_settings = server.SETTINGS_FILE
+    folder = _tmpdir()
+    try:
+        server.SETTINGS_FILE = Path(folder) / "settings.json"
+        server.save_settings({"port_pgm_out": "__test__", "port_pvw_out": "__test__"})
+        _v2_setup(folder)
+        assert server.program_onair(True)[0]
+        assert server.PROGRAM.play()[0]
+        end = time.time() + 12
+        while time.time() < end and not server.PROGRAM.pvw_ready:
+            time.sleep(0.05)
+        assert server.PROGRAM.pvw_ready
+        before = server.PROGRAM.status()
+        assert before["mode"] == "play" and before["current"] == 0
+        # 새로 연 화면·다른 탭이 아직 목록을 못 읽은 상태로 보내는 빈 목록
+        assert server.PROGRAM.load([], -1) == before["total_items"]
+        st = server.PROGRAM.status()
+        assert st["mode"] == "play", "빈 목록 sync 가 송출 중인 재생을 멈췄다"
+        assert st["current"] == 0 and st["item"] == before["item"]
+        assert st["pvw_index"] >= 0, "빈 목록 sync 가 PVW 대기까지 지웠다"
+        assert st["total_items"] == before["total_items"]
+    finally:
+        _program_reset()
+        server.SETTINGS_FILE = old_settings
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_v201_load_adopts_client_current_when_server_lost_it():
+    """서버가 빈 목록이 된 뒤 조작기가 목록과 현재 항목을 보내면 그 자리를 받아들인다."""
+    _program_reset()
+    folder = _tmpdir()
+    try:
+        a = _make_clip(folder, "a.mp4", 2)
+        b = _make_clip(folder, "b.mp4", 2, 660)
+        items = [{"path": a, "name": "a.mp4"}, {"path": b, "name": "b.mp4"}]
+        # 서버가 비어 있는 상태(앱을 새로 켠 직후·송출 꺼짐)에서 조작기가 현재 항목과 함께 올린다
+        assert server.PROGRAM.load(items, 1) == 2
+        st = server.PROGRAM.status()
+        assert st["current"] == 1 and st["item"] == "b.mp4", st
+        assert st["mode"] != "stop", "현재 항목을 받아들였으면 정지가 아니라 스탠바이여야 한다"
+        # ▶ 재생을 누르면 그 항목부터 바로 재생된다 (반응 없는 버튼 방지)
+        ok, msg = server.PROGRAM.play()
+        assert ok, msg
+        time.sleep(0.3)
+        st = server.PROGRAM.status()
+        assert st["mode"] == "play" and st["current"] == 1
+    finally:
+        _program_reset()
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_v201_play_reports_reason_when_it_cannot_open_decoder():
+    """디코더를 못 열면(ffmpeg 없음) 숨기지 않고 ok=False 와 이유를 돌려준다."""
+    _program_reset()
+    folder = _tmpdir()
+    old_ffmpeg, old_probe = server.FFMPEG, server.FFPROBE
+    try:
+        a = _make_clip(folder, "a.mp4", 2)
+        server.PROGRAM.load([{"path": a}], 0)
+        server.FFMPEG = "/nonexistent/ffmpeg"
+        server.FFPROBE = "/nonexistent/ffprobe"
+        ok, msg = server.PROGRAM.play()
+        assert not ok, "디코더를 못 열었는데 성공으로 보고했다"
+        assert "ffmpeg" in msg and "같은 폴더에 ffmpeg.exe가 없습니다" in msg, msg
+        st = server.PROGRAM.status()
+        assert st["mode"] != "play", "실패했는데 재생 중으로 남았다"
+        assert st["ffmpeg"]["ok"] is False
+    finally:
+        server.FFMPEG, server.FFPROBE = old_ffmpeg, old_probe
+        _program_reset()
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_v201_play_mode_switch_news_and_simple():
+    """모드 전환: 뉴스 모드만 PVW·TAKE, 재생 모드는 이어 재생. 설정에도 남는다."""
+    _program_reset()
+    old_settings = server.SETTINGS_FILE
+    folder = _tmpdir()
+    try:
+        server.SETTINGS_FILE = Path(folder) / "settings.json"
+        server.save_settings({"port_pgm_out": "__test__", "port_pvw_out": "__test__"})
+        _v2_setup(folder)
+        server.PROGRAM.set_play_mode("simple")
+        assert server.PROGRAM.status()["play_mode"] == "simple"
+        assert server.load_settings()["program_play_mode"] == "simple"
+        ok, msg = server.PROGRAM.take()
+        assert not ok and "재생 모드" in msg
+        ok, msg = server.PROGRAM.cue_pvw()
+        assert not ok and "재생 모드" in msg
+        assert server.program_onair(True)[0]
+        assert server.PROGRAM.play()[0]
+        assert server.PROGRAM.status()["pvw_index"] == -1   # 재생 모드는 PVW 대기 없음
+        # 뉴스 모드로 바꾸면 다음 항목이 PVW에 선다
+        ok, msg = server.PROGRAM.set_play_mode("news")
+        assert ok and server.load_settings()["program_play_mode"] == "news"
+        end = time.time() + 12
+        while time.time() < end and not server.PROGRAM.pvw_ready:
+            time.sleep(0.05)
+        st = server.PROGRAM.status()
+        assert st["play_mode"] == "news" and st["pvw_ready"] and st["pvw_index"] >= 0
+        # 다시 재생 모드: PVW 대기가 사라지고 4번은 3번과 같은 화면을 낸다
+        assert server.PROGRAM.set_play_mode("simple")[0]
+        time.sleep(0.4)
+        st = server.PROGRAM.status()
+        assert st["pvw_index"] == -1 and not st["pvw_ready"]
+        _s, pgm_frame, _a = server.PROGRAM.bus.peek()
+        _s2, pvw_frame, _a2 = server.PROGRAM.pvw_bus.peek()
+        assert pvw_frame == pgm_frame, "재생 모드의 4번 출력은 3번과 같은 화면이어야 한다"
+    finally:
+        _program_reset()
+        server.SETTINGS_FILE = old_settings
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_v201_ui_recovers_when_server_playlist_is_empty():
+    """화면이 서버의 빈 목록을 보면 목록을 다시 올려 스스로 복구한다 (빈 목록은 안 보낸다)."""
+    html = _index_html()
+    sync = _section(html, "function progSyncSoon(){", "function sendProgSync(){")
+    assert "if (!items.length) return;" in sync, "빈 목록을 서버로 보내면 송출이 지워진다"
+    rp = _section(html, "function renderProgState(st){", "/* PGM(빨강)")
+    assert "if (!st.total_items && items.length) progSyncSoon();" in rp
+    # 목록에 기대는 명령은 목록을 먼저 올린 뒤 보낸다 (재생 전에 목록이 없어 무반응이던 문제)
+    pc = _section(html, "function progCmd(action, body){", "/* 플레이리스트(경로·구간")
+    assert 'const needSync = !["load", "output", "playmode"].includes(action);' in pc
+    assert "return (needSync ? progSyncNow() : Promise.resolve(null)).then(send);" in pc
+
+
+def test_v201_auto_output_setting_and_ui_status():
+    """앱이 켜져 있는 동안 3·4번 송출은 자동으로 켜진다 (auto_output, 기본 켜짐)."""
+    assert server.DEFAULT_SETTINGS.get("auto_output") is True
+    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    assert "def program_auto_onair()" in src
+    assert 'threading.Thread(target=program_auto_onair' in src
+    html = _index_html()
+    assert "function ensureOutputOn()" in html
+    assert "if (autoOutputTried || outputOffByUser || progState.onair) return;" in html
+    assert "if (typeof ensureOutputOn === \"function\") ensureOutputOn();" in html
 
 
 if __name__ == "__main__":
