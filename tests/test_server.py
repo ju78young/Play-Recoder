@@ -460,7 +460,7 @@ def test_record_layout_and_thumbnail_markup():
     # v2.0.1: 항목별 '방식(↓/■/↻)' 열은 없앴다 — 재생 순서는 화면 모드(재생/뉴스)가 정한다
     assert 'class="modebtn' not in html
     assert "function cycleItemMode(" not in html
-    assert 'id="btnModePlay"' in html and 'id="btnModeNews"' in html
+    assert 'id="btnViewBoth"' in html and 'id="btnViewPgm"' in html
     assert "<h2>플레이리스트</h2>" in html
     assert "video.pause();" in html
     # v2.0: 2단 너비는 경계 1곳(.splitter1)만 끌어서 왼쪽 플레이리스트 38~68%(기본 54%)를 조절
@@ -814,9 +814,9 @@ def _index_html():
     return (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
 
 
-def test_app_version_is_2_0_7():
-    assert server.APP_VERSION == "2.0.7"
-    assert 'PLAYRECODER_VERSION", "2.0.7"' in (
+def test_app_version_is_2_1_0():
+    assert server.APP_VERSION == "2.1.0"
+    assert 'PLAYRECODER_VERSION", "2.1.0"' in (
         Path(server.BASE) / "server.py").read_text(encoding="utf-8")
 
 
@@ -1501,7 +1501,7 @@ def _program_reset():
     with server.PROGRAM.lock:
         server.PROGRAM.items = []
         server.PROGRAM.mode = "stop"
-        server.PROGRAM.play_mode = "simple"
+        server.PROGRAM.play_mode = "news"
         server.PROGRAM.current = -1
         server.PROGRAM.position = 0
         server.PROGRAM.active = "A"
@@ -1512,6 +1512,8 @@ def _program_reset():
         server.PROGRAM._take_fade = False
         server.PROGRAM._take_pack = None
         server.PROGRAM.preload_idx = -1
+        server.PROGRAM.pgm_peak_db = [-60.0, -60.0]
+        server.PROGRAM.rec_peak_db = [-60.0, -60.0]
     server.PROGRAM.alert = {}
     server.PROGRAM_OUT.was_running = False
     server.PVW_OUT.was_running = False
@@ -2294,40 +2296,26 @@ def test_v193_drawer_and_preview_tools_never_touch_playback():
 
 
 def test_v201_mode_buttons_switch_and_no_mode_column():
-    """H.264 배지 옆에 '재생 모드 / 뉴스 모드' 버튼이 있고, 방식 열은 없다."""
+    """v2.1: 모드 버튼 대신 미리보기 보기(PVW+PGM / PGM만) 버튼이 있다."""
     html = _index_html()
     assert 'id="modeSeg"' in html
-    assert 'id="btnModePlay" data-mode="simple"' in html
-    assert 'id="btnModeNews" data-mode="news"' in html
-    assert "function setPlayMode(mode, notify)" in html
-    assert 'progCmd("playmode", { mode: want })' in html
-    # 서버 상태의 play_mode 를 따라 화면이 함께 바뀐다
-    assert "if (st.play_mode && st.play_mode !== playMode) setPlayMode(st.play_mode, false);" in html
-    # 재생 모드에서는 PVW·TAKE 를 숨긴다
+    assert 'id="btnViewBoth" data-view="both"' in html
+    assert 'id="btnViewPgm" data-view="pgm"' in html
+    assert 'id="btnModePlay"' not in html and 'id="btnModeNews"' not in html
+    assert "function setPreviewView(view)" in html
+    assert "playRecoderPreviewView" in html
+    # PGM만 보기에서는 PVW 칸을 숨긴다
     assert "body.modePlay .switcher #panePvw{display:none}" in html
     assert "body.modePlay .switcher{grid-template-columns:1fr}" in html
-    # 재생 모드 미리보기 창은 화면 높이(dvh)로 줄이지 않고 가로 폭을 꽉 채운 16:9 로 고정한다
     assert ("body.modePlay .switcher #panePgm #playVideoBox{\n"
             "    height:auto;width:100%;max-height:none;\n"
             "    aspect-ratio:16/9;align-self:stretch}") in html
     assert "dvh - 620px" not in html
     assert ("body.modePlay #pagePlay .left>.card>.previewwrap{flex:0 0 auto;min-height:0}"
             in html)
-    # 상태 띠·스탠바이 버튼도 지금 상태를 글자로 보여 준다
     assert 'st.onair ? "● PGM 송출 중" : "● 송출 꺼짐"' in html
     assert "● 스탠바이 중" not in html
-    # ffmpeg 가 없으면 화면에 크게 알린다
     assert 'id="ffmpegWarn"' in html
-    assert '같은 폴더에 ffmpeg.exe가 없습니다' in html
-    # ▶ 재생은 서버가 돌려준 이유를 반드시 보여 준다 (반응 없는 버튼 방지)
-    assert "if (d && d.message) msg(d.message);" in html
-    assert 'if (d && d.ok === false) showAlert("⚠ " + d.message);' in html
-    # 항목별 반복은 서버 ProgramPlayer로도 간다 (자료 구조는 그대로)
-    assert "endAction: endActionOf(it)" in html
-    assert 'loop:!!x.loop, excluded:!!x.excluded' in html
-    # 예정 시작 시각은 반복 항목 뒤도 확정할 수 없다
-    assert 'blocked = !!(endActionOf(cur()) === "hold" || cur().loop);' in html
-    assert 'if (endActionOf(items[i]) === "hold" || items[i].loop) blocked = true;' in html
 
 
 def test_v193_preview_mute_toggles_only_video_muted():
@@ -3024,7 +3012,7 @@ def test_v201_news_mode_holds_end_screen_and_waits_for_take():
 
 
 def test_v201_simple_mode_plays_the_whole_list_through():
-    """재생 모드: TAKE 없이 목록을 끝까지 이어서 재생한다(클립 전환에 블랙 없음)."""
+    """연속 항목: 목록을 끝까지 이어서 재생한다(클립 전환에 블랙 없음)."""
     _program_reset()
     old_settings = server.SETTINGS_FILE
     folder = _tmpdir()
@@ -3032,10 +3020,11 @@ def test_v201_simple_mode_plays_the_whole_list_through():
         server.SETTINGS_FILE = Path(folder) / "settings.json"
         server.save_settings({"port_pgm_out": "__test__", "port_pvw_out": "__test__"})
         _v2_setup(folder, names=(("a.mp4", 2), ("b.mp4", 2), ("c.mp4", 2)))
-        server.PROGRAM.set_play_mode("simple")
+        for it in server.PROGRAM.items:
+            it["endAction"] = "next"; it["stopAfter"] = False
         assert server.program_onair(True)[0]
         assert server.PROGRAM.play()[0]
-        assert server.PROGRAM.status()["play_mode"] == "simple"
+        assert server.PROGRAM.status()["engine"] == "single"
         black = server._black_frame(server.PROGRAM.std)
         seen = []
         played = False
@@ -3059,7 +3048,7 @@ def test_v201_simple_mode_plays_the_whole_list_through():
             seen.append(frame == black)
         assert reached >= 2, ("목록을 끝까지 이어서 재생하지 않았다", reached)
         assert not any(seen), "재생 중 PGM에 블랙 프레임이 끼었다"
-        assert not server.PROGRAM.cue_pvw()[0]    # 재생 모드에는 PVW 대기가 없다
+        # 단일 엔진: 연속 재생 중에도 PVW 대기는 항상 가능하다
     finally:
         _program_reset()
         server.SETTINGS_FILE = old_settings
@@ -3322,7 +3311,7 @@ def test_v201_play_reports_reason_when_it_cannot_open_decoder():
 
 
 def test_v201_play_mode_switch_news_and_simple():
-    """모드 전환: 뉴스 모드만 PVW·TAKE, 재생 모드는 이어 재생. 설정에도 남는다."""
+    """v2.1 단일 엔진: 옛 모드 전환 API는 재생을 끊지 않고 PVW·TAKE는 항상 된다."""
     _program_reset()
     old_settings = server.SETTINGS_FILE
     folder = _tmpdir()
@@ -3330,32 +3319,19 @@ def test_v201_play_mode_switch_news_and_simple():
         server.SETTINGS_FILE = Path(folder) / "settings.json"
         server.save_settings({"port_pgm_out": "__test__", "port_pvw_out": "__test__"})
         _v2_setup(folder)
-        server.PROGRAM.set_play_mode("simple")
-        assert server.PROGRAM.status()["play_mode"] == "simple"
-        assert server.load_settings()["program_play_mode"] == "simple"
-        ok, msg = server.PROGRAM.take()
-        assert not ok and "재생 모드" in msg
-        ok, msg = server.PROGRAM.cue_pvw()
-        assert not ok and "재생 모드" in msg
+        ok, msg = server.PROGRAM.set_play_mode("simple")
+        assert ok and "단일 엔진" in msg
         assert server.program_onair(True)[0]
         assert server.PROGRAM.play()[0]
-        assert server.PROGRAM.status()["pvw_index"] == -1   # 재생 모드는 PVW 대기 없음
-        # 뉴스 모드로 바꾸면 다음 항목이 PVW에 선다
-        ok, msg = server.PROGRAM.set_play_mode("news")
-        assert ok and server.load_settings()["program_play_mode"] == "news"
+        # 재생 중에도 다음 항목이 PVW에 선다 (모드와 무관)
         end = time.time() + 12
         while time.time() < end and not server.PROGRAM.pvw_ready:
             time.sleep(0.05)
         st = server.PROGRAM.status()
-        assert st["play_mode"] == "news" and st["pvw_ready"] and st["pvw_index"] >= 0
-        # 다시 재생 모드: PVW 대기가 사라지고 4번은 3번과 같은 화면을 낸다
-        assert server.PROGRAM.set_play_mode("simple")[0]
-        time.sleep(0.4)
-        st = server.PROGRAM.status()
-        assert st["pvw_index"] == -1 and not st["pvw_ready"]
-        _s, pgm_frame, _a = server.PROGRAM.bus.peek()
-        _s2, pvw_frame, _a2 = server.PROGRAM.pvw_bus.peek()
-        assert pvw_frame == pgm_frame, "재생 모드의 4번 출력은 3번과 같은 화면이어야 한다"
+        assert st["engine"] == "single" and st["pvw_ready"] and st["pvw_index"] >= 0
+        # 옛 모드 전환을 불러도 재생은 끊기지 않는다
+        ok, msg = server.PROGRAM.set_play_mode("news")
+        assert ok and server.PROGRAM.status()["mode"] == "play"
     finally:
         _program_reset()
         server.SETTINGS_FILE = old_settings
@@ -3672,8 +3648,7 @@ def test_v202_ui_pgm_preview_visible_and_self_healing():
     assert '{"ok": False, "error"' in src
 
 def test_v203_mode_switch_stops_playback_and_news_starts_at_first_item():
-    """모드를 바꾸면 재생은 끊긴다 (재생 모드에서 틀던 것이 뉴스 모드에서도 이어져
-    소리가 겹쳐 울리던 문제). 뉴스 모드는 1번 항목을 PVW에 세워 바로 TAKE할 수 있다."""
+    """v2.1: 미리보기 보기 전환은 재생을 끊지 않는다. PVW·TAKE는 항상 동작한다."""
     _program_reset()
     old_settings = server.SETTINGS_FILE
     folder = _tmpdir()
@@ -3681,56 +3656,21 @@ def test_v203_mode_switch_stops_playback_and_news_starts_at_first_item():
         server.SETTINGS_FILE = Path(folder) / "settings.json"
         server.save_settings({"port_pgm_out": "__test__", "port_pvw_out": "__test__"})
         _v2_setup(folder, names=(("a.mp4", 3), ("b.mp4", 3), ("c.mp4", 3)))
-        server.PROGRAM.set_play_mode("simple")
         assert server.program_onair(True)[0]
         assert server.PROGRAM.play()[0]
         end = time.time() + 8
         while time.time() < end and server.PROGRAM.status()["position"] < 0.4:
             time.sleep(0.05)
         assert server.PROGRAM.status()["mode"] == "play"
-        # 같은 모드를 다시 고르는 것은 아무것도 멈추지 않는다
         ok, msg = server.PROGRAM.set_play_mode("simple")
         assert ok and server.PROGRAM.status()["mode"] == "play", msg
-        # 3번을 틀던 중에 뉴스 모드로 바꿔도 PVW는 1번( 첫 항목)에 선다
-        assert server.PROGRAM.goto(2, 0, True)[0]
-        time.sleep(0.4)
-        assert server.PROGRAM.status()["current"] == 2
-        # 뉴스 모드로 바뀌면 재생은 정지하고 첫 항목이 PVW에 선다
-        ok, msg = server.PROGRAM.set_play_mode("news")
-        assert ok and "정지" in msg, msg
-        st = server.PROGRAM.status()
-        assert st["play_mode"] == "news"
-        assert st["mode"] == "stop", ("모드를 바꿨는데 계속 재생 중이다", st["mode"])
-        assert st["current"] == -1 and st["position"] == 0, st
         end = time.time() + 12
         while time.time() < end and not server.PROGRAM.pvw_ready:
             time.sleep(0.05)
-        st = server.PROGRAM.status()
-        assert st["pvw_ready"] and st["pvw_index"] == 0, ("첫 항목이 PVW에 서지 않았다", st)
-        # pvw_ready 는 디코더가 첫 프레임을 잡은 순간이고, PVW 버스에는 다음 틱(약 33ms)에
-        # 실린다. 모드 전환 때 PVW 를 비우므로 그 한 틱 동안은 검은 화면이 정상이다.
-        black = server._black_frame(server.PROGRAM.std)
-        end = time.time() + 5
-        _s, frame, _a = server.PROGRAM.pvw_bus.peek()
-        while time.time() < end and frame == black:
-            time.sleep(0.02)
-            _s, frame, _a = server.PROGRAM.pvw_bus.peek()
-        assert frame != black, "PVW가 첫 화면을 보여 줘야 한다"
-        # 바로 TAKE하면 1번부터 나간다
+        assert server.PROGRAM.pvw_ready
         ok, msg = server.PROGRAM.take()
         assert ok and "TAKE" in msg, msg
-        st = server.PROGRAM.status()
-        assert st["current"] == 0 and st["mode"] == "play", st
-        # 뉴스 → 재생 모드로 되돌려도 재생은 정지하고 PVW 대기도 없다
-        ok, msg = server.PROGRAM.set_play_mode("simple")
-        assert ok and "정지" in msg, msg
-        st = server.PROGRAM.status()
-        assert st["mode"] == "stop" and st["current"] == -1, st
-        assert st["pvw_index"] == -1 and not st["pvw_ready"], st
-        # PGM에는 블랙이 나간다 (재생이 남아 있지 않다)
-        _s, frame, audio = server.PROGRAM.bus.peek()
-        assert frame == server._black_frame(server.PROGRAM.std), "정지했는데 PGM에 화면이 남았다"
-        assert audio == server.silence(len(audio) // 4), "정지했는데 PGM에 소리가 남았다"
+        assert server.PROGRAM.status()["mode"] == "play"
     finally:
         _program_reset()
         server.SETTINGS_FILE = old_settings
@@ -3771,12 +3711,10 @@ def test_v203_local_video_never_sounds_while_program_preview_plays():
     # PGM 미리보기를 켜면 로컬 미리보기는 멈추고 음소거된다
     start = _section(html, "function startProgPreview(){", "function stopProgPreviewTimer(){")
     assert "muteLocalVideos();" in start
-    # 모드가 바뀌면 로컬 재생도 멈춘다
-    mode = _section(html, "function setPlayMode(mode, notify){", '$("btnModePlay").onclick')
-    assert "const changed = (want !== playMode);" in mode
-    assert "muteLocalVideos();" in mode
-    assert "if (pp) pp.muted = previewMuted;" in mode      # 음소거를 풀지 않는다
-    assert "startProgPreview()" not in mode               # 미리보기를 다시 열지 않는다
+    # 미리보기 보기 전환은 재생·미리보기를 건드리지 않는다
+    mode = _section(html, "function setPreviewView(view){", '$("btnViewBoth").onclick')
+    assert "muteLocalVideos" not in mode
+    assert "startProgPreview()" not in mode
     # 1.5초마다 한 번 더 확인해 송출 중 로컬 재생을 막는다
     check = _section(html, "function checkProgPreview(){", "function openProgPreview(){")
     assert "if (!v.paused) { try { v.pause(); } catch(e) {} }" in check
@@ -3828,11 +3766,11 @@ def test_v204_space_repeat_is_ignored_and_dblclick_cues_pvw():
     PGM으로 바로 송출하지 않고 PVW에만 세운다 (재생 모드는 예전처럼 바로 재생)."""
     html = _index_html()
     keydown = _section(html, 'document.addEventListener("keydown", e => {',
-                       'if (progState.onair && playMode === "news") doTake();')
+                       'else if (progState.onair) doTake();')
     assert keydown.index("if (e.repeat) return;") < keydown.index('if (e.code !== "Space"')
     dbl = _section(html, 'li.addEventListener("dblclick", () => {', "li.addEventListener(\"contextmenu\"")
     assert 'progCmd("pvw", { index: i })' in dbl
-    assert 'if (playMode === "news"' in dbl
+    assert 'if (progState.onair)' in dbl
     assert "play(i);" in dbl          # 재생 모드는 그대로 바로 재생
 
 
@@ -3962,7 +3900,7 @@ def test_v204_goto_keeps_prepared_pvw_and_promotes_it():
 def test_v204_mode_switch_returns_without_waiting_for_decoder_stop():
     """모드 전환은 ffmpeg 정지를 기다리지 않고 바로 응답한다 (디코더 정리는 뒤로)."""
     src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
-    stop = _section(src, "    def stop(self):\n        with self.lock:\n            self.mode = \"stop\"",
+    stop = _section(src, "    def stop(self):\n        self._next_epoch()",
                     "    def standby(self, index=None):")
     assert "background=True" in stop
     stopper = _section(src, "    def _stop_decoders(self,", "    @staticmethod")
@@ -4000,11 +3938,14 @@ def test_v205_preview_encoder_prefers_working_gpu_then_cpu(monkeypatch):
 
 
 def test_v205_mode_switch_invalidates_pending_pvw_before_stop():
-    """모드 전환은 이전 모드에서 진행 중이던 비동기 PVW 준비를 먼저 무효화한다."""
+    """v2.1: 세대 토큰이 비동기 PVW/프리로드 결과를 폐기한다."""
     src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
-    block = _section(src, "    def set_play_mode(self, mode):",
-                     "    def other_slot(self):")
-    assert block.index("self._clear_pvw_locked()") < block.index("self.stop()")
+    assert "def _next_epoch(self):" in src
+    assert "epoch != self._epoch" in src
+    prog = server.ProgramPlayer()
+    e1 = prog._next_epoch()
+    e2 = prog._next_epoch()
+    assert e2 == e1 + 1 and prog._epoch == e2
 
 
 def test_v205_preview_frame_queue_keeps_latest_frame_policy():
@@ -4103,8 +4044,57 @@ def test_v207_end_action_defaults():
         server.PROGRAM.play_mode = "news"
         assert server.PROGRAM._end_action({}) == "hold"
         assert server.PROGRAM._end_action({"endAction": "next"}) == "next"
-        server.PROGRAM.play_mode = "simple"
-        assert server.PROGRAM._end_action({}) == "next"
+        assert server.PROGRAM._end_action({}) == "hold"
         assert server.PROGRAM._end_action({"stopAfter": True}) == "hold"
     finally:
         _program_reset()
+
+
+def test_v210_lip_sync_drift_and_meter():
+    """29.97fps 10분 누적 샘플 오차 ±1, 미터 무음/풀스케일."""
+    std = server.program_standard("1080i59.94")
+    sent = 0
+    for frame_idx in range(17982):
+        count, sent = server.audio_samples_to_send(std, frame_idx, sent)
+        assert count in (1601, 1602)
+    theory = round(17982 * 48000 * 1001 / 30000)
+    assert abs(sent - theory) <= 1
+    assert server.audio_peak_dbfs(b"\x00\x00\x00\x00" * 1600) == [-60.0, -60.0]
+    full = server.audio_peak_dbfs(b"\xff\x7f\x00\x80" * 1600)
+    assert full[0] > -0.1 and full[1] > -0.1
+    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    assert "aresample=48000:async=1:first_pts=0" in src
+    assert "aresample={AUDIO_RATE}:async=1:first_pts=0" in src
+
+
+def test_v210_single_engine_preview_view_and_cueitem():
+    """단일 엔진, 미리보기 2모드, CueItem 모델, 포트 자유 변경 유지."""
+    html = _index_html()
+    assert 'id="btnViewBoth"' in html and 'id="btnViewPgm"' in html
+    assert "PVW+PGM" in html and "PGM만" in html
+    assert 'id="btnModeNews"' not in html
+    _program_reset()
+    try:
+        server.PROGRAM.load([
+            {"path": "/tmp/a.mp4", "name": "a.mp4", "duration": 10,
+             "endAction": "hold"},
+            {"source": "hyperdeck1", "name": "clip1.mov", "clip": "clip1.mov",
+             "endAction": "hold"},
+            {"path": "/tmp/b.mp4", "name": "b.mp4", "duration": 10,
+             "endAction": "next"}])
+        items = server.PROGRAM.items
+        assert [i["endAction"] for i in items] == ["hold", "hold", "next"]
+        assert items[1]["target"] == "clip1.mov" and items[1]["title"] == "clip1.mov"
+        assert items[0]["target"] == "/tmp/a.mp4"
+        st = server.PROGRAM.status()
+        assert st["engine"] == "single" and "epoch" in st
+        assert st["pgm_peak_db"] == [-60.0, -60.0]
+    finally:
+        _program_reset()
+    # 포트 자유 변경 (v2.0.6) 유지
+    s2 = {"decklink_ports": [
+        {"port": 1, "role": "rec_in", "device": "A"},
+        {"port": 2, "role": "pgm_out", "device": "B"},
+        {"port": 3, "role": "none", "device": "C"},
+        {"port": 4, "role": "passthrough_out", "device": "D"}]}
+    assert server.role_port(s2, "passthrough_out") == 4

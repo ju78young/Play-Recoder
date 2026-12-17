@@ -185,7 +185,7 @@
               background:#dbeafe;border:1px solid #93c5fd;border-radius:999px;
               padding:5px 11px;cursor:pointer;white-space:nowrap}
   .codecbadge:hover{background:#bfdbfe}
-  /* 재생 방식 전환: H.264 배지 옆에 나란히 (뉴스 모드 / 재생 모드) */
+  /* 미리보기 보기 전환: H.264 배지 옆에 나란히 (PVW+PGM / PGM만) */
   .modeSeg{display:flex;flex:0 0 auto;border:2px solid #b9c8dc;border-radius:10px;
            overflow:hidden;background:#fff}
   .modeSeg button{min-height:38px;padding:0 13px;border:0;background:#fff;color:#0d3c6b;
@@ -396,11 +396,11 @@
   .takebtn:disabled{background:#334155;color:#94a3b8;cursor:not-allowed}
   .takebtn:not(:disabled):hover{background:#15803d}
   #playVideoBox{aspect-ratio:16/9;width:100%;background:#000;overflow:hidden;display:flex;align-items:center}
-  /* v2.0.3: 뉴스 모드에서 PGM 칸도 PVW와 똑같이 '가로 폭에 맞춘 16:9'로 고정한다.
+  /* v2.0.3: 두 개 보기에서 PGM 칸도 PVW와 똑같이 '가로 폭에 맞춘 16:9'로 고정한다.
      예전에는 PGM 박스에 aspect-ratio:auto 와 height:100% 를 주고 부모를
      flex:1 1 auto 로 두었는데, 부모 높이가 내용으로 정해지며 PGM이 좁고
      세로로 찌그러졌다 (1600x900 실측: PGM 241x236 vs PVW 313x176).
-     재생 모드(한 칸)는 지금 크기를 그대로 둔다 (body.modeNews 로만 적용). */
+     PGM만 보기(한 칸)는 지금 크기를 그대로 둔다 (body.modeNews 로만 적용). */
   body.modeNews #pagePlay #panePgm .previewwrap{position:relative;gap:0;flex:0 0 auto;min-height:0}
   /* [L 미터 | 16:9 PGM | R 미터]가 모두 빨간 테두리 안에 들어오게: 영상 칸이
      남는 폭을 차지하되(flex:1 1 0) 미터 자리를 밀어내지 않게 폭을 0부터 늘린다
@@ -411,7 +411,7 @@
   /* v2.0.4: L/R 미터를 영상 위에 반투명 오버레이로 얹는다. 미터가 flex로 폭을
      나눠 가지면 PGM 영상만 241x136으로 작아져 PVW(313x176)와 달라졌다.
      오버레이로 두면 영상 칸이 칸 폭 전체를 차지해 PVW와 같은 16:9가 된다.
-     (재생 모드에는 영향 없게 body.modeNews 로만 적용한다.) */
+     (PGM만 보기에는 영향 없게 body.modeNews 로만 적용한다.) */
   body.modeNews #pagePlay #panePgm .previewwrap .sidemeter{
     position:absolute;top:6px;bottom:6px;width:14px;z-index:5;opacity:.85;
     padding:3px 2px;gap:2px;pointer-events:none}
@@ -421,12 +421,12 @@
   body.modeNews #pagePlay #panePvw .pvwbox{flex:0 0 auto;min-height:0;width:100%;max-width:100%}
   #playVideoBox>video{width:100%;height:100%;object-fit:contain;background:#000}
   @media (max-width:760px){.switcher{grid-template-columns:1fr}}
-  /* 재생 모드: PVW·TAKE 없이 미리보기 한 창(16:9)만 크게 */
+  /* PGM만 보기: 미리보기 한 창(16:9)만 크게 */
   body.modePlay .switcher{grid-template-columns:1fr}
   body.modePlay .switcher #panePvw{display:none}
   body.modePlay .switcher #panePgm .swtag{display:none}
   body.modePlay .switcher #panePgm .swout{font-size:14px}
-  /* 재생 모드: 미리보기 한 칸. 가로 폭에 꽉 차는 16:9 크기로 고정한다 (화면 높이로 줄이지 않는다).
+  /* PGM만 보기: 미리보기 한 칸. 가로 폭에 꽉 차는 16:9 크기로 고정한다 (화면 높이로 줄이지 않는다).
      화면이 낮으면 오른쪽 미리보기 패널이 세로로 스크롤된다 (아래로 내려 VCR·저장/불러오기 사용) */
   body.modePlay .switcher #panePgm #playVideoBox{
     height:auto;width:100%;max-height:none;
@@ -1647,11 +1647,11 @@
     <div class="card">
       <div class="playlist-title-row"><h2>플레이리스트</h2>
         <button class="codecbadge" id="codecBadge" title="누르면 녹화 탭 코덱 설정으로 이동합니다">H.264</button>
-        <div class="modeSeg" id="modeSeg" role="group" aria-label="재생 방식 선택">
-          <button type="button" id="btnModePlay" data-mode="simple" class="on"
-                  title="TAKE 없이 미리보기 한 창에서 목록 순서대로 쭉 재생합니다">재생 모드</button>
-          <button type="button" id="btnModeNews" data-mode="news"
-                  title="PVW에 다음 항목을 대기시키고 TAKE(스페이스바)로 하나씩 송출합니다">뉴스 모드</button>
+        <div class="modeSeg" id="modeSeg" role="group" aria-label="미리보기 보기 선택">
+          <button type="button" id="btnViewBoth" data-view="both" class="on"
+                  title="PVW(다음 화면)와 PGM(송출 화면)을 나란히 봅니다">PVW+PGM</button>
+          <button type="button" id="btnViewPgm" data-view="pgm"
+                  title="PGM(송출 화면)만 크게 봅니다. PVW 대기·TAKE는 그대로 동작합니다">PGM만</button>
         </div>
 </div>
       <div class="plhead"><span>번호</span><span>썸네일</span><span>파일명</span><span>길이</span><span title="지금 기준으로 이 클립이 시작되는 예정 시각">예정 시작</span><span>상태</span><span></span></div><ul id="list"></ul>
@@ -2254,9 +2254,7 @@ function beginSeekGuard(){
   seekTimer = setTimeout(()=>{ seeking = false; }, 15000);  // 안전장치
 }
 function endSeekGuard(){ seeking = false; clearTimeout(seekTimer); }
-/* 항목별 재생 방식(방식 열)은 없어졌다: 연속 재생은 모드가 정한다.
-   - 재생 모드: 목록 순서대로 쭉 이어서 재생
-   - 뉴스 모드: 항목이 끝나면 끝 화면을 잡고 TAKE를 기다림 */
+/* 단일 엔진: 끝 동작은 항목별 Hold/연속이 정한다 (모드 분기 없음). */
 
 function channelOf(it){
   if (it.channel) return it.channel;
@@ -2290,12 +2288,11 @@ function cur(){ return items[current]; }
    제외 항목은 연속 재생·이전/다음·시간 계산·예정 시작에서 모두 빠진다. */
 function isExcluded(it){ return !!(it && it.excluded); }
 /* 항목 끝 동작: hold=끝나면 다음 클립 첫 화면에서 대기 / next=연속 자동 재생.
-   명시가 없으면 뉴스 모드는 Hold, 재생 모드는 연속이 기본이다. */
+   명시가 없으면 Hold가 기본이다. 연속은 항목 토글·전체 연속으로 바꾼다. */
 function endActionOf(it){
   if (it && (it.endAction === "hold" || it.endAction === "next")) return it.endAction;
   if (it && it.stopAfter) return "hold";
-  const nb = document.getElementById("btnModeNews");
-  return (nb && nb.classList.contains("on")) ? "hold" : "next";
+  return "hold";   /* 단일 엔진 기본값: 끝나면 다음 첫 화면에서 대기 */
 }
 function setEndAction(it, action){
   it.endAction = action;
@@ -2565,9 +2562,9 @@ function render(){
         : "'제외 / 해제'를 누르면 재생에서 제외됩니다."));
     });
     li.addEventListener("dblclick", () => {
-      /* v2.0.4: 뉴스 모드에서는 더블클릭해도 곧바로 송출(PGM)하지 않고 PVW에만
+      /* 송출 중에는 더블클릭해도 곧바로 송출(PGM)하지 않고 PVW에만
          세운다 — 방송 중에 잘못 눌렀다고 화면이 바뀌면 안 된다. 송출은 TAKE로. */
-      if (playMode === "news" && (progState.onair || progState.play_mode === "news")) {
+      if (progState.onair) {
         selected = i;
         progCmd("pvw", { index: i }).then(r => {
           if (r && r.message) msg(r.message);
@@ -4032,49 +4029,31 @@ function progSyncNow(){
   return sendProgSync();
 }
 
-/* 화면 운용 방식: 뉴스 모드(PVW·TAKE로 하나씩) / 재생 모드(한 창에서 목록을 쭉) */
-let playMode = "simple";
-function setPlayMode(mode, notify){
-  const want = (mode === "news") ? "news" : "simple";
-  const changed = (want !== playMode);
-  playMode = want;
-  document.body.classList.toggle("modeNews", want === "news");
-  document.body.classList.toggle("modePlay", want === "simple");
-  ["btnModePlay", "btnModeNews"].forEach(id => {
+/* 미리보기 보기 방식: PVW+PGM 두 개 보기 / PGM만 보기.
+   재생 엔진은 하나다 (항목별 Hold/연속). 보기 방식은 화면만 바꾸고
+   재생·PVW 대기·TAKE에는 영향을 주지 않는다. */
+let previewView = "both";
+function setPreviewView(view){
+  const want = (view === "pgm") ? "pgm" : "both";
+  previewView = want;
+  document.body.classList.toggle("previewBoth", want === "both");
+  document.body.classList.toggle("previewPgm", want === "pgm");
+  /* 기존 레이아웃 CSS 재사용: 두 개 보기=modeNews, PGM만=modePlay */
+  document.body.classList.toggle("modeNews", want === "both");
+  document.body.classList.toggle("modePlay", want === "pgm");
+  ["btnViewBoth", "btnViewPgm"].forEach(id => {
     const b = $(id);
     if (!b) return;
-    const on = b.dataset.mode === want;
+    const on = b.dataset.view === want;
     b.classList.toggle("on", on);
     b.setAttribute("aria-pressed", on ? "true" : "false");
   });
-  if (changed){
-    /* 모드가 바뀌면 재생은 끝난다 (서버 set_play_mode 도 PGM 재생을 정지한다).
-       송출 전 로컬 <video> 재생도 여기서 바로 멈춰, 한 모드에서 재생하던 것이
-       다른 모드에서도 이어지거나 두 소리가 겹쳐 울리지 않게 한다. */
-    standbyIdx = -1;
-    muteLocalVideos();
-    /* 송출 중이면 PGM 미리보기는 그대로 둔다 (다시 열지도, 음소거를 풀지도 않는다) */
-    const pp = $("progPreview");
-    if (pp) pp.muted = previewMuted;
-    render();
-  }
-  if (notify) {
-    progCmd("playmode", { mode: want }).then(d => {
-      if (d && d.message) msg(d.message);
-      if (d && d.ok === false) showAlert("⚠ " + d.message);
-      pollProgram();
-    });
-  }
+  try { localStorage.setItem("playRecoderPreviewView", want); } catch(e) {}
 }
-$("btnModePlay").onclick = () => {
-  if (playMode === "simple") { if (progState.onair) muteLocalVideos(); pollProgram(); return; }
-  setPlayMode("simple", true);
-};
-$("btnModeNews").onclick = () => {
-  if (playMode === "news") { if (progState.onair) muteLocalVideos(); pollProgram(); return; }
-  setPlayMode("news", true);
-};
-setPlayMode("simple", false);
+$("btnViewBoth").onclick = () => setPreviewView("both");
+$("btnViewPgm").onclick = () => setPreviewView("pgm");
+try { setPreviewView(localStorage.getItem("playRecoderPreviewView") || "both"); }
+catch(e) { setPreviewView("both"); }
 function fmtProgTime(v){ return fmt(Number(v) || 0); }
 
 /* 송출 중에는 서버가 재생 상태를 소유한다. 브라우저는 서버가 보내는 상태를
@@ -4117,7 +4096,6 @@ function renderProgState(st){
   if (!st) return;
   progState = st;
   progStatusAt = performance.now();
-  if (st.play_mode && st.play_mode !== playMode) setPlayMode(st.play_mode, false);
   const bar = $("onairBar");
   if (bar) bar.classList.toggle("on", !!st.onair);
   $("oaState").textContent = st.onair ? "● PGM 송출 중" : "● 송출 꺼짐";
@@ -4662,7 +4640,7 @@ document.addEventListener("keydown", e => {
   e.preventDefault();
   if (progState.onair && (progState.mode === "standby" || progState.mode === "end-hold"))
     $("btnPlay").click();   /* Hold 대기 중: 스페이스바로 그 클립 시작 */
-  else if (progState.onair && playMode === "news") doTake();
+  else if (progState.onair) doTake();
   else if ($("btnPlay")) $("btnPlay").click();
 });
 

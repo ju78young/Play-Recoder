@@ -39,7 +39,7 @@ UPLOAD_DIR = BASE / "uploads"
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.0.7")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.1.0")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -1959,7 +1959,7 @@ def stream_cmd(path, start, resolution="hd", gpu="auto", end=None):
         achain, has_audio = "[0:a:0]", True
     vchain = ",".join(vf)
     if has_audio:
-        fcomplex = f"[0:v]{vchain}[v];{achain}aresample=48000,asetpts=PTS-STARTPTS[a]"
+        fcomplex = f"[0:v]{vchain}[v];{achain}aresample=48000:async=1:first_pts=0,asetpts=PTS-STARTPTS[a]"
         maps = ["-map", "[v]", "-map", "[a]"]
     else:
         fcomplex = f"[0:v]{vchain}[v]"
@@ -2109,6 +2109,47 @@ def program_samples(std, n):
     """
     num, den = std["num"], std["den"]
     return (AUDIO_RATE * (n + 1) * den) // num - (AUDIO_RATE * n * den) // num
+
+
+def audio_samples_to_send(std, frame_idx, sent_samples):
+    """이번 프레임에 보낼 샘플 수와 누적값 (29.97/59.94 립싱크 드리프트 방지).
+
+    고정 샘플 수를 보내면 48000/29.97=1601.6 때문에 시간이 갈수록
+    소리가 밀린다. 누적 이론값과의 차이만 보내 오차를 ±1 샘플 안에 둔다.
+    """
+    target_total = round((frame_idx + 1) * AUDIO_RATE * std["den"] / std["num"])
+    count = target_total - sent_samples
+    return count, sent_samples + count
+
+
+def audio_peak_dbfs(chunk, channels=2, floor_db=-60.0):
+    """s16le PCM 한 덩어리의 채널별 peak dBFS [L, R] (-60 ~ 0).
+
+    PGM 출력과 REC 입력(하이퍼덱) 미터가 같은 계산을 쓴다 (모드별 분기 없음).
+    """
+    import math
+    if not chunk or channels <= 0:
+        return [floor_db] * channels
+    n = len(chunk) // 2
+    if n < channels:
+        return [floor_db] * channels
+    arr = memoryview(chunk[:n * 2]).cast("h")
+    peaks = [0] * channels
+    frames = n // channels
+    step = max(1, frames // 800)
+    for f in range(0, frames, step):
+        for c in range(channels):
+            v = arr[f * channels + c]
+            if v < 0:
+                v = -v
+            if v > peaks[c]:
+                peaks[c] = v
+    out = []
+    for peak in peaks:
+        ratio = peak / 32768.0
+        db = 20.0 * math.log10(ratio) if ratio > 1e-6 else floor_db
+        out.append(round(max(floor_db, min(0.0, db)), 1))
+    return out
 
 
 def silence(samples):
@@ -2362,7 +2403,7 @@ class RawDecoder:
         vchain = self.video_filter()
         if achain:
             fcomplex = (f"[0:v]{vchain}[v];"
-                        f"{achain}aresample={AUDIO_RATE},asetpts=PTS-STARTPTS[a]")
+                        f"{achain}aresample={AUDIO_RATE}:async=1:first_pts=0,asetpts=PTS-STARTPTS[a]")
             argv += ["-filter_complex", fcomplex,
                      "-map", "[v]", "-f", "rawvideo", "-pix_fmt", "uyvy422",
                      "pipe:1",
@@ -2511,6 +2552,13 @@ class RawDecoder:
         with self.cond:
             self.audio_buf = bytearray()
 
+    def flush(self):
+        """클립 전환 시 영상 큐·오디오 버퍼를 비운다 (이전 클립 잔류 방지)."""
+        with self.cond:
+            self.frames.clear()
+            self.audio_buf = bytearray()
+            self.cond.notify_all()
+
     @property
     def alive(self):
         return self.proc is not None and self.proc.poll() is None
@@ -2566,14 +2614,14 @@ class ProgramPlayer:
         self.items = []
         self.current = -1
         self.mode = "stop"      # stop / standby / play / pause / end-hold
-        # 화면 운용 방식
-        #   news   = 뉴스 모드: PVW에 다음 항목을 세우고 TAKE로 하나씩 송출
-        #   simple = 재생 모드: 미리보기 한 창에서 목록을 순서대로 쭉 재생
-        try:
-            self.play_mode = ("news" if load_settings().get("program_play_mode")
-                              == "news" else "simple")
-        except Exception:
-            self.play_mode = "simple"
+        # v2.1 단일 엔진: 재생/뉴스 모드 분기를 없앴다. PVW 큐잉·TAKE는
+        # 항상 가능하고, 끝나고 어떻게 할지는 항목별 end_action
+        # (NEXT=연속 / HOLD=다음 첫 화면 대기)이 정한다.
+        # play_mode는 옛 화면·설정 호환용으로만 남긴다 (값은 쓰지 않는다).
+        self.play_mode = "news"
+        self._epoch = 0            # 세대 토큰: 비동기 큐잉 결과 폐기 판정
+        self._frame_idx = 0        # 지금 클립에서 내보낸 프레임 수
+        self._sent_samples = 0     # 지금 클립에서 내보낸 오디오 샘플 누적
         self.position = 0       # 현재 클립 시작 기준 프레임
         self.loop = "off"       # off / all / one
         self.alert = {}
@@ -2596,6 +2644,8 @@ class ProgramPlayer:
         self.pvw_error = ""
         self.pvw_token = 0                # 준비 작업 무효화 번호
         self.pgm_peak = 0.0               # PGM 오디오 레벨(0~1)
+        self.pgm_peak_db = [-60.0, -60.0]  # PGM peak dBFS [L, R]
+        self.rec_peak_db = [-60.0, -60.0]  # REC 입력(하이퍼덱) peak dBFS
         self._last_audio = b""            # TAKE 순간 크로스페이드용 직전 소리
         self._take_fade = False           # 다음 틱 소리에 크로스페이드를 건다
         # TAKE가 PVW 디코더에서 꺼낸 첫 프레임·첫 소리. 버리지 않고 다음 틱에
@@ -2731,6 +2781,10 @@ class ProgramPlayer:
                 "live": is_live_item(item),
                 "tally": False,
                 "pgm_peak": round(self.pgm_peak, 4),
+                "pgm_peak_db": list(self.pgm_peak_db),
+                "rec_peak_db": list(self.rec_peak_db),
+                "engine": "single",
+                "epoch": self._epoch,
             }
 
     def _set_alert(self, text):
@@ -2742,57 +2796,27 @@ class ProgramPlayer:
         log_event("program", "경고: " + text)
 
     # --- 스위처(PGM/PVW) --------------------------------------------------
-    def set_play_mode(self, mode):
-        """뉴스 모드(PVW·TAKE로 하나씩) ↔ 재생 모드(한 창에서 쭉) 전환.
+    def _next_epoch(self):
+        """상태 변경 명령마다 세대를 올린다. 옛 비동기 작업은 결과를 버린다."""
+        with self.lock:
+            self._epoch += 1
+            return self._epoch
 
-        모드가 실제로 바뀌면 PGM에서 재생·일시정지·끝 화면으로 잡고 있던 것을
-        반드시 정지한다. 한 모드에서 재생하던 클립이 다른 모드로 넘어가
-        계속 재생되면(두 모드 모두에서 재생되는 것처럼 보임) 안 된다.
-        """
+    def _flush_transition_locked(self):
+        """클립 시작·전환 시 누적 카운터를 초기화한다 (버퍼 flush와 한 세트)."""
+        self._frame_idx = 0
+        self._sent_samples = 0
+
+    def set_play_mode(self, mode):
+        """옛 재생/뉴스 모드 전환 API 호환용. v2.1은 단일 엔진이라
+        모드를 바꾸지 않고 재생도 끊지 않는다. 미리보기 보기 방식
+        (PVW+PGM / PGM만)은 화면 쪽 설정이다."""
         mode = (mode or "").strip().lower()
         if mode not in ("news", "simple"):
-            return False, "모드는 news(뉴스 모드) 또는 simple(재생 모드)입니다."
-        with self.lock:
-            changed = (self.play_mode != mode)
-            was_playing = self.mode in ("play", "pause", "end-hold")
-            self.play_mode = mode
-            self._state_seq += 1
-        try:
-            save_settings({"program_play_mode": mode})
-        except Exception:
-            pass
-        if changed:
-            # 모드가 바뀌면 재생은 여기서 끝난다 (PGM 블랙 + 무음, 디코더 정리)
-            # 이전 모드에서 비동기로 준비하던 PVW 작업을 먼저 무효화한다.
-            # stop()은 PVW 스탠바이를 유지하는 경로이므로, 이 순서가 아니면
-            # 이전 모드의 늦은 디코더 준비 결과가 새 모드 상태에 끼어들 수 있다.
-            with self.lock:
-                self._clear_pvw_locked()
-            self.stop()
-            with self.lock:
-                self.current = -1      # 새 모드는 목록 처음부터 시작한다
-                self.position = 0
-                self.hold = None
-                self._state_seq += 1
-        if mode == "news":
-            # 첫 재생 가능한 항목을 PVW에 세워 둔다 (바로 TAKE·스탠바이)
-            self._cue_pvw_async(force=True)
-            if changed and was_playing:
-                return True, ("뉴스 모드: 재생을 정지하고 첫 항목을 PVW에 세웠습니다. "
-                              "TAKE로 하나씩 송출합니다.")
-            return True, "뉴스 모드: PVW에 다음 항목을 세우고 TAKE로 하나씩 송출합니다."
-        # 재생 모드: PVW 대기를 비우고 4번 출력은 3번과 같은 화면을 내보낸다
-        with self.lock:
-            pvw_slot = self.other_slot()
-            dec = self.decoders.get(pvw_slot)
-            self._clear_pvw_locked()
-            self.decoders[pvw_slot] = None
-        if dec is not None:
-            self._stop_async(dec)
-        if changed and was_playing:
-            return True, ("재생 모드: 재생을 정지했습니다. 목록을 순서대로 쭉 "
-                          "재생하려면 ▶ 재생을 누르세요 (TAKE 없음).")
-        return True, "재생 모드: 목록을 순서대로 쭉 재생합니다 (TAKE 없음)."
+            return False, "모드는 news 또는 simple입니다."
+        self._cue_pvw_async()
+        return True, ("단일 엔진: 항목별 Hold/연속으로 운용합니다. "
+                      "PVW·TAKE는 항상 쓸 수 있습니다.")
 
     def other_slot(self):
         """지금 PVW 역할을 맡은 엔진 이름."""
@@ -2818,8 +2842,6 @@ class ProgramPlayer:
         - 준비는 작업 스레드에서 한다(ffprobe+ffmpeg 시작에 100ms 이상 걸린다).
         """
         with self.lock:
-            if self.play_mode != "news":
-                return False, "재생 모드에서는 PVW를 쓰지 않습니다 (뉴스 모드에서만 TAKE합니다)."
             if not self.items:
                 self._clear_pvw_locked()
                 return False, "PVW에 세울 항목이 없습니다."
@@ -2841,6 +2863,7 @@ class ProgramPlayer:
                 return True, "PVW 첫 화면을 준비하는 중입니다."
             self.pvw_token += 1
             token = self.pvw_token
+            epoch = self._next_epoch()
             self.pvw_index = index
             self.pvw_ready = False
             self.pvw_pending = True
@@ -2850,7 +2873,7 @@ class ProgramPlayer:
             std = self.std
             item = dict(self.items[index])
         t = threading.Thread(target=self._pvw_worker,
-                             args=(index, slot, token, std, item),
+                             args=(index, slot, token, std, item, epoch),
                              daemon=True, name="pvw-cue")
         t.start()
         return True, f"PVW {index + 1}번 {item['name']} 준비 중"
@@ -2865,7 +2888,7 @@ class ProgramPlayer:
         self.pvw_live = False
         self.pvw_error = ""
 
-    def _pvw_worker(self, index, slot, token, std, item):
+    def _pvw_worker(self, index, slot, token, std, item, epoch=None):
         """PVW 항목의 디코더를 열고 첫 프레임을 받아 둔다 (세로 막지 않게)."""
         try:
             _it, dec = self._build_decoder(index, 0, slot, item=item, std=std)
@@ -2884,7 +2907,8 @@ class ProgramPlayer:
             return
         first = dec.take_frame(4.0)
         with self.lock:
-            stale = (token != self.pvw_token or self.pvw_index != index)
+            stale = (token != self.pvw_token or self.pvw_index != index
+                     or (epoch is not None and epoch != self._epoch))
             old = None
             if not stale:
                 old = self.decoders.get(slot)
@@ -2916,8 +2940,6 @@ class ProgramPlayer:
             except Exception as e:
                 self._set_alert(f"PVW 준비 오류: {e}")
         # 송출 중에만 PVW를 미리 열어 둔다 (꺼져 있으면 디코더만 생긴다)
-        if self.play_mode != "news":
-            return
         if not force and not PROGRAM_OUT.running:
             return
         threading.Thread(target=run, daemon=True, name="pvw-cue-bg").start()
@@ -2961,12 +2983,10 @@ class ProgramPlayer:
         스틸로 계속 내보낸다.
         """
         with self.lock:
-            if self.play_mode != "news":
-                return False, ("재생 모드에서는 TAKE를 쓰지 않습니다 "
-                               "(뉴스 모드로 바꾸면 PVW·TAKE로 하나씩 넘길 수 있습니다).")
             if not (self.pvw_ready and self.pvw_hold is not None
                     and 0 <= self.pvw_index < len(self.items)):
                 return False, "다음 항목 준비 중입니다. PVW가 준비되면 다시 눌러 주세요."
+        self._next_epoch()
         self._switch_to_pvw()
         with self.lock:
             name = (self.current_item() or {}).get("name", "")
@@ -3109,6 +3129,7 @@ class ProgramPlayer:
                       f"({delta:+.0f}초).")
 
     def seek_rel(self, delta):
+        self._next_epoch()
         """±10초 감기: 지금 위치에서 더하고 뺀다 (처음으로 돌아가지 않는다)."""
         try:
             delta = float(delta)
@@ -3282,7 +3303,7 @@ class ProgramPlayer:
             if advance:
                 with self.lock:
                     cur_item = self.current_item()
-                    hold_end = bool(cur_item and (cur_item.get("stopAfter")
+                    hold_end = bool(cur_item and (self._end_action(cur_item) == "hold"
                                                   or cur_item.get("loop")))
                 # 뉴스 모드: 항목이 끝나면 끝 화면을 잡고 PVW 다음 항목을 기다린다.
                 # 진행은 사람이 TAKE(또는 ▶ 재생·다음)로 한다.
@@ -3304,15 +3325,16 @@ class ProgramPlayer:
                 self._last_audio = audio[:4096]
                 try:
                     self.pgm_peak = audio_peak(audio)
+                    self.pgm_peak_db = audio_peak_dbfs(audio)
+                    # REC 입력 미터: 하이퍼덱 항목 재생 중에는 PGM 소리가
+                    # 곧 입력 소리다. 그 외에는 입력이 PGM에 없으므로 -60.
+                    self.rec_peak_db = (list(self.pgm_peak_db)
+                                        if is_live_item(item)
+                                        else [-60.0, -60.0])
                 except Exception:
                     pass
         # PVW: 매 틱 한 프레임 (준비 중/대기 없을 때도 신호와 화면을 유지)
-        if self.play_mode == "news":
-            pframe, paudio = self._pvw_pack(std, samples)
-        else:
-            # 재생 모드에서는 4번 출력도 3번과 같은 화면을 내보낸다 (PVW 대기 없음)
-            pframe = frame if frame is not None else self._hold_or_black()
-            paudio = silence(samples)
+        pframe, paudio = self._pvw_pack(std, samples)
         self.pvw_bus.publish(pframe, paudio)
         if advance:
             self._advance()
@@ -3412,15 +3434,16 @@ class ProgramPlayer:
                 return
             self._preload_token += 1
             token = self._preload_token
+            epoch = self._epoch
             self.preload_idx = nxt
             std = self.std
             thread = threading.Thread(target=self._preload_worker,
-                                      args=(nxt, other, token, dict(item), std),
+                                      args=(nxt, other, token, dict(item), std, epoch),
                                       daemon=True, name="program-preload")
             self._preload_thread = thread
         thread.start()
 
-    def _preload_worker(self, index, slot, token, _current_item, std):
+    def _preload_worker(self, index, slot, token, _current_item, std, epoch=None):
         """다음 클립의 ffprobe·디코더 시작을 프레임 시계 밖에서 처리한다."""
         with self.lock:
             if token != self._preload_token or self.preload_idx != index \
@@ -3442,7 +3465,8 @@ class ProgramPlayer:
             return
         with self.lock:
             stale = (token != self._preload_token or self.preload_idx != index
-                     or self.decoders.get(slot) is not None)
+                     or self.decoders.get(slot) is not None
+                     or (epoch is not None and epoch != self._epoch))
             if not stale:
                 self.decoders[slot] = dec
         if stale:
@@ -3523,7 +3547,11 @@ class ProgramPlayer:
             source = str(it.get("source") or "")
             if not path and source not in LIVE_SOURCES:
                 continue
-            entry = {"path": path,
+            entry = {"id": str(it.get("id") or path or source),
+                     "title": it.get("title") or it.get("name") or Path(path).name,
+                     "target": (str(it.get("clip") or it.get("name") or "")
+                                if source in LIVE_SOURCES else path),
+                     "path": path,
                      "name": it.get("name") or Path(path).name, "source": source,
                      "clip": str(it.get("clip") or it.get("name") or ""),
                      "duration": float(it.get("duration") or 0),
@@ -3531,10 +3559,8 @@ class ProgramPlayer:
                      "trimEnd": it.get("trimEnd"),
                      "stopAfter": bool(it.get("stopAfter"))
                      or str(it.get("endAction") or "").lower() == "hold",
-                     "endAction": ("hold" if (bool(it.get("stopAfter"))
-                                   or str(it.get("endAction") or "").lower() == "hold")
-                                   else "next" if str(it.get("endAction") or "").lower() == "next"
-                                   else ""),
+                     "endAction": ("next" if str(it.get("endAction") or "").lower() == "next"
+                                   and not it.get("stopAfter") else "hold"),
                      "loop": bool(it.get("loop")),
                      "excluded": bool(it.get("excluded"))}
             if entry["trimEnd"] in ("", None):
@@ -3604,6 +3630,7 @@ class ProgramPlayer:
         return len(clean)
 
     def play(self):
+        self._next_epoch()
         with self.lock:
             if self.mode == "play":
                 return True, "이미 재생 중입니다."
@@ -3657,12 +3684,15 @@ class ProgramPlayer:
                 return False, ("재생할 수 없습니다: " + idx_name
                                + (" — " + reason if reason else "") + hint)
         else:
-            dec.clear_audio()
+            dec.flush()
+        with self.lock:
+            self._flush_transition_locked()
         self.start_clock()
         self._cue_pvw_async()
         return True, f"재생: {item['name']}"
 
     def pause(self):
+        self._next_epoch()
         with self.lock:
             if self.mode != "play":
                 return False, "재생 중이 아닙니다."
@@ -3672,6 +3702,7 @@ class ProgramPlayer:
         return True, f"일시정지: {(item or {}).get('name', '')} (소리는 무음)"
 
     def stop(self):
+        self._next_epoch()
         with self.lock:
             self.mode = "stop"
             self.position = 0
@@ -3686,6 +3717,7 @@ class ProgramPlayer:
         return True, "정지했습니다 (PGM 블랙 + 무음 · PVW 스탠바이 유지)."
 
     def standby(self, index=None):
+        self._next_epoch()
         with self.lock:
             idx = self.current if index is None else int(index)
             if not self._playable(idx):
@@ -3731,6 +3763,7 @@ class ProgramPlayer:
         return self._goto(nxt, play=True)
 
     def _goto(self, index, play=True):
+        self._next_epoch()
         with self.lock:
             nxt = self.next_playable(index)
             pre = bool(play and self.preload_idx == index
@@ -3755,6 +3788,7 @@ class ProgramPlayer:
         return True, f"{index + 1}번 {item['name']}"
 
     def goto(self, index, seconds=0.0, play=True):
+        self._next_epoch()
         """지정한 항목의 지정 지점으로 바로 간다 (브라우저 조작을 그대로 반영).
 
         v2.0.4: 예전에는 무엇을 하든 _stop_decoders()로 두 엔진을 모두 버렸다.
@@ -3799,6 +3833,7 @@ class ProgramPlayer:
         return True, f"{index + 1}번 {name}" + ("" if play else " 준비")
 
     def seek(self, seconds):
+        self._next_epoch()
         with self.lock:
             item = self.current_item()
             if item is None:
@@ -3872,8 +3907,9 @@ class ProgramPlayer:
     def _end_action(self, item):
         """항목 끝 동작: hold=다음 클립 첫 화면에서 대기, next=연속 자동 재생.
 
-        항목에 명시(endAction/stopAfter)가 있으면 그걸 따르고, 없으면
-        뉴스 모드는 hold, 재생 모드는 next가 기본이다.
+        항목에 명시(endAction/stopAfter)가 있으면 그걸 따르고,
+        없으면 hold(다음 첫 화면 대기)가 기본이다. 연속으로 돌리려면
+        항목 토글이나 [전체 연속]으로 바꾼다.
         """
         if item:
             ea = str(item.get("endAction") or "").lower()
@@ -3881,7 +3917,7 @@ class ProgramPlayer:
                 return ea
             if item.get("stopAfter"):
                 return "hold"
-        return "hold" if self.play_mode == "news" else "next"
+        return "hold"
 
     def _advance(self):
         """클립이 끝났을 때.
@@ -4721,8 +4757,13 @@ class ProgramFeed:
                     with self.lock:
                         self.dropped += 1
             try:
-                self._frame_q.put(frame, timeout=0.5)
+                self._frame_q.put_nowait(frame)
             except queue.Full:
+                try:
+                    self._frame_q.get_nowait()   # 가장 오래된 프레임 버리기
+                    self._frame_q.put_nowait(frame)
+                except Exception:
+                    pass
                 with self.lock:
                     self.dropped += 1
 
@@ -5071,7 +5112,11 @@ class MonitorOut:
                     self._audio_q.put_nowait(audio)
                 except Exception:
                     pass
-            self._frame_q.put(frame, timeout=0.5)
+            try:
+                self._frame_q.put_nowait(frame)
+            except queue.Full:
+                self._frame_q.get_nowait()
+                self._frame_q.put_nowait(frame)
             with self.lock:
                 self.frames += 1
             return True
