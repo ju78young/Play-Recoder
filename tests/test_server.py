@@ -97,7 +97,7 @@ def test_validate_ports_two_record_inputs():
             "port_play_out": "C", "port_monitor_out": "D"}
     assert server.validate_ports(base) == ""
     dup = {**base, "port_record_in2": "A"}
-    assert "녹화 입력 2" in server.validate_ports(dup)
+    assert "하이퍼덱 입력" in server.validate_ports(dup)
 
 
 def test_stream_requires_recording_and_hides_key():
@@ -814,9 +814,9 @@ def _index_html():
     return (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
 
 
-def test_app_version_is_2_0_5():
-    assert server.APP_VERSION == "2.0.5"
-    assert 'PLAYRECODER_VERSION", "2.0.5"' in (
+def test_app_version_is_2_0_6():
+    assert server.APP_VERSION == "2.0.6"
+    assert 'PLAYRECODER_VERSION", "2.0.6"' in (
         Path(server.BASE) / "server.py").read_text(encoding="utf-8")
 
 
@@ -911,8 +911,9 @@ def test_v182_settings_tab_and_simplified_rec_tab():
     settings = _section(html, 'id="pageSettings"', 'id="pageHyper"')
     # 무거운 설정은 모두 설정 탭으로
     for moved in ('id="streamKey"', 'id="codec"', 'id="resolution"', 'id="gpu"',
-                  'id="portPgmOut"', 'id="portPvwOut"', 'id="portMonitorOut"',
-                  'id="portRecordIn"', 'id="portRecordIn2"', 'id="recFolder"', 'id="driveOn"',
+                  'id="portRole1"', 'id="portRole2"', 'id="portRole3"', 'id="portRole4"',
+                  'id="portDev1"', 'id="portDev2"', 'id="portDev3"', 'id="portDev4"',
+                  'id="portRecordIn"', 'id="recFolder"', 'id="driveOn"',
                   'id="btnPlayOut"', 'id="btnMonitorOut"', 'id="capacityBox"',
                   'id="streamBitrate"', 'id="addAfter"'):
         assert moved not in rec, moved
@@ -923,11 +924,11 @@ def test_v182_settings_tab_and_simplified_rec_tab():
                  'id="btnRecCh2"', 'id="recPreviewMain"', 'id="streamFixed"',
                  'id="btnStream"', 'id="btnMonCh1"'):
         assert kept in rec, kept
-    # v2.0 포트 이름: 1·2번 입력 / 3번 PGM 출력 / 4번 PVW 출력
-    assert "1번 · 입력 (라우터 PGM 확인 · 녹화 CH1)" in settings
-    assert "2번 · 입력 (하이퍼덱 1 SDI 쓰루아웃 · 녹화 CH2)" in settings
-    assert "3번 · PGM 출력" in settings
-    assert "4번 · PVW 출력" in settings
+    # v2.0.6 포트 역할은 설정에서 자유롭게 변경 가능
+    assert "포트마다 역할을 내맘대로 바꿀 수 있습니다" in settings
+    assert "4번을 패스스루로 바꾸는 것도 됩니다" in settings
+    for n in (1, 2, 3, 4):
+        assert f"{n}번 포트 · 역할 / 장치" in settings
     assert "📺 SDI 실제 출력" in settings and "🖥 모니터용 출력" in settings
     # 설정 탭은 스크롤, 코드 바는 카드 전체 폭 (높이는 화면 배율에 맞춰 계산)
     assert ("#pageSettings.on{display:block;height:calc(var(--refh) - var(--chrome) - 28px);"
@@ -2329,7 +2330,7 @@ def test_v201_mode_buttons_switch_and_no_mode_column():
     assert ("body.modePlay #pagePlay .left>.card>.previewwrap{flex:0 0 auto;min-height:0}"
             in html)
     # 상태 띠·스탠바이 버튼도 지금 상태를 글자로 보여 준다
-    assert 'st.onair ? "● 3·4번 송출 중" : "● 송출 꺼짐"' in html
+    assert 'st.onair ? "● PGM 송출 중" : "● 송출 꺼짐"' in html
     assert 'on ? "● 스탠바이 중" : "⏸ 스탠바이"' in html
     # ffmpeg 가 없으면 화면에 크게 알린다
     assert 'id="ffmpegWarn"' in html
@@ -2456,28 +2457,26 @@ def test_v193_program_load_keeps_playing_when_item_index_shifts():
 
 
 def test_v193_dual_program_sdi_output_default_and_simultaneous():
-    """3번 PGM·4번 PVW 두 출력이 한 세션 동안 함께 살아 있고, 같은 SDI 규격을 쓴다.
-
-    v2.0(PGM/PVW 스위처)부터 2번 포트는 하이퍼덱 1 입력이므로 예전의
-    '2번 모니터 동시 출력' 대신 4번 PVW가 PGM과 나란히 상시 출력된다.
-    """
-    assert server.DEFAULT_SETTINGS["port_pvw_out"] == ""
-    assert server.MONITOR.SOURCES == ("program", "ch1", "ch2")
+    """1번 PGM·3번 패스스루 출력이 함께 살아 있고 4번 예비는 꺼져 있다."""
+    assert server.DEFAULT_SETTINGS["decklink_ports"][0]["role"] == "pgm_out"
+    assert server.DEFAULT_SETTINGS["decklink_ports"][1]["role"] == "rec_in"
+    assert server.DEFAULT_SETTINGS["decklink_ports"][2]["role"] == "passthrough_out"
+    assert server.DEFAULT_SETTINGS["decklink_ports"][3]["role"] == "none"
     src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
-    assert "4번 PVW 출력도 켰습니다" in src
+    assert "패스스루 출력도 켰습니다" in src
     _program_reset()
     old_settings = server.SETTINGS_FILE
     folder = _tmpdir()
     try:
         server.SETTINGS_FILE = Path(folder) / "settings.json"
-        server.save_settings({"port_pgm_out": "__test__", "port_pvw_out": "__test__"})
+        server.save_settings({"port_pgm_out": "__test__", "port_record_in2": "__test__", "port_passthrough_out": "__test__", "port_spare": "__test__"})
         a = _make_clip(folder, "a.mp4", 3)
         b = _make_clip(folder, "b.mp4", 2, 660)
         server.PROGRAM.load([{"path": a}, {"path": b}])
         _news_mode()
         ok, msg = server.program_onair(True)
         assert ok, msg
-        assert server.PROGRAM_OUT.running and server.PVW_OUT.running
+        assert server.PROGRAM_OUT.running and server.PASSTHROUGH_OUT.running and not server.PVW_OUT.running
         assert server.PROGRAM.play()[0]
         end = time.time() + 5
         while time.time() < end and not server.PROGRAM.pvw_ready:
@@ -2485,13 +2484,11 @@ def test_v193_dual_program_sdi_output_default_and_simultaneous():
         assert server.PROGRAM.pvw_ready, "PVW 스탠바이가 준비되지 않았다"
         time.sleep(0.6)
         assert server.PROGRAM_OUT.status()["written"] > 5
-        assert server.PVW_OUT.status()["written"] > 5
-        assert server.PROGRAM_OUT.std == server.PVW_OUT.std   # 같은 SDI 규격
         # PVW 출력 소리는 언제나 무음
         _seq, _frame, audio = server.PROGRAM.pvw_bus.peek()
         assert audio == server.silence(len(audio) // 4)
         ok, msg = server.program_onair(False)
-        assert ok and not server.PROGRAM_OUT.running and not server.PVW_OUT.running
+        assert ok and not server.PROGRAM_OUT.running and not server.PASSTHROUGH_OUT.running and not server.PVW_OUT.running
     finally:
         _program_reset()
         server.SETTINGS_FILE = old_settings
@@ -2852,7 +2849,7 @@ def test_v194_preload_off_frame_clock_and_monitor_follows_bus_seq():
 
 
 # ==========================================================================
-# v2.0: PGM/PVW 스위처 (3번 PGM · 4번 PVW, A/B 듀얼 엔진, 무블랙 TAKE)
+# v2.0: PGM/PVW 스위처 (화면 PVW · 1번 PGM SDI, A/B 듀얼 엔진, 무블랙 TAKE)
 # ==========================================================================
 
 def _news_mode():
@@ -2871,10 +2868,10 @@ def _v2_setup(folder, names=(("a.mp4", 4), ("b.mp4", 3), ("c.mp4", 3))):
 
 
 def test_v200_port_roles_defaults_and_overlap_warning():
-    """1·2번은 입력, 3번 PGM, 4번 PVW가 기본 역할이다. 입력과 출력이 겹치면 경고만."""
+    """1번 PGM, 2번 하이퍼덱 입력, 3번 패스스루, 4번 예비가 기본 역할이다."""
     assert "port_pgm_out" in server.DEFAULT_SETTINGS
-    assert "port_pvw_out" in server.DEFAULT_SETTINGS
-    assert server.DEFAULT_SETTINGS["port_monitor_out"] == ""   # 2번은 이제 입력
+    assert "port_passthrough_out" in server.DEFAULT_SETTINGS
+    assert "port_spare" in server.DEFAULT_SETTINGS
     src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
     # 녹화 입력이 비면 1번·2번 기본 배정을 쓴다
     assert "default_decklink_inputs" in src
@@ -2883,10 +2880,10 @@ def test_v200_port_roles_defaults_and_overlap_warning():
                                      {"port_pgm_out": "DeckLink (1)",
                                       "port_play_out": "", "port_pvw_out": ""})
     assert "녹화는 끄지 않고" in warn
-    # PGM·PVW가 같은 포트면 경고
-    ws = server.port_warnings({"port_pgm_out": "X", "port_pvw_out": "X",
+    # PGM·패스스루가 같은 포트면 경고
+    ws = server.port_warnings({"port_pgm_out": "X", "port_passthrough_out": "X",
                                "port_record_in": "", "port_record_in2": ""})
-    assert any("PGM" in w and "PVW" in w for w in ws)
+    assert any("PGM" in w and "패스스루" in w for w in ws)
 
 
 def test_v200_ui_has_switcher_panes_take_and_space():
@@ -3218,7 +3215,7 @@ def test_v200_recording_still_works_while_pgm_pvw_on_air():
         server.save_settings({"port_pgm_out": "__test__", "port_pvw_out": "__test__",
                               "port_record_in": "__test__", "port_record_in2": "__test__"})
         _v2_setup(folder)
-        assert server.program_onair(True)[0]     # 3·4번 출력부터 켜 둔 상태에서
+        assert server.program_onair(True)[0]     # 1번 PGM 출력부터 켜 둔 상태에서
         rec = server.RECORDERS[1]
         # 이 시험 환경은 코어·스레드가 적어 PGM/PVW와 함께 HD 인코딩을 띄우면
         # ffmpeg가 실패할 수 있다. '송출 중에도 녹화가 된다'를 보는 것이므로
@@ -3394,7 +3391,7 @@ def test_v201_ui_recovers_when_server_playlist_is_empty():
 
 
 def test_v201_auto_output_setting_and_ui_status():
-    """앱이 켜져 있는 동안 3·4번 송출은 자동으로 켜진다 (auto_output, 기본 켜짐)."""
+    """앱이 켜져 있는 동안 1·3번 송출은 자동으로 켜진다 (auto_output, 기본 켜짐)."""
     assert server.DEFAULT_SETTINGS.get("auto_output") is True
     src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
     assert "def program_auto_onair()" in src
@@ -4062,3 +4059,29 @@ if __name__ == "__main__":
                 print("FAILED", _name, _e)
     print(f"{len(failed)} failed" if failed else "all tests passed")
     sys.exit(1 if failed else 0)
+
+
+def test_v206_port_roles_freely_configurable():
+    """1 입력 2 출력 3 패스스루 4 none, 4번 패스스루도 가능."""
+    s = {"decklink_ports": [
+        {"port": 1, "role": "rec_in", "device": "DeckLink (1)"},
+        {"port": 2, "role": "pgm_out", "device": "DeckLink (2)"},
+        {"port": 3, "role": "passthrough_out", "device": "DeckLink (3)"},
+        {"port": 4, "role": "none", "device": "DeckLink (4)"}]}
+    ports = server.normalize_decklink_ports(s)
+    assert [e["role"] for e in ports] == ["rec_in", "pgm_out", "passthrough_out", "none"]
+    assert ports[2]["from_port"] == 1
+    assert server.role_device(s, "pgm_out") == "DeckLink (2)"
+    assert server.role_device(s, "rec_in") == "DeckLink (1)"
+    assert server.validate_ports(s) == ""
+    s2 = {"decklink_ports": [
+        {"port": 1, "role": "pgm_out", "device": "A"},
+        {"port": 2, "role": "rec_in", "device": "B"},
+        {"port": 3, "role": "none", "device": "C"},
+        {"port": 4, "role": "passthrough_out", "device": "D"}]}
+    assert server.role_port(s2, "passthrough_out") == 4
+    assert server.normalize_decklink_ports(s2)[3]["from_port"] == 2
+    dup = {"decklink_ports": [
+        {"port": 1, "role": "pgm_out", "device": "A"},
+        {"port": 2, "role": "pgm_out", "device": "B"}]}
+    assert "한 포트에만" in server.validate_ports(dup)

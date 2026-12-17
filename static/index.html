@@ -1287,7 +1287,7 @@
   /* 3) 위 카드(미리보기·시간줄·다음 파일·VCR)가 1600×900 기준 화면 높이 안에 스크롤 없이 다 들어오게.
         송출 상태 띠가 두 줄로 접혀도 잘리지 않고, 긴 한글 파일명은 2줄까지만 보이고
         전체 이름은 마우스를 올리면(title) 보인다 */
-  /* 4) 송출 상태 띠: 한 줄 (상태 · 모드 · 시각 · 송출 끄기) — 3·4번이 켜져 있는지 한눈에 */
+  /* 4) 송출 상태 띠: 한 줄 (상태 · 모드 · 시각 · 송출 끄기) — 1·3번이 켜져 있는지 한눈에 */
   #pagePlay .onairbar{display:grid;grid-template-columns:auto minmax(0,1fr) auto;
     align-items:center;gap:0 8px;max-height:none;min-height:0;
     padding:4px 8px;font-size:13px;line-height:1.3;overflow:hidden}
@@ -1519,9 +1519,9 @@
   <section class="left">
     <div class="card">
       <div class="onairbar" id="onairBar" role="status">
-        <span class="oastate" id="oaState">● 3·4번 송출 꺼짐</span>
+        <span class="oastate" id="oaState">● PGM 송출 꺼짐</span>
         <span class="oatime" id="oaTime">0:00 / 0:00</span>
-        <button class="oabtn" id="btnProgOn" title="3·4번 SDI 송출을 끄거나 켭니다 (앱이 켜져 있는 동안은 자동으로 켜져 있습니다)">송출 끄기</button>
+        <button class="oabtn" id="btnProgOn" title="PGM SDI 송출을 끄거나 켭니다 (앱이 켜져 있는 동안은 자동으로 켜져 있습니다)">송출 끄기</button>
       </div>
       <div class="ffmpegwarn" id="ffmpegWarn" hidden></div>
       <!-- 스위처: PGM(빨강·3번 출력) / PVW(초록·4번 출력)를 나란히 크게 -->
@@ -1886,21 +1886,20 @@
       </div>
       <div class="card">
         <h2>🔌 덱링크 포트 배정 · PGM/PVW 스위처</h2>
-        <div class="note">Duo 2 4포트 기준입니다.
-          <b>1·2번은 입력, 3번은 PGM 출력, 4번은 PVW 출력</b>으로 씁니다.
-          1번에는 라우터 PGM(확인용)을, 2번에는 하이퍼덱 1의 SDI 쓰루아웃을 넣습니다.
-          포트 이름은 PC마다 다를 수 있으니 아래에서 바꿔 고르면 됩니다.</div>
-        <label class="f">1번 · 입력 (라우터 PGM 확인 · 녹화 CH1)</label>
+        <div class="note">Duo 2 4포트 기준입니다. <b>포트마다 역할을 내맘대로 바꿀 수 있습니다.</b>
+          예: 1 입력 · 2 출력(PGM) · 3 패스스루 · 4 사용 안 함. 4번을 패스스루로 바꾸는 것도 됩니다.
+          패스스루는 입력 포트의 신호를 그대로 내보냅니다. PGM·패스스루·PVW·모니터 역할은 각각 한 포트에만 배정하세요.</div>
+        <label class="f">1번 포트 · 역할 / 장치</label>
+        <select id="portRole1"></select><select id="portDev1"></select>
+        <label class="f">2번 포트 · 역할 / 장치</label>
+        <select id="portRole2"></select><select id="portDev2"></select>
+        <label class="f">3번 포트 · 역할 / 장치</label>
+        <select id="portRole3"></select><select id="portDev3"></select>
+        <label class="f">4번 포트 · 역할 / 장치</label>
+        <select id="portRole4"></select><select id="portDev4"></select>
+        <label class="f">녹화 CH1 입력 (선택 · 입력 포트가 2개면 두 번째 입력 사용)</label>
         <select id="portRecordIn"></select>
-        <label class="f">2번 · 입력 (하이퍼덱 1 SDI 쓰루아웃 · 녹화 CH2)</label>
-        <select id="portRecordIn2"></select>
-        <label class="f">3번 · PGM 출력 (지금 재생 중인 화면 + 소리)</label>
-        <select id="portPgmOut"></select>
-        <label class="f">4번 · PVW 출력 (다음 항목 첫 화면 스탠바이 · 무음)</label>
-        <select id="portPvwOut"></select>
-        <label class="f">추가 모니터 출력 (선택 · 4포트를 다 쓰면 비워 두세요)</label>
-        <select id="portMonitorOut"></select>
-        <div class="note">녹화 입력과 PGM/PVW 출력에 같은 포트가 배정되면 <b>녹화를 끄지 않고
+        <div class="note">녹화 입력과 출력에 같은 장치가 배정되면 <b>녹화를 끄지 않고
           화면에 경고만</b> 표시합니다 (한 포트를 입력과 출력에 동시에 쓸 수는 없습니다).</div>
         <label class="f">1번 · SDI 출력 규격 (방송 표준)</label>
         <select id="progStandard">
@@ -2688,7 +2687,7 @@ function play(i, startAt, keepPaused){
       progCmd("pvw", { index:i }).then(r => { if (r && r.message) msg(r.message); pollProgram(); });
       msg((i + 1) + "번 " + it.name + " — PVW에 세웠습니다. TAKE하면 PGM(3번)으로 나갑니다.");
     } else {
-      msg("하이퍼덱 1 클립은 PC 파일이 아닙니다. 3·4번 SDI 송출을 켠 뒤 PVW에 세우고 TAKE로 내보내세요.");
+      msg("하이퍼덱 1 클립은 PC 파일이 아닙니다. PGM SDI 송출을 켠 뒤 PVW에 세우고 TAKE로 내보내세요.");
     }
     return;
   }
@@ -3758,7 +3757,7 @@ async function loadDevices(){
     }
     if (prev) sel.value = prev;
   });
-  ["portRecordIn","portRecordIn2","portPgmOut","portPvwOut","portMonitorOut"].forEach(id => {
+  ["portRecordIn","portDev1","portDev2","portDev3","portDev4"].forEach(id => {
     const s = $(id); const prev = s.value; s.innerHTML = "";
     const none = document.createElement("option");
     none.value = ""; none.textContent = "(사용 안 함)"; s.appendChild(none);
@@ -4053,11 +4052,11 @@ function renderProgState(st){
   if (st.play_mode && st.play_mode !== playMode) setPlayMode(st.play_mode, false);
   const bar = $("onairBar");
   if (bar) bar.classList.toggle("on", !!st.onair);
-  $("oaState").textContent = st.onair ? "● 3·4번 송출 중" : "● 송출 꺼짐";
+  $("oaState").textContent = st.onair ? "● PGM 송출 중" : "● 송출 꺼짐";
   $("oaTime").textContent = fmtProgTime(st.position) + " / " + fmtProgTime(st.duration);
   $("oaState").title = st.onair
-    ? ("3·4번 SDI 송출 중" + (st.standard_label ? " · " + st.standard_label : ""))
-    : "3·4번 SDI 송출이 꺼져 있습니다";
+    ? ("PGM SDI 송출 중" + (st.standard_label ? " · " + st.standard_label : ""))
+    : "PGM SDI 송출이 꺼져 있습니다";
   $("btnProgOn").textContent = st.onair ? "송출 끄기" : "송출 켜기";
   /* ffmpeg가 없으면 디코더·출력이 못 뜬다 → 화면에 크게 알린다 */
   const fw = $("ffmpegWarn");
@@ -4169,7 +4168,7 @@ function renderSwitcher(st){
     take.title = canTake
       ? ("PVW " + (pvwIdx + 1) + "번 " + (st.pvw_item || "") + "을 PGM으로 올립니다 (스페이스바)")
       : (st.onair ? "PVW가 준비되면 TAKE할 수 있습니다 (지금은 준비 중) "
-                  : "3·4번 SDI 송출을 먼저 켜 주세요");
+                  : "PGM SDI 송출을 먼저 켜 주세요");
   }
   renderStandbyButton(st);
 }
@@ -4531,11 +4530,7 @@ function renderDeviceReport(d){
       : dl.driver === false ? '<span class="bad">설치 안 됨</span>'
       : "확인 불가 (윈도우에서만 확인)");
   h += devRow("NDI", '<span class="bad">지원 안 됨</span> — ' + escHtml(nd.note || ""));
-  h += devRow("포트", "1번 입력 " + escHtml(p.port_record_in || "미배정")
-      + " · 2번 입력 " + escHtml(p.port_record_in2 || "미배정")
-      + " · 3번 PGM " + escHtml(p.port_pgm_out || "미배정")
-      + " · 4번 PVW " + escHtml(p.port_pvw_out || "미배정")
-      + (p.port_monitor_out ? " · 모니터 " + escHtml(p.port_monitor_out) : ""));
+  h += devRow("포트", (p.decklink_ports || []).map(e => e.port + "번 " + e.role + " " + escHtml(e.device || "미배정")).join(" · "));
   h += devRow("GPU", escHtml(g.auto || "") + " "
       + Object.keys(g.available || {}).filter(k => g.available[k]).join(", "));
   if (d.problems && d.problems.length)
@@ -4876,7 +4871,7 @@ function showTab(name){
   if (name === "hyper") { pollHyperDeck(); enterHyperTab(); }
   else leaveHyperTab();
   if (name === "play") {
-    /* 재생 탭에 들어오면: 화면 없이도 3·4번 송출은 켜 둔다 (앱이 켜져 있는 동안 상시 송출) */
+    /* 재생 탭에 들어오면: 화면 없이도 1·3번 송출은 켜 둔다 (앱이 켜져 있는 동안 상시 송출) */
     if (typeof ensureOutputOn === "function") ensureOutputOn();
     pollProgram();
   }
@@ -4982,35 +4977,44 @@ setInterval(pollUploads, 2000);
 loadSettings(); pollUploads();
 
 /* 덱링크 포트 배정/출력 */
+const PORT_ROLE_OPTIONS = [
+  ["pgm_out", "출력 (PGM)"], ["rec_in", "입력 (하이퍼덱/녹화)"],
+  ["passthrough_out", "패스스루 출력 (입력 그대로)"], ["pvw_out", "PVW 출력"],
+  ["monitor_out", "모니터 출력"], ["none", "사용 안 함 (none)"]];
+[1,2,3,4].forEach(n => {
+  const sel = $("portRole" + n); if (!sel) return;
+  PORT_ROLE_OPTIONS.forEach(([v, label]) => {
+    const o = document.createElement("option"); o.value = v; o.textContent = label; sel.appendChild(o);
+  });
+});
 async function loadPorts(deviceInfo){
   const r = await fetch("/api/settings");
   const d = await r.json();
-  /* 4포트 기본 배정: 1번·2번 = 입력, 3번 = PGM, 4번 = PVW.
-     저장된 값이 없으면 장치 목록의 1·2번(입력), 3·4번(출력)을 골라 둔다. */
   const devs = (deviceInfo && deviceInfo.devices) || [];
-  const def = (deviceInfo && deviceInfo.default_inputs) || [];
   const pick = i => devs[i] || "";
-  $("portRecordIn").value = d.port_record_in || def[0] || pick(0);
-  $("portRecordIn2").value = d.port_record_in2 || def[1] || pick(1);
-  if ($("portPgmOut")) $("portPgmOut").value = d.port_pgm_out || d.port_play_out || pick(2);
-  if ($("portPvwOut")) $("portPvwOut").value = d.port_pvw_out || pick(3);
-  if ($("portMonitorOut")) $("portMonitorOut").value = d.port_monitor_out || "";
+  const ports = d.decklink_ports || [];
+  [1,2,3,4].forEach(n => {
+    const e = ports.find(x => x.port === n) || {};
+    if ($("portRole" + n)) $("portRole" + n).value = e.role || "none";
+    if ($("portDev" + n)) $("portDev" + n).value = e.device || pick(n - 1);
+  });
+  $("portRecordIn").value = d.port_record_in || "";
   $("monitorSource").value = d.monitor_source || "program";
   if ($("progStandard")) $("progStandard").value = d.program_standard || "1080i59.94";
   if ($("ffmpegPath")) $("ffmpegPath").value = d.ffmpeg_path || "";
   if ($("audioTracks")) $("audioTracks").value = d.audio_tracks || "auto";
-  if (d.port_record_in) $("device1").value = d.port_record_in;
-  if (d.port_record_in2) $("device2").value = d.port_record_in2;
+  const rec = ports.filter(x => x.role === "rec_in");
+  if (rec[1] && rec[1].device) $("device1").value = rec[1].device;
+  else if (d.port_record_in) $("device1").value = d.port_record_in;
+  if (rec[0] && rec[0].device) $("device2").value = rec[0].device;
 }
 $("btnPortsSave").onclick = async () => {
   const r = await fetch("/api/settings", { method:"POST",
     headers:{"Content-Type":"application/json"},
     body:JSON.stringify({
+      decklink_ports:[1,2,3,4].map(n => ({port:n, role:$("portRole"+n).value,
+        enabled:$("portRole"+n).value !== "none", device:$("portDev"+n).value})),
       port_record_in:$("portRecordIn").value,
-      port_record_in2:$("portRecordIn2").value,
-      port_pgm_out:($("portPgmOut") ? $("portPgmOut").value : ""),
-      port_pvw_out:($("portPvwOut") ? $("portPvwOut").value : ""),
-      port_monitor_out:$("portMonitorOut").value,
       monitor_source:$("monitorSource").value,
       program_standard:($("progStandard") ? $("progStandard").value : "1080i59.94"),
       audio_tracks:($("audioTracks") ? $("audioTracks").value : "auto") }) });
@@ -5020,7 +5024,7 @@ $("btnPortsSave").onclick = async () => {
     ? ("포트 배정을 저장했습니다." + (warns ? "<br>" + warns : ""))
     : '<span class="warn">' + d.message + "</span>";
   if (d.ok && $("portRecordIn").value) $("device1").value = $("portRecordIn").value;
-  if (d.ok && $("portRecordIn2").value) $("device2").value = $("portRecordIn2").value;
+  if (d.ok && d.port_record_in2) $("device2").value = d.port_record_in2;
 };
 let outState = { play:false, monitor:false };
 async function toggleOutput(kind, btn){
@@ -5579,7 +5583,7 @@ $("btnHdFiles").onclick = async () => {
                    live:true, duration:0, trimStart:0, trimEnd:null });
       selected = items.length - 1;
       render();
-      msg("하이퍼덱 1 '" + nm + "'을 스위처 목록에 넣었습니다. 3·4번 SDI 송출을 켠 뒤 "
+      msg("하이퍼덱 1 '" + nm + "'을 스위처 목록에 넣었습니다. PGM SDI 송출을 켠 뒤 "
           + "'PVW에 세우기' → TAKE로 내보냅니다 (PC로 복사하지 않고 2번 SDI 입력을 씁니다).");
     };
   });

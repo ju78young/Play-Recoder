@@ -39,7 +39,7 @@ UPLOAD_DIR = BASE / "uploads"
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.0.5")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.0.6")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -505,16 +505,19 @@ def device_report(force=False):
             "'장치 다시 찾기'를 눌러 주세요.")
     ports = {"port_pgm_out": (settings.get("port_pgm_out")
                               or settings.get("port_play_out", "")),
+             "port_record_in2": settings.get("port_record_in2", ""),
+             "port_passthrough_out": (settings.get("port_passthrough_out")
+                                      or settings.get("port_monitor_out", "")),
+             "port_spare": settings.get("port_spare", ""),
              "port_pvw_out": settings.get("port_pvw_out", ""),
              "port_monitor_out": settings.get("port_monitor_out", ""),
-             "port_record_in": settings.get("port_record_in", ""),
-             "port_record_in2": settings.get("port_record_in2", "")}
+             "port_record_in": settings.get("port_record_in", "")}
     port_problem = validate_ports(settings)
     if port_problem:
         problems.append(port_problem)
     problems.extend(port_warnings(settings))
-    if not settings.get("port_pgm_out") and not settings.get("port_play_out"):
-        problems.append("PGM(3번) 출력 포트가 비어 있습니다. 설정에서 골라 주세요.")
+    if not role_device(settings, "pgm_out"):
+        problems.append("PGM 출력 포트가 비어 있습니다. 설정에서 역할과 장치를 골라 주세요.")
     data = {
         "ffmpeg": {"path": FFMPEG, "custom": bool(custom),
                    "version": ffmpeg_version_text()},
@@ -527,7 +530,7 @@ def device_report(force=False):
                          "필요하면 NDI→SDI 변환기를 쓰거나 별도 프로그램을 "
                          "이용해야 합니다."),
                 "available": ndi_available()},
-        "ports": ports,
+        "ports": {**ports, "decklink_ports": normalize_decklink_ports(settings)},
         "gpu": detect_gpu(),
         "problems": problems,
         "checked_at": time.time(),
@@ -3331,7 +3334,7 @@ class ProgramPlayer:
             item = dict(self.items[index])
         std = std or self.std
         if is_live_item(item):
-            dev = load_settings().get("port_record_in2", "") or "__test__"
+            dev = role_device(load_settings(), "rec_in") or "__test__"
             args = ["-fflags", "nobuffer", "-flags", "low_delay",
                     "-probesize", "1000000", "-analyzeduration", "1000000",
                     "-f", "decklink", "-i", dev]
@@ -3964,7 +3967,7 @@ def fmt_seconds(value):
 
 
 class ProgramOut:
-    """SDI 출력 하나(3번 PGM / 4번 PVW). 세션 내내 살아 있는 ffmpeg 하나.
+    """SDI 출력 하나(1번 PGM). 세션 내내 살아 있는 ffmpeg 하나.
 
     영상은 stdin 파이프(uyvy422 4,147,200바이트/프레임), 소리는 로컬 TCP로
     받는다. 클립 전환은 프레임을 만드는 쪽만 바꾸는 일이라 이 프로세스는
@@ -5226,8 +5229,94 @@ class MonitorOut:
         return True, "모니터 출력 유지 중입니다."
 
 
+
+class PassthroughOut:
+    """3번 패스스루 출력: 2번 하이퍼덱 입력을 재생 엔진을 거치지 않고 내보낸다."""
+
+    def __init__(self):
+        self.proc = None
+        self.device = ""
+        self.input_device = ""
+        self.error = ""
+        self.was_running = False
+        self.lock = threading.Lock()
+
+    @property
+    def running(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def build_cmd(self, input_device, output_device):
+        if input_device == "__test__" or output_device == "__test__":
+            return [FFMPEG, "-hide_banner", "-loglevel", "error", "-re",
+                    "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30000/1001",
+                    "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000",
+                    "-map", "0:v:0", "-map", "1:a:0", "-f", "null", "-"]
+        return [FFMPEG, "-hide_banner", "-loglevel", "error",
+                "-fflags", "nobuffer", "-flags", "low_delay",
+                "-f", "decklink", "-i", input_device,
+                "-map", "0:v:0", "-map", "0:a:0?",
+                "-c:v", "rawvideo", "-pix_fmt", "uyvy422",
+                "-c:a", "pcm_s16le", "-f", "decklink", output_device]
+
+    def start(self, input_device, output_device):
+        if not input_device or not output_device:
+            self.error = "하이퍼덱 입력 또는 패스스루 출력 포트가 비어 있습니다."
+            return False, self.error
+        if self.running and self.input_device == input_device and self.device == output_device:
+            return True, "패스스루 출력 중입니다."
+        self.stop()
+        try:
+            proc = subprocess.Popen(self.build_cmd(input_device, output_device),
+                                    stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.PIPE)
+        except Exception as e:
+            self.error = f"패스스루 ffmpeg 실행 실패: {e}"
+            return False, self.error
+        with self.lock:
+            self.proc, self.device, self.input_device, self.error = proc, output_device, input_device, ""
+        threading.Thread(target=self._watch, args=(proc,), daemon=True).start()
+        end = time.time() + 0.7
+        while time.time() < end and proc.poll() is None:
+            time.sleep(0.05)
+        if proc.poll() is not None:
+            reason = (self.error or "").strip().splitlines()
+            self.stop()
+            self.error = "패스스루 출력 시작 실패: " + (reason[-1] if reason else "장치를 확인하세요.")
+            return False, self.error
+        return True, "패스스루 출력도 켰습니다(하이퍼덱 입력 그대로)."
+
+    def _watch(self, proc):
+        tail = []
+        try:
+            for line in proc.stderr:
+                line = line.decode("utf-8", "replace").rstrip()
+                if line:
+                    tail = (tail + [line])[-10:]
+                    with self.lock:
+                        self.error = "\n".join(tail)
+        except Exception:
+            pass
+
+    def stop(self):
+        with self.lock:
+            proc, self.proc = self.proc, None
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate(); proc.wait(timeout=2)
+            except Exception:
+                try: proc.kill()
+                except Exception: pass
+        return True, "패스스루 출력을 멈췄습니다."
+
+    def status(self):
+        return {"running": self.running, "device": self.device if self.running else "",
+                "input_device": self.input_device if self.running else "",
+                "error": self.error}
+
+
 class ProgramOutputs:
-    """PGM(3번)·PVW(4번) 송출과 미리보기를 한 곳에서 관리한다."""
+    """PGM(1번)·패스스루(3번) 송출과 미리보기를 한 곳에서 관리한다. 4번은 예비."""
 
     def __init__(self):
         self.lock = threading.Lock()
@@ -5242,11 +5331,11 @@ class ProgramOutputs:
             self._watchdog.start()
 
     def _watch_loop(self):
-        """PGM/PVW 출력이 죽으면 0.3초 안에 다시 켜고 화면에 알린다."""
-        restarts = {"PGM": 0, "PVW": 0}
+        """PGM 출력이 죽으면 0.3초 안에 다시 켜고 화면에 알린다."""
+        restarts = {"PGM": 0}
         while True:
             time.sleep(0.3)
-            for out in (PROGRAM_OUT, PVW_OUT):
+            for out in (PROGRAM_OUT,):
                 try:
                     if (not out.running and out.device and out.was_running
                             and not getattr(out, "_starting", False)):
@@ -5273,7 +5362,7 @@ class ProgramOutputs:
 
     def status(self):
         return {"program": PROGRAM.status(), "out": PROGRAM_OUT.status(),
-                "pvw_out": PVW_OUT.status(),
+                "pvw_out": PVW_OUT.status(), "passthrough_out": PASSTHROUGH_OUT.status(),
                 "feed": PROGRAM_FEED.status(), "pvw_feed": PVW_FEED.status(),
                 "monitor": MONITOR.status()}
 
@@ -5286,38 +5375,45 @@ PVW_OUT.was_running = False
 PROGRAM_FEED = ProgramFeed(PROGRAM.bus, "PGM")
 PVW_FEED = ProgramFeed(PROGRAM.pvw_bus, "PVW")
 MONITOR = MonitorOut()
+PASSTHROUGH_OUT = PassthroughOut()
 PROGRAM_OUTPUTS = ProgramOutputs()
 
 
 def program_onair(on=True):
-    """PGM(3번)·PVW(4번) SDI 출력을 켜고 끈다.
+    """PGM(1번)·패스스루(3번) SDI 출력을 켜고 끈다. 4번은 예비(미사용).
 
-    두 출력은 한 세션 내내 살아 있는 ffmpeg으로 유지된다(무블랙).
-    PGM은 재생 중인 항목과 소리를, PVW는 다음 항목 첫 화면 스틸을 무음으로
-    내보낸다. 출력 포트는 서로 고정되어 있고, TAKE는 엔진 역할만 바꾼다.
+    PGM은 재생 중인 항목과 소리를 내보낸다. PVW는 화면 미리보기로만 쓰고
+    SDI로는 내보내지 않는다. 패스스루는 2번 하이퍼덱 입력을 그대로 3번으로 낸다.
     """
     if on:
         PROGRAM_OUTPUTS.ensure_watchdog()
         settings = load_settings()
-        pgm_dev = (settings.get("port_pgm_out")
-                   or settings.get("port_play_out", ""))
-        pvw_dev = settings.get("port_pvw_out", "")
+        pgm_dev = role_device(settings, "pgm_out") or settings.get("port_play_out", "")
         ok, msg = PROGRAM_OUT.start(pgm_dev)
         if ok:
             PROGRAM_OUT.was_running = True
             PROGRAM.start_clock()
-            pvw_ok, pvw_msg = PVW_OUT.start(pvw_dev)
-            if pvw_ok:
-                PVW_OUT.was_running = True
-                msg += " · 4번 PVW 출력도 켰습니다(다음 항목 스탠바이)."
-            else:
-                msg += " · 4번 PVW 출력은 시작하지 못했습니다: " + pvw_msg
+            pass_dev = role_device(settings, "passthrough_out")
+            pass_in = role_device(settings, "rec_in")
+            pvw_dev = role_device(settings, "pvw_out")
+            if pvw_dev:
+                pvw_ok, pvw_msg = PVW_OUT.start(pvw_dev)
+                PVW_OUT.was_running = pvw_ok
+                msg += f" · {role_port(settings, 'pvw_out')}번 PVW 출력도 켰습니다." if pvw_ok else \
+                    " · PVW 출력은 시작하지 못했습니다: " + pvw_msg
+            if pass_dev:
+                pass_ok, pass_msg = PASSTHROUGH_OUT.start(pass_in, pass_dev)
+                PASSTHROUGH_OUT.was_running = pass_ok
+                msg += " · " + pass_msg if pass_ok else \
+                    " · 패스스루 출력은 시작하지 못했습니다: " + pass_msg
             PROGRAM._cue_pvw_async(force=True)
         return ok, msg
     # 감시 스레드가 방금 끈 출력을 '죽었다'고 보고 다시 켜지 않게 먼저 내린다
     PROGRAM_OUT.was_running = False
     PVW_OUT.was_running = False
     PVW_OUT.stop()
+    PASSTHROUGH_OUT.was_running = False
+    PASSTHROUGH_OUT.stop()
     ok, msg = PROGRAM_OUT.stop()
     st = MONITOR.status()
     if st["running"] and st["source"] == "program":
@@ -5752,7 +5848,7 @@ class Handler(BaseHTTPRequestHandler):
         """방송에 나가는 화면 그대로를 브라우저에 보여 준다.
 
         미리보기는 ProgramFeed를 거치므로, 브라우저가 끊겨도 SDI 송출은
-        영향을 받지 않는다. which=pvw면 4번 PVW 화면을 보낸다.
+        영향을 받지 않는다. which=pvw면 PVW 미리보기 화면을 보낸다.
 
         - H.264 인코더가 있는 ffmpeg → fMP4(video/mp4)  `<video>`
         - 없으면 MJPEG(multipart/x-mixed-replace)       `<img>`
@@ -5890,7 +5986,7 @@ class Handler(BaseHTTPRequestHandler):
             if rec is None:
                 self._json({"ok": False, "message": "채널은 1 또는 2입니다."})
                 return
-            # 입력 포트가 비어 있으면 1번·2번 기본 배정을 쓴다 (3·4번은 PGM/PVW 출력)
+            # 입력 포트가 비어 있으면 기본 배정을 쓴다 (1번 PGM, 2번 하이퍼덱 입력, 3번 패스스루, 4번 예비)
             device = d.get("device", "")
             if not device and (d.get("source_kind", "decklink") == "decklink"):
                 defaults = load_settings()
@@ -6219,6 +6315,7 @@ def stop_all_media(timeout=4.0):
     calls.append(MONITOR.stop)
     calls.append(lambda: PROGRAM_OUT.stop())
     calls.append(lambda: PVW_OUT.stop())
+    calls.append(lambda: PASSTHROUGH_OUT.stop())
     calls.append(lambda: PROGRAM_FEED.stop())
     calls.append(lambda: PVW_FEED.stop())
     calls.append(lambda: STREAMER.stop("업데이트 재시작으로 송출을 멈췄습니다."))
@@ -6402,7 +6499,7 @@ def open_browser(url, opener=None, starter=None):
 
 
 def program_auto_onair():
-    """앱이 켜져 있는 동안 3·4번 SDI 출력을 상시 송출한다 (기본 동작).
+    """앱이 켜져 있는 동안 1번 PGM·3번 패스스루 SDI 출력을 상시 송출한다 (기본 동작).
 
     포트가 비어 있거나 덱링크가 없으면 테스트 출력(__test__)으로 떨어진다.
     """
@@ -6437,7 +6534,7 @@ def main():
     SERVER = server
     print(f"Play-Recoder v{APP_VERSION}: {url}", flush=True)
     print(f"ffmpeg: {FFMPEG}")
-    # 앱이 켜져 있는 동안 3·4번 SDI 신호는 계속 나간다 (화면 없이도 송출 유지)
+    # 앱이 켜져 있는 동안 1·3번 SDI 신호는 계속 나간다 (화면 없이도 송출 유지)
     threading.Thread(target=program_auto_onair, daemon=True,
                      name="auto-onair").start()
     if "--no-browser" not in sys.argv:
@@ -6462,16 +6559,24 @@ DEFAULT_SETTINGS = {
     "drive_enabled": False,
     "rclone_remote": "gdrive:",   # rclone config로 사용자가 자기 계정 연결
     "drive_folder": "SDI녹화",
-    # 덱링크 포트 배정 (Duo 2 4포트 기준)
-    #   1·2번 = 입력 (1번 라우터 PGM 확인, 2번 하이퍼덱 1 SDI 쓰루아웃)
-    #   3번 = PGM 출력, 4번 = PVW 출력 (고정)
-    "port_record_in": "",     # 입력 1 (CH1 = 라우터 PGM 확인 / 녹화)
-    "port_record_in2": "",    # 입력 2 (CH2 = 하이퍼덱 1 쓰루아웃 / 녹화)
-    "port_pgm_out": "",       # 3번 · PGM 출력 (현재 재생 중인 항목)
-    "port_pvw_out": "",       # 4번 · PVW 출력 (다음 항목 첫 화면 스탠바이)
+    # 덱링크 포트 배정 (Duo 2 4포트 기준, v2.0.6)
+    #   기본값 1번 pgm_out / 2번 rec_in(하이퍼덱) / 3번 passthrough_out(from 2) / 4번 none
+    #   설정에서 포트마다 역할을 자유롭게 바꿀 수 있다 (예: 1 입력 2 출력 3 패스스루 4 none, 4번 패스스루도 가능)
+    "decklink_ports": [
+        {"port": 1, "role": "pgm_out", "enabled": True, "device": ""},
+        {"port": 2, "role": "rec_in", "enabled": True, "source": "hyperdeck", "device": ""},
+        {"port": 3, "role": "passthrough_out", "enabled": True, "from_port": 2, "device": ""},
+        {"port": 4, "role": "none", "enabled": False, "device": ""},
+    ],
+    "port_pgm_out": "",          # 1번 · PGM 출력
+    "port_record_in2": "",       # 2번 · 하이퍼덱 입력 (녹화 CH2)
+    "port_passthrough_out": "",  # 3번 · 2번 입력 패스스루 출력
+    "port_spare": "",            # 4번 · 예비 (미사용)
+    "port_record_in": "",        # 녹화 CH1 입력 (선택, 기본 포트 없음)
+    "port_pvw_out": "",          # 예전 PVW 출력 키 (호환용, SDI로 내보내지 않음)
     # v1.9.x 이전 설정과 호환용. port_pgm_out이 비면 port_play_out을 PGM으로 쓴다.
     "port_play_out": "",
-    "port_monitor_out": "",   # 예전 모니터 출력 (기본 미사용: 2번은 이제 입력)
+    "port_monitor_out": "",   # 예전 모니터 출력 키 (패스스루 키가 비면 호환용으로 사용)
     "monitor_source": "program",  # program=프로그램 동시 출력(기본), ch1/ch2=녹화 채널
     "monitor_channel": 1,     # 모니터 출력으로 내보낼 녹화 채널 (1/2 전환)
     "resolution": "hd",       # sd / hd / 4k
@@ -6483,7 +6588,7 @@ DEFAULT_SETTINGS = {
     "program_loop": "off",    # off / all / one
     # 화면 운용 방식: news(PVW·TAKE로 하나씩) / simple(한 창에서 순서대로 쭉)
     "program_play_mode": "simple",
-    # 앱이 켜져 있는 동안 3·4번 SDI 출력을 자동으로 켜 둔다
+    # 앱이 켜져 있는 동안 1번 PGM·3번 패스스루 SDI 출력을 자동으로 켜 둔다
     "auto_output": True,
     # 채널별 입력 소스 (OBS식 소스 선택: decklink/ndi/url/test)
     "source1_kind": "decklink", "source1_ndi": "", "source1_url": "",
@@ -6497,21 +6602,92 @@ DEFAULT_SETTINGS = {
     "hyperdeck_download_folder": "",     # 하이퍼덱에서 가져온 파일 저장 폴더
     "hyperdeck1_record_together": False,  # CH1 녹화 시작 때 하이퍼덱 1도 같이 녹화
     "hyperdeck2_record_together": False,  # CH2 녹화 시작 때 하이퍼덱 2도 같이 녹화
-    "hyperdeck1_preview_channel": 1,      # 하이퍼덱 1 미리보기로 볼 덱링크 입력 채널
+    "hyperdeck1_preview_channel": 2,      # 하이퍼덱 1 미리보기로 볼 덱링크 입력 채널
     "hyperdeck2_preview_channel": 2,      # 하이퍼덱 2 미리보기로 볼 덱링크 입력 채널
 }
+
+
+PORT_ROLES = ("pgm_out", "rec_in", "passthrough_out", "pvw_out", "monitor_out", "none")
+_PORT_ROLE_ALIASES = {"input": "rec_in", "output": "pgm_out", "passthrough": "passthrough_out",
+                      "spare": "none", "": "none"}
+_ROLE_LEGACY_KEY = {"pgm_out": "port_pgm_out", "rec_in": "port_record_in2",
+                    "passthrough_out": "port_passthrough_out", "pvw_out": "port_pvw_out",
+                    "monitor_out": "port_monitor_out", "none": "port_spare"}
+
+
+def normalize_decklink_ports(settings):
+    """포트 1~4 역할 목록을 정규화한다. 역할은 설정에서 자유롭게 바꿀 수 있다."""
+    raw = settings.get("decklink_ports") if isinstance(settings, dict) else None
+    by_port = {}
+    if isinstance(raw, list):
+        for e in raw:
+            if isinstance(e, dict) and e.get("port") in (1, 2, 3, 4):
+                by_port[e["port"]] = e
+    defaults = {1: "pgm_out", 2: "rec_in", 3: "passthrough_out", 4: "none"}
+    ports = []
+    for num in (1, 2, 3, 4):
+        e = dict(by_port.get(num) or {})
+        role = str(e.get("role") or defaults[num]).strip()
+        role = _PORT_ROLE_ALIASES.get(role, role)
+        if role not in PORT_ROLES:
+            role = defaults[num]
+        device = str(e.get("device") or "").strip()
+        if not device and isinstance(settings, dict):
+            # 예전 설정 키에서 장치 이름을 가져온다 (역할 기준)
+            device = str(settings.get(_ROLE_LEGACY_KEY[role]) or "").strip()
+            if role == "pgm_out" and not device:
+                device = str(settings.get("port_play_out") or "").strip()
+            if role == "passthrough_out" and not device:
+                device = str(settings.get("port_monitor_out") or "").strip()
+        entry = {"port": num, "role": role, "enabled": role != "none", "device": device}
+        if role == "rec_in":
+            entry["source"] = "hyperdeck"
+        ports.append(entry)
+    rec_ports = [e["port"] for e in ports if e["role"] == "rec_in"]
+    for e in ports:
+        if e["role"] == "passthrough_out":
+            e["from_port"] = rec_ports[0] if rec_ports else 2
+    return ports
+
+
+def role_device(settings, role):
+    """역할에 배정된 포트 장치 이름. 없으면 예전 설정 키로 떨어진다."""
+    for e in normalize_decklink_ports(settings):
+        if e["role"] == role and e["device"]:
+            return e["device"]
+    key = _ROLE_LEGACY_KEY.get(role, "")
+    return str(settings.get(key) or "").strip() if key else ""
+
+
+def role_port(settings, role):
+    for e in normalize_decklink_ports(settings):
+        if e["role"] == role:
+            return e["port"]
+    return 0
+
+
+def _sync_port_legacy(settings):
+    ports = normalize_decklink_ports(settings)
+    settings["decklink_ports"] = ports
+    seen = set()
+    for e in ports:
+        key = _ROLE_LEGACY_KEY[e["role"]]
+        if key not in seen:
+            settings[key] = e["device"]
+            seen.add(key)
+    return settings
 
 
 def load_settings():
     try:
         s = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
-        return {**DEFAULT_SETTINGS, **s}
+        return _sync_port_legacy({**DEFAULT_SETTINGS, **s})
     except Exception:
-        return dict(DEFAULT_SETTINGS)
+        return _sync_port_legacy(dict(DEFAULT_SETTINGS))
 
 
 def save_settings(s):
-    merged = {**load_settings(), **s}
+    merged = _sync_port_legacy({**load_settings(), **s})
     SETTINGS_FILE.write_text(json.dumps(merged, ensure_ascii=False, indent=2),
                              encoding="utf-8")
     return merged
@@ -6716,9 +6892,14 @@ def validate_ports(settings):
     (port_warnings). 사용자가 일부러 확인하려고 같은 포트를 볼 수도 있고,
     녹화를 임의로 끄지 말라는 요구 때문이다.
     """
+    roles = [e["role"] for e in normalize_decklink_ports(settings)]
+    for role, label in (("pgm_out", "PGM 출력"), ("passthrough_out", "패스스루 출력"),
+                        ("pvw_out", "PVW 출력"), ("monitor_out", "모니터 출력")):
+        if roles.count(role) > 1:
+            return f"{label} 역할은 한 포트에만 배정할 수 있습니다."
     used = {}
-    labels = {"port_record_in": "녹화 입력 1",
-              "port_record_in2": "녹화 입력 2"}
+    labels = {"port_record_in": "녹화 CH1 입력",
+              "port_record_in2": "2번 하이퍼덱 입력"}
     for key, label in labels.items():
         dev = (settings.get(key) or "").strip()
         if not dev or dev == "__test__":
@@ -6728,8 +6909,8 @@ def validate_ports(settings):
         used[dev] = label
     # 예전 키(port_play_out/port_monitor_out)는 같은 방향(출력)끼리 중복만 막는다
     outs = {}
-    for key, label in (("port_pgm_out", "PGM 출력"),
-                       ("port_pvw_out", "PVW 출력"),
+    for key, label in (("port_pgm_out", "1번 PGM 출력"),
+                       ("port_passthrough_out", "3번 패스스루 출력"),
                        ("port_play_out", "재생 출력"),
                        ("port_monitor_out", "모니터 출력")):
         dev = (settings.get(key) or "").strip()
@@ -6748,12 +6929,12 @@ def port_warnings(settings):
     경고를 띄운다.
     """
     warnings = []
-    ins = {"입력 1": (settings.get("port_record_in") or "").strip(),
-           "입력 2": (settings.get("port_record_in2") or "").strip()}
-    outs = {"PGM(3번)": (settings.get("port_pgm_out")
+    ins = {"녹화 CH1 입력": (settings.get("port_record_in") or "").strip(),
+           "2번 하이퍼덱 입력": (settings.get("port_record_in2") or "").strip()}
+    outs = {"PGM(1번)": (settings.get("port_pgm_out")
                         or settings.get("port_play_out") or "").strip(),
-            "PVW(4번)": (settings.get("port_pvw_out") or "").strip(),
-            "모니터": (settings.get("port_monitor_out") or "").strip()}
+            "패스스루(3번)": (settings.get("port_passthrough_out")
+                             or settings.get("port_monitor_out") or "").strip()}
     for iname, idev in ins.items():
         if not idev or idev == "__test__":
             continue
@@ -6762,22 +6943,26 @@ def port_warnings(settings):
                 warnings.append(
                     f"{iname}와 {oname} 출력이 같은 포트입니다: {idev} — "
                     "녹화는 그대로 두지만, 이 포트는 동시에 입력·출력할 수 없습니다.")
-    pgm = outs["PGM(3번)"]
-    pvw = outs["PVW(4번)"]
-    if pgm and pvw and pgm == pvw:
-        warnings.append(f"PGM과 PVW 출력이 같은 포트입니다: {pgm}")
+    roles = [e["role"] for e in normalize_decklink_ports(settings)]
+    if "passthrough_out" in roles and "rec_in" not in roles:
+        warnings.append("패스스루 출력이 있지만 입력(rec_in) 포트가 없어 패스스루가 나가지 않습니다.")
+    pgm = outs["PGM(1번)"]
+    passthrough = outs["패스스루(3번)"]
+    if pgm and passthrough and pgm == passthrough:
+        warnings.append(f"PGM과 패스스루 출력이 같은 포트입니다: {pgm}")
     return warnings
 
 
 def record_port_warning(device, settings=None):
-    """녹화 입력으로 고른 포트가 PGM/PVW 출력과 겹치는지 (경고만)."""
+    """녹화 입력으로 고른 포트가 PGM/패스스루 출력과 겹치는지 (경고만)."""
     settings = settings or load_settings()
     device = (device or "").strip()
     if not device or device == "__test__":
         return ""
-    outs = {"PGM(3번)": (settings.get("port_pgm_out")
+    outs = {"PGM(1번)": (settings.get("port_pgm_out")
                         or settings.get("port_play_out") or ""),
-            "PVW(4번)": (settings.get("port_pvw_out") or "")}
+            "패스스루(3번)": (settings.get("port_passthrough_out")
+                             or settings.get("port_monitor_out") or "")}
     for name, dev in outs.items():
         if dev and dev == device:
             return (f"녹화 입력 {device}가 {name} 출력과 같은 포트입니다 — "
@@ -6787,7 +6972,7 @@ def record_port_warning(device, settings=None):
 
 
 def default_decklink_inputs():
-    """녹화 입력 기본 배정: 장치 목록에서 1번·2번 포트를 골라 준다.
+    """녹화 입력 기본 배정: CH1은 기본 포트 없음, CH2는 2번 하이퍼덱 입력.
 
     장치 이름은 PC마다 다르지만 보통 끝에 (1)(2) 번호가 붙는다.
     번호를 못 찾으면 목록 순서대로 첫 번째·두 번째를 쓴다.
@@ -6800,7 +6985,7 @@ def default_decklink_inputs():
             if f"({num})" in name or f"[{num}]" in name:
                 return name
         return devices[num - 1] if len(devices) >= num else ""
-    return pick(1), pick(2)
+    return "", pick(2)
 
 
 
