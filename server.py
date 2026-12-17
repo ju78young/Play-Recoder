@@ -39,7 +39,7 @@ UPLOAD_DIR = BASE / "uploads"
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.0.6")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.0.7")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -3529,7 +3529,12 @@ class ProgramPlayer:
                      "duration": float(it.get("duration") or 0),
                      "trimStart": float(it.get("trimStart") or 0),
                      "trimEnd": it.get("trimEnd"),
-                     "stopAfter": bool(it.get("stopAfter")),
+                     "stopAfter": bool(it.get("stopAfter"))
+                     or str(it.get("endAction") or "").lower() == "hold",
+                     "endAction": ("hold" if (bool(it.get("stopAfter"))
+                                   or str(it.get("endAction") or "").lower() == "hold")
+                                   else "next" if str(it.get("endAction") or "").lower() == "next"
+                                   else ""),
                      "loop": bool(it.get("loop")),
                      "excluded": bool(it.get("excluded"))}
             if entry["trimEnd"] in ("", None):
@@ -3864,50 +3869,82 @@ class ProgramPlayer:
                       "all": "전체 반복으로 바꿨습니다.",
                       "one": "한 파일 반복으로 바꿨습니다."}[mode]
 
+    def _end_action(self, item):
+        """항목 끝 동작: hold=다음 클립 첫 화면에서 대기, next=연속 자동 재생.
+
+        항목에 명시(endAction/stopAfter)가 있으면 그걸 따르고, 없으면
+        뉴스 모드는 hold, 재생 모드는 next가 기본이다.
+        """
+        if item:
+            ea = str(item.get("endAction") or "").lower()
+            if ea in ("hold", "next"):
+                return ea
+            if item.get("stopAfter"):
+                return "hold"
+        return "hold" if self.play_mode == "news" else "next"
+
     def _advance(self):
-        """클립이 끝났을 때: 반복 → 멈춤(마지막 화면 유지) → 다음 클립(프리로드 우선)."""
+        """클립이 끝났을 때.
+
+        - 반복: 같은 클립 다시 재생
+        - Hold: 다음 클립 첫 화면을 PGM에 띄워 놓고 대기한다
+          (끝 화면에 머물지 않고, TAKE를 따로 누를 필요도 없다.
+           ▶ 재생/스페이스바를 누르면 그 클립이 시작된다)
+        - 연속(next): 다음 클립을 바로 이어서 재생한다
+        - 다음이 없으면 마지막 화면을 잡고 멈춘다
+        """
         with self.lock:
             cur = self.current
             item = self.current_item()
             loop = self.loop
-            mode = self.play_mode
-            stop_after = bool(item and item.get("stopAfter"))
             item_loop = bool(item and item.get("loop"))
+            action = self._end_action(item)
         if loop == "one" or item_loop:
             self._swap_to(cur, 0, "play")
             self._cue_pvw_async()
             return
-        if mode == "news":
-            # 뉴스 모드: 항목이 끝나면 끝 화면을 잡고 PVW 다음 항목을 세워 둔 뒤
-            # TAKE(또는 ▶ 재생·다음)를 기다린다. 저절로 넘어가지 않는다.
+        nxt = self.next_playable(cur)
+        if nxt is None and loop == "all":
+            first = self.first_playable()
+            if first is not None and first != cur:
+                nxt = first
+        if nxt is None:
             with self.lock:
                 self.mode = "end-hold"
                 self._state_seq += 1
             self._stop_decoders(keep_pvw=True)
             self._cue_pvw_async()
             return
-        if stop_after:
-            # v1.9.3: 멈춤 항목은 끝에서 블랙/다음 화면으로 넘어가지 않고
-            # 마지막 화면을 그대로 잡고 소리만 끊는다 (pause와 같은 동작).
+        if action == "hold":
+            # PVW에 다음 클립이 준비돼 있으면 그 엔진을 그대로 PGM으로 올리되
+            # 재생은 시작하지 않고 첫 화면에서 대기(standby)한다.
             with self.lock:
-                self.mode = "end-hold"
-                self._state_seq += 1
-            # PVW의 다음 항목 스탠바이는 유지한다 (TAKE하면 바로 넘어간다)
-            self._stop_decoders(keep_pvw=True)
+                pvw_ready = bool(self.pvw_ready and self.pvw_index == nxt)
+            if pvw_ready:
+                pack = self._switch_to_pvw(in_tick=True)
+                if pack is not None:
+                    with self.lock:
+                        self.mode = "standby"
+                        self.position = 0
+                        self._take_pack = None
+                        self._state_seq += 1
+                    self._cue_pvw_async()
+                    return
+            # 준비가 안 됐으면 다음 클립을 열어 첫 화면에서 대기시킨다
+            self.standby(nxt)
             return
-        nxt = self.next_playable(cur)
-        if nxt is None:
-            first = self.first_playable()
-            if loop == "all" and first is not None:
-                self._swap_to(first, 0, "play")
+        # 연속: PVW에 준비된 다음 클립이면 TAKE처럼 바로 이어 재생
+        with self.lock:
+            pvw_ready = bool(self.pvw_ready and self.pvw_index == nxt)
+        if pvw_ready:
+            pack = self._switch_to_pvw(in_tick=True)
+            if pack is not None:
+                with self.lock:
+                    self._take_pack = pack
+                self._cue_pvw_async()
                 return
-            with self.lock:
-                self.mode = "stop"
-                self.position = 0
-                self._state_seq += 1
-            self._stop_decoders(keep_pvw=True)
-            return
         self._swap_to(nxt, 0, "play")
+        self._cue_pvw_async()
 
     def _swap_to(self, index, position, mode):
         """미리 받아 둔 다음 클립이 있으면 그 슬롯으로 바꿔 끼운다 (검은 화면 없음)."""
@@ -6596,6 +6633,7 @@ DEFAULT_SETTINGS = {
     "stream_channel": 1,      # 유튜브 송출 채널 (스트림 키는 여기 저장 안 함)
     "stream_bitrate": 6000,   # 송출 비트레이트 kbps
     "stream_record_together": False,  # 송출 시작 때 녹화도 같이 시작
+    "record_stream_together": False,  # 녹화 시작 때 유튜브 송출도 같이 시작
     "storage_device": "",     # 선택한 저장 장치 (내장/외장 하드/외장 SSD)
     "hyperdeck1_ip": "192.168.100.11",  # 하이퍼덱 1 IP (같은 대역, 끝자리만 다르게)
     "hyperdeck2_ip": "192.168.100.12",  # 하이퍼덱 2 IP

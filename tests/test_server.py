@@ -520,7 +520,7 @@ def test_trim_segment():
     assert 'id="playClock"' in html and 'id="sumNow"' in html
     assert "현재 시각" in html and "예정 시작" in html
     assert "function scheduledStarts()" in html and 'class="startcell' in html
-    assert "멈춤 후" in html  # 멈춤 항목 뒤는 시각 확정 불가 표시
+    assert "Hold 후" in html  # 멈춤 항목 뒤는 시각 확정 불가 표시
     # 플레이리스트 목록은 고정 높이 안에서 스크롤되고, 다시 그려도 위치 유지
     assert "overflow-y:auto" in html and "keepScroll" in html
     # 재생 중 탐색기 드래그 추가: 재생 중인 항목 위치를 경로로 다시 찾는다
@@ -742,7 +742,7 @@ def test_rec_hyper_two_column_scroll_screen():
 
 
 def test_v201_bulk_loop_only():
-    """하단 일괄 버튼은 '전체 루프'와 '제외/해제'만 (연속/멈춤 일괄 적용은 없어짐)."""
+    """하단 일괄 버튼: 전체 Hold/전체 연속/전체 루프/제외·해제."""
     html = _index_html()
     assert 'id="btnBulkContinuous"' not in html
     assert 'id="btnBulkStop"' not in html
@@ -751,7 +751,8 @@ def test_v201_bulk_loop_only():
     assert "function bulkApply(mode)" in html
     assert 'loopMode = "all";' in html
     # 전체 루프는 항목별 멈춤/반복을 먼저 지우고 목록 전체 반복을 켠다
-    assert "items.forEach(it => { it.stopAfter = false; it.loop = false; })" in html
+    assert 'items.forEach(it => { setEndAction(it, "next"); it.loop = false; })' in html
+    assert 'id="btnBulkHold"' in html and 'id="btnBulkNext"' in html
 
 
 def test_standby_and_context_menu():
@@ -759,10 +760,9 @@ def test_standby_and_context_menu():
     assert "function cueStandby(i, why)" in html
     assert "standbyIdx" in html
     assert 'id="standbyTag"' in html
-    # v1.9.3: 멈춤 항목이 끝나면 다음 항목 첫 화면이 아니라 이 항목의 마지막 화면에서 멈춘다
-    assert "cueStandby(nxtStandby" not in html
-    assert "standbyIdx = -1;\n      el.pause();" in html
-    assert "멈춤 항목이라 마지막 화면에서 멈췄습니다" in html
+    # v2.0.7: Hold 항목이 끝나면 다음 항목 첫 화면에서 대기한다
+    assert "cueStandby(nxtHold" in html
+    assert "Hold: 끝나면 다음 클립 첫 화면을 띄워 놓고 대기한다" in html
     # 우클릭 메뉴: 스탠바이·스킵
     assert 'addEventListener("contextmenu"' in html
     assert "function showCtxMenu(i, x, y)" in html
@@ -814,9 +814,9 @@ def _index_html():
     return (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
 
 
-def test_app_version_is_2_0_6():
-    assert server.APP_VERSION == "2.0.6"
-    assert 'PLAYRECODER_VERSION", "2.0.6"' in (
+def test_app_version_is_2_0_7():
+    assert server.APP_VERSION == "2.0.7"
+    assert 'PLAYRECODER_VERSION", "2.0.7"' in (
         Path(server.BASE) / "server.py").read_text(encoding="utf-8")
 
 
@@ -889,14 +889,11 @@ def test_v182_seek_buttons_do_not_restart_and_jog_is_gone():
 def test_v182_standby_button_and_ready_label():
     html = _index_html()
     play = _section(html, 'id="pagePlay"', 'id="pageRec"')
-    assert 'id="btnStandby"' in play and "스탠바이" in play
+    assert 'id="btnStandby"' not in play  # v2.0.7 상단 스탠바이 표시 제거
     assert "재생 준비중" in html
-    assert "$(\"btnStandby\").onclick" in html
     assert "cueStandby(i);" in html
     assert '<span class="st standby">⏸ 준비중</span>' in html
     assert 'tag.textContent = on ? "⏸ 재생 준비중 · "' in html
-    # v1.8.3: 스탠바이 중에는 빨간색
-    assert "#pagePlay #btnStandby.on{background:#dc2626" in html
     # 영상 위에는 남은 시간만 (총 길이는 아래 시간줄에)
     assert '남은 시간 <b id="remainBig">' in play
     assert 'id="durBig"' not in html
@@ -922,7 +919,7 @@ def test_v182_settings_tab_and_simplified_rec_tab():
     for kept in ('id="chanPanel1"', 'id="chanPanel2"', 'id="srcKinds1"',
                  'id="srcKinds2"', 'id="device1"', 'id="device2"', 'id="btnRecCh1"',
                  'id="btnRecCh2"', 'id="recPreviewMain"', 'id="streamFixed"',
-                 'id="btnStream"', 'id="btnMonCh1"'):
+                 'id="btnStream"', 'id="recordStreamTogether"'):
         assert kept in rec, kept
     # v2.0.6 포트 역할은 설정에서 자유롭게 변경 가능
     assert "포트마다 역할을 내맘대로 바꿀 수 있습니다" in settings
@@ -933,7 +930,7 @@ def test_v182_settings_tab_and_simplified_rec_tab():
     # 설정 탭은 스크롤, 코드 바는 카드 전체 폭 (높이는 화면 배율에 맞춰 계산)
     assert ("#pageSettings.on{display:block;height:calc(var(--refh) - var(--chrome) - 28px);"
             "overflow-y:auto") in html
-    assert ".settingsgrid>.settingswide{grid-column:1/-1}" in html
+    assert ".settingsgrid{columns:2" in html  # 왼쪽 빈 공간 없이 두 열로 흘려 채움
 
 
 def test_v183_hyper_preview_column_and_settings_column():
@@ -1065,16 +1062,10 @@ def test_v183_playlist_top_standby_red_and_sel_exclude():
     assert 'id="btnPlSave"' not in playlist
     tools = _section(play, 'class="playtools" id="playTools"', 'id="exDrawer"')
     assert 'id="plName"' in tools and 'id="btnPlSave"' in tools and 'id="btnPlLoad"' in tools
-    # 플레이리스트 카드 상단 헤더 줄에 스탠바이 버튼 (v1.8.4: 아래 따로 줄을 없앴다)
-    assert 'id="btnStandby"' in playlist
-    assert "class=\"plstandby\"" not in playlist
-    assert 'id="standbyNote"' in playlist
-    assert "#pagePlay #btnStandby{flex:0 0 auto;min-height:40px" in html
+    # v2.0.7: 상단 스탠바이 버튼/표시 제거
+    assert 'id="btnStandby"' not in playlist
+    assert 'id="standbyNote"' not in playlist
     assert "#pagePlay .playlist-title-row{display:flex;align-items:center;gap:8px;flex-wrap:nowrap" in html
-    # 스탠바이 중 빨간색(#dc2626) + 흰 글씨
-    assert ("#pagePlay #btnStandby.on{background:#dc2626;border-color:#dc2626;color:#fff;"
-            in html)
-    assert "note.classList.toggle(\"on\", !!on);" in html
     # 선택 항목 제외 버튼은 일괄 적용 줄 아래 따로
     assert 'id="btnSelExclude"' in playlist
     assert 'class="bulkrow excluderow"' in playlist
@@ -1173,21 +1164,14 @@ def test_v184_standby_inside_playlist_header():
     html = _index_html()
     play = _section(html, 'id="pagePlay"', 'id="pageRec"')
     title = _section(play, '<div class="playlist-title-row">', '<div class="plhead">')
-    assert 'id="btnStandby"' in title
-    assert 'id="standbyNote"' in title
+    assert 'id="btnStandby"' not in title
+    assert 'id="standbyNote"' not in title
     assert 'id="codecBadge"' in title
-    # 제목 → 코덱 배지 → 모드(재생/뉴스) → 스탠바이 버튼 순서로 한 줄에
     assert (title.index("플레이리스트")
-            < title.index('id="codecBadge"') < title.index('id="modeSeg"')
-            < title.index('id="btnStandby"'))
-    assert 'id="standbyNote"' in title
+            < title.index('id="codecBadge"') < title.index('id="modeSeg"'))
     # 예전의 따로 선 줄(plstandby)은 없어졌다
     assert 'class="plstandby"' not in play
     assert ".plstandby{display:flex" not in html
-    # 준비 중에는 빨간색 그대로, 상태 문구는 짧게 (파일 이름은 title·미리보기 태그에)
-    assert "#pagePlay #btnStandby.on{background:#dc2626;border-color:#dc2626;color:#fff;" in html
-    assert 'note.textContent = on ? "⏸ 대기 중" : "선택한 클립을 첫 화면에서 대기";' in html
-    assert 'note.title = on ? items[standbyIdx].name + " 첫 화면에서 대기 중" : "";' in html
     # 헤더 줄과 탐색기 제목줄 높이를 같게 두어 두 목록이 나란히 시작한다
     assert ("#pagePlay .playlist-title-row{display:flex;align-items:center;gap:8px;"
             "flex-wrap:nowrap;min-height:56px}") in html
@@ -2331,7 +2315,7 @@ def test_v201_mode_buttons_switch_and_no_mode_column():
             in html)
     # 상태 띠·스탠바이 버튼도 지금 상태를 글자로 보여 준다
     assert 'st.onair ? "● PGM 송출 중" : "● 송출 꺼짐"' in html
-    assert 'on ? "● 스탠바이 중" : "⏸ 스탠바이"' in html
+    assert "● 스탠바이 중" not in html
     # ffmpeg 가 없으면 화면에 크게 알린다
     assert 'id="ffmpegWarn"' in html
     assert '같은 폴더에 ffmpeg.exe가 없습니다' in html
@@ -2339,11 +2323,11 @@ def test_v201_mode_buttons_switch_and_no_mode_column():
     assert "if (d && d.message) msg(d.message);" in html
     assert 'if (d && d.ok === false) showAlert("⚠ " + d.message);' in html
     # 항목별 반복은 서버 ProgramPlayer로도 간다 (자료 구조는 그대로)
-    assert "stopAfter: !!it.stopAfter, loop: !!it.loop, excluded: !!it.excluded" in html
+    assert "endAction: endActionOf(it)" in html
     assert 'loop:!!x.loop, excluded:!!x.excluded' in html
     # 예정 시작 시각은 반복 항목 뒤도 확정할 수 없다
-    assert "blocked = !!(cur().stopAfter || cur().loop);" in html
-    assert "if (items[i].stopAfter || items[i].loop) blocked = true;" in html
+    assert 'blocked = !!(endActionOf(cur()) === "hold" || cur().loop);' in html
+    assert 'if (endActionOf(items[i]) === "hold" || items[i].loop) blocked = true;' in html
 
 
 def test_v193_preview_mute_toggles_only_video_muted():
@@ -2377,19 +2361,20 @@ def test_v193_program_stop_holds_last_frame_and_play_goes_next():
         b = _make_clip(folder, "b.mp4", 2, 660)
         server.PROGRAM.load([{"path": a, "stopAfter": True}, {"path": b}])
         assert server.PROGRAM.play()[0]
-        end = time.time() + 8     # a(2초)가 끝나 end-hold에 들어갈 때까지
-        while time.time() < end and server.PROGRAM.status()["mode"] != "end-hold":
+        end = time.time() + 8     # a(2초)가 끝나 다음 클립 첫 화면 대기로 갈 때까지
+        while time.time() < end and server.PROGRAM.status()["mode"] != "standby":
             time.sleep(0.1)
         st = server.PROGRAM.status()
-        assert st["mode"] == "end-hold", st
-        assert st["current"] == 0 and st["item"] == "a.mp4"
+        assert st["mode"] == "standby", st
+        assert st["current"] == 1 and st["item"] == "b.mp4"
         _, frame, audio = server.PROGRAM.bus.peek()
-        assert frame != server._black_frame(server.PROGRAM.std), "멈춤인데 블랙이 나왔다"
-        assert audio.count(0) == len(audio), "멈춤이면 소리는 무음이어야 한다"
+        assert frame != server._black_frame(server.PROGRAM.std), "다음 첫 화면이 블랙이면 안 된다"
+        assert audio.count(0) == len(audio), "대기 중이면 소리는 무음이어야 한다"
+        time.sleep(0.2)   # 다음 첫 화면 프레임이 한 틱 뒤에 올라온다
         f1 = server.PROGRAM.bus.peek()[1]
         time.sleep(0.4)
-        assert server.PROGRAM.bus.peek()[1] == f1, "마지막 화면이 유지되지 않는다"
-        # ▶ 재생 → 다음 항목으로 이어 간다
+        assert server.PROGRAM.bus.peek()[1] == f1, "다음 클립 첫 화면이 유지되지 않는다"
+        # ▶ 재생 → 대기 중인 다음 항목이 시작된다
         assert server.PROGRAM.play()[0]
         time.sleep(0.4)
         st = server.PROGRAM.status()
@@ -3022,14 +3007,14 @@ def test_v201_news_mode_holds_end_screen_and_waits_for_take():
                 continue            # 끝 화면 유지 구간의 프레임은 세지 않는다
             seen.append(frame == black)
         st = server.PROGRAM.status()
-        assert st["mode"] == "end-hold", ("뉴스 모드인데 다음 항목으로 저절로 넘어갔다", st)
-        assert st["current"] == 0, st["current"]          # 한 항목도 저절로 넘기지 않는다
+        # 뉴스 모드 기본 Hold: 끝나면 다음 클립 첫 화면에서 대기 (재생은 안 함)
+        assert st["mode"] == "standby", ("Hold인데 다음 첫 화면 대기로 안 갔다", st)
+        assert st["current"] == 1, st["current"]
         assert not any(seen), "재생 중 PGM에 블랙 프레임이 끼었다"
         _s, frame, _a = server.PROGRAM.bus.peek()
         assert frame != black, "끝 화면이 블랙이면 안 된다"
-        assert st["pvw_ready"] and st["pvw_index"] == 1   # 다음 항목이 PVW에 대기
-        ok, msg = server.PROGRAM.take()
-        assert ok and "TAKE" in msg
+        # ▶ 재생을 누르면 대기 중인 클립이 바로 시작된다 (TAKE 불필요)
+        assert server.PROGRAM.play()[0]
         st = server.PROGRAM.status()
         assert st["current"] == 1 and st["mode"] == "play", st
     finally:
@@ -3101,16 +3086,16 @@ def test_v200_stop_item_holds_end_frame_and_keeps_pvw():
             time.sleep(0.05)
         assert server.PROGRAM.pvw_ready
         end = time.time() + 6
-        while time.time() < end and server.PROGRAM.status()["mode"] != "end-hold":
+        while time.time() < end and server.PROGRAM.status()["mode"] != "standby":
             time.sleep(0.05)
         st = server.PROGRAM.status()
-        assert st["mode"] == "end-hold", st["mode"]
-        assert st["current"] == 0            # 자동으로 넘어가지 않는다
+        assert st["mode"] == "standby", st["mode"]
+        assert st["current"] == 1            # 다음 클립 첫 화면에서 대기
         _s, frame, _a = server.PROGRAM.bus.peek()
-        assert frame != server._black_frame(server.PROGRAM.std), "끝 화면이 블랙이면 안 된다"
-        assert st["pvw_ready"] and st["pvw_index"] == 1
-        ok, _msg = server.PROGRAM.take()     # TAKE하면 그때 넘어간다
-        assert ok and server.PROGRAM.status()["current"] == 1
+        assert frame != server._black_frame(server.PROGRAM.std), "다음 첫 화면이 블랙이면 안 된다"
+        assert server.PROGRAM.play()[0]      # 재생하면 그 클립이 시작된다
+        assert server.PROGRAM.status()["current"] == 1
+        assert server.PROGRAM.status()["mode"] == "play"
     finally:
         _program_reset()
         server.SETTINGS_FILE = old_settings
@@ -4085,3 +4070,41 @@ def test_v206_port_roles_freely_configurable():
         {"port": 1, "role": "pgm_out", "device": "A"},
         {"port": 2, "role": "pgm_out", "device": "B"}]}
     assert "한 포트에만" in server.validate_ports(dup)
+
+
+def test_v207_feedback_ui():
+    """스크린샷 피드백: 스탠바이 표시 제거, Hold/연속, 하이퍼덱 목록,
+    모니터 출력 선택 제거, 녹화 시 자동 송출, 설정 빈 공간 정리."""
+    html = _index_html()
+    play = _section(html, 'id="pagePlay"', 'id="pageRec"')
+    rec = _section(html, 'id="pageRec"', 'id="pageSettings"')
+    hyper = _section(html, 'id="pageHyper"', '<div id="ctxMenu"')
+    assert 'id="btnStandby"' not in html and "● 스탠바이 중" not in html
+    assert 'id="btnHyperLoad"' in play and 'id="hdModal"' in html
+    assert "function loadHyperClips(deck, el)" in html
+    assert "function addHyperClipToPlaylist(deck, name)" in html
+    assert 'id="hdClipList1"' in hyper and 'id="hdClipList2"' in hyper
+    assert "재생목록에 추가" in html
+    assert 'id="btnMonCh1"' not in rec and 'id="btnMonCh2"' not in rec
+    assert 'id="recordStreamTogether"' in rec
+    assert "녹화 시 유튜브 자동 송출" in rec
+    assert "async function maybeAutoStream(ch)" in html
+    assert "record_stream_together" in html
+    assert ".settingsgrid{columns:2" in html
+    assert "function endActionOf(it)" in html
+    assert 'id="btnBulkHold"' in play and 'id="btnBulkNext"' in play
+    assert "⏸ Hold" in html and "▶▶ 연속" in html
+    assert server.DEFAULT_SETTINGS["record_stream_together"] is False
+
+
+def test_v207_end_action_defaults():
+    _program_reset()
+    try:
+        server.PROGRAM.play_mode = "news"
+        assert server.PROGRAM._end_action({}) == "hold"
+        assert server.PROGRAM._end_action({"endAction": "next"}) == "next"
+        server.PROGRAM.play_mode = "simple"
+        assert server.PROGRAM._end_action({}) == "next"
+        assert server.PROGRAM._end_action({"stopAfter": True}) == "hold"
+    finally:
+        _program_reset()
