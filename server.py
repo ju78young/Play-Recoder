@@ -4138,7 +4138,7 @@ def put_paired(frame_q, audio_q, frame, audio, state):
             try:
                 audio_q.get_nowait()
             except Exception:
-                state["audio_debt"] = state.get("audio_debt", 0) + 1
+                state["audio_debt"] = min(state.get("audio_debt", 0) + 1, 3)  # 빚이 무한히 쌓이면 오디오가 굶어 ffmpeg이 비디오를 읽지 않는 교착이 된다
             dropped += 1
     if audio is not None:
         try:
@@ -4155,7 +4155,7 @@ def put_paired(frame_q, audio_q, frame, audio, state):
             try:
                 frame_q.get_nowait()
             except Exception:
-                state["frame_debt"] = state.get("frame_debt", 0) + 1
+                state["frame_debt"] = min(state.get("frame_debt", 0) + 1, 3)  # 빚 상한: 반대쪽이 굶어 교착되는 것을 막는다
             dropped += 1
     return dropped
 
@@ -4177,7 +4177,7 @@ class ProgramOut:
         self.port_key = port_key     # 설정 키 (port_pgm_out / port_pvw_out)
         self.silent = silent         # True면 소리를 무음으로 내보낸다 (PVW)
         self.bus = bus if bus is not None else PROGRAM.bus
-        self.written = 0
+        self.written = 0; self._pair_state = {}; self.audio_sent = 0  # 재시작하면 이전 짝맞춤 빚을 버린다
         self.dropped = 0
         self.audio_sent = 0
         self.started_at = 0.0
@@ -4266,7 +4266,7 @@ class ProgramOut:
         with self.lock:
             self.proc = proc
             self.error = ""
-            self.written = 0
+            self.written = 0; self._pair_state = {}; self.audio_sent = 0  # 재시작하면 이전 짝맞춤 빚을 버린다
             self.dropped = 0
             self.started_at = time.time()
             self._run = True
@@ -4596,7 +4596,7 @@ class ProgramFeed:
         self.subs = []
         self.lock = threading.Lock()
         self.init_seg = b""
-        self.init_ready = threading.Event()
+        self.init_ready = threading.Event(); self._pair_state = {}  # 재시작하면 이전 짝맞춤 빚을 버린다 (남으면 오디오가 굶어 init이 안 된다)         self.audio_sent = 0
         self._run = False
         self._want = False
         self._io_lock = threading.RLock()
@@ -4641,7 +4641,7 @@ class ProgramFeed:
             self.init_seg = b""
             self.frames = 0
             self.restarts = self.restarts       # 그대로 (감시 스레드가 센다)
-        self.init_ready.clear()
+        self.init_ready.clear(); self._pair_state = {}; self.audio_sent = 0  # 재시작하면 이전 짝맞춤 빚을 버린다
         enc, enc_args = preview_encoder_args()
         self.encoder = enc
         self.mode = "fmp4" if enc else "mjpeg"
@@ -4700,7 +4700,7 @@ class ProgramFeed:
             self.proc = proc
             self._run = True
             self.started_at = time.time()
-        self.init_ready.clear()
+        self.init_ready.clear(); self._pair_state = {}; self.audio_sent = 0  # 재시작하면 이전 짝맞춤 빚을 버린다
         threading.Thread(target=self._respond, daemon=True,
                          name=f"feed-read-{self.name}").start()
         if need_audio:
