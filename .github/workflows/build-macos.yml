@@ -1,0 +1,210 @@
+name: Build macOS app
+
+# Play-Recoder — 맥(macOS Apple Silicon arm64) .app + .dmg + 앱 내 업데이트용 zip 을 만듭니다.
+# Windows 빌드(build-windows.yml)와 별도 파일이며 Windows 워크플로는 그대로 둡니다.
+#
+#  · .dmg  : 처음 설치할 때 (Applications 끌어놓기)
+#  · .zip  : 앱 내 자동 업데이트가 받아서 Play-Recoder.app 꾸러미를 통째로 교체
+#  · ffmpeg·ffprobe(arm64 정적 빌드)는 일반 재생·미리보기용으로 앱 안에 함께 넣습니다.
+#    덱링크 입출력(--enable-decklink --enable-nonfree)은 재배포할 수 없어 넣지 않으며,
+#    앱은 사용자가 Homebrew(ffmpeg-dl 등)나 직접 빌드해 둔 덱링크 ffmpeg 를 먼저 고릅니다.
+#
+#  ⚠️ 이 파일은 .github/workflows/ 에 커밋해야 동작합니다. 앱 토큰에 workflows 권한이 없으면
+#     drafts/build-macos.yml 과 같은 내용이므로 GitHub 웹에서 새 파일로 붙여 넣으세요.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "릴리스 태그 (예: v2.2.7). 비우면 현재 커밋 기준이름"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mac-build-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: true
+
+env:
+  FFMPEG_STATIC_TAG: b6.1.1      # eugeneware/ffmpeg-static (darwin-arm64 정적 빌드)
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pytest
+      - name: ffmpeg 설치 (시험용)
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: 시험 전체 실행
+        run: python -m pytest tests/ -q
+
+  build-macos:
+    needs: test
+    runs-on: macos-15            # Apple Silicon(arm64) 러너 — 맥미니 M4 와 같은 네이티브 빌드
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 파이썬 3.12 (arm64)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 버전 정하기
+        id: ver
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VER="${TAG#v}"
+          case "$VER" in
+            [0-9]*) ;;    # 태그(v2.2.7)나 입력이 버전이면 그것을 쓴다
+            *)
+              VER=$(python3 - <<'PY'
+          import re, pathlib
+          s = pathlib.Path("server.py").read_text(encoding="utf-8")
+          m = re.search(r'APP_VERSION = os\.environ\.get\("PLAYRECODER_VERSION", "([^"]+)"\)', s)
+          print((m.group(1) if m else "0.0.0").lstrip("v"))
+          PY
+              )
+              ;;
+          esac
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "빌드 버전: $VER (태그: $TAG)"
+
+      - name: 라이브러리 설치
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip wheel
+          python -m pip install pyinstaller
+          python -c "import sys, platform; print('python', sys.version.split()[0], platform.machine())"
+
+      - name: ffmpeg · ffprobe (arm64 정적 빌드) 준비
+        run: |
+          set -euo pipefail
+          mkdir -p tools/ffmpeg
+          for t in ffmpeg ffprobe; do
+            url="https://github.com/eugeneware/ffmpeg-static/releases/download/${FFMPEG_STATIC_TAG}/${t}-darwin-arm64.gz"
+            echo "내려받기: $url"
+            curl -L --fail --retry 3 --retry-delay 3 -o "tools/ffmpeg/${t}.gz" "$url"
+            gunzip -f "tools/ffmpeg/${t}.gz"
+            chmod +x "tools/ffmpeg/${t}"
+            file "tools/ffmpeg/${t}"
+          done
+          curl -L --fail -o tools/ffmpeg/LICENSE.txt \
+            "https://github.com/eugeneware/ffmpeg-static/releases/download/${FFMPEG_STATIC_TAG}/darwin-arm64.LICENSE" || true
+          tools/ffmpeg/ffmpeg -hide_banner -version | head -2
+          echo "--- 인코더 확인 (VideoToolbox · libx264) ---"
+          tools/ffmpeg/ffmpeg -hide_banner -encoders 2>/dev/null | grep -E "h264_videotoolbox|libx264" || true
+
+      - name: 아이콘(.icns) 만들기
+        run: |
+          set -euo pipefail
+          rm -rf .icon.iconset && mkdir .icon.iconset
+          for s in 16 32 64 128 256 512 1024; do
+            sips -z $s $s icon.png --out .icon.iconset/icon_${s}x${s}.png >/dev/null
+          done
+          cp .icon.iconset/icon_32x32.png   .icon.iconset/icon_16x16@2x.png
+          cp .icon.iconset/icon_64x64.png   .icon.iconset/icon_32x32@2x.png
+          cp .icon.iconset/icon_256x256.png .icon.iconset/icon_128x128@2x.png
+          cp .icon.iconset/icon_512x512.png .icon.iconset/icon_256x256@2x.png
+          cp .icon.iconset/icon_1024x1024.png .icon.iconset/icon_512x512@2x.png
+          iconutil -c icns .icon.iconset -o Play-Recoder.icns
+          ls -l Play-Recoder.icns
+
+      - name: Play-Recoder.app 빌드 (PyInstaller)
+        env:
+          PLAYRECODER_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          python -m PyInstaller --noconfirm --clean Play-Recoder-mac.spec
+          echo "--- 결과 ---"
+          ls -la dist
+          test -d dist/Play-Recoder.app
+          lipo -info dist/Play-Recoder.app/Contents/MacOS/Play-Recoder
+          du -sh dist/Play-Recoder.app
+          find dist/Play-Recoder.app -maxdepth 4 -name 'ffmpeg' -o -maxdepth 4 -name 'ffprobe' | head
+
+      - name: 앱이 뜨는지 검사 (창 없이 경로·화면파일·쓰기 확인)
+        run: |
+          set -euo pipefail
+          APP="dist/Play-Recoder.app"
+          export HOME="$RUNNER_TEMP/fakehome"
+          rm -rf "$HOME" && mkdir -p "$HOME"
+          "$APP/Contents/MacOS/Play-Recoder" --version
+          "$APP/Contents/MacOS/Play-Recoder" --self-check | tee "$RUNNER_TEMP/selfcheck.json"
+          python3 - "$RUNNER_TEMP/selfcheck.json" <<'PY'
+          import json, sys
+          from pathlib import Path
+          d = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8").strip().splitlines()[-1])
+          problems = []
+          if not d.get("frozen"):
+              problems.append("묶인 앱이 아닙니다")
+          if d.get("platform") != "darwin":
+              problems.append(f"플랫폼이 맥이 아닙니다: {d.get('platform')}")
+          if not d.get("static_index"):
+              problems.append(f"화면(static/index.html)이 없습니다: {d.get('static')}")
+          if not d.get("writable"):
+              problems.append(f"데이터 폴더에 쓸 수 없습니다: {d.get('data_dir')} ({d.get('write_error')})")
+          if not d.get("ffmpeg_status", {}).get("ok"):
+              problems.append(f"ffmpeg 를 찾지 못했습니다: {d.get('ffmpeg')}")
+          ff = str(d.get("ffmpeg", ""))
+          if "Play-Recoder.app" not in ff:
+              problems.append(f"ffmpeg 가 꾸러미 안 것이 아닙니다: {ff}")
+          if problems:
+              print("✖ " + " / ".join(problems))
+              sys.exit(1)
+          print("✔ 앱이 뜨고 화면·데이터 폴더·ffmpeg 모두 정상입니다.")
+          PY
+
+      - name: 임시 서명(ad-hoc) — 서명 없이 두면 맥이 '손상된 앱'으로 막습니다
+        run: |
+          set -euo pipefail
+          codesign --force --deep --sign - dist/Play-Recoder.app
+          codesign --verify --deep --strict --verbose=2 dist/Play-Recoder.app
+
+      - name: .dmg · 업데이트용 .zip 만들기
+        id: pkg
+        run: |
+          set -euo pipefail
+          VER="${{ steps.ver.outputs.version }}"
+          rm -rf dist_dmg && mkdir -p dist_dmg
+          cp -R dist/Play-Recoder.app dist_dmg/
+          ln -s /Applications dist_dmg/Applications
+          DMG="Play-Recoder-${VER}-macOS-arm64.dmg"
+          hdiutil create -volname "Play-Recoder" -srcfolder dist_dmg -ov -format UDZO "$DMG"
+          hdiutil verify "$DMG"
+          ZIP="Play-Recoder-macos-arm64.zip"
+          rm -f "$ZIP"
+          ditto -c -k --sequesterRsrc --keepParent dist/Play-Recoder.app "$ZIP"
+          ls -lh "$DMG" "$ZIP"
+          shasum -a 256 "$DMG" "$ZIP" | tee SHA256SUMS.txt
+          echo "dmg=$DMG" >> "$GITHUB_OUTPUT"
+          echo "zip=$ZIP" >> "$GITHUB_OUTPUT"
+
+      - name: GitHub Release 에 올리기
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ${{ steps.pkg.outputs.dmg }}
+            ${{ steps.pkg.outputs.zip }}
+            SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: play-recoder-macos
+          path: |
+            ${{ steps.pkg.outputs.dmg }}
+            ${{ steps.pkg.outputs.zip }}
+            SHA256SUMS.txt
+          if-no-files-found: error
