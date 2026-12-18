@@ -814,9 +814,9 @@ def _index_html():
     return (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
 
 
-def test_app_version_is_2_1_7():
-    assert server.APP_VERSION == "2.1.7"
-    assert 'PLAYRECODER_VERSION", "2.1.7"' in (
+def test_app_version_is_2_2_0():
+    assert server.APP_VERSION == "2.2.0"
+    assert 'PLAYRECODER_VERSION", "2.2.0"' in (
         Path(server.BASE) / "server.py").read_text(encoding="utf-8")
 
 
@@ -4444,3 +4444,12 @@ def test_v217_standby_off_toggle():
     html = _index_html()
     for token in ("standbyoff", "스탠바이 ON", "스탠바이 OFF", "standbyOn"):
         assert token in html, token
+
+
+def test_v220_pgm_preview_fills_pane_no_empty_space():
+    """PVW+PGM 보기: PGM 미리보기 상자가 칸 높이를 다 차지해
+    정보줄 아래 검은 빈 공간이 없고 그림이 잘리지 않는다(contain)."""
+    html = _index_html()
+    assert "body.modeNews #pagePlay #panePgm .previewwrap{flex:1 1 auto" in html
+    assert "#panePgm #playVideoBox{height:100%;aspect-ratio:auto" in html
+    assert "#playVideoBox>video{width:100%;height:100%;object-fit:contain" in html
