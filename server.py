@@ -64,7 +64,7 @@ DATA_DIR = user_data_dir()
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.2.4")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.2.5")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -2679,9 +2679,15 @@ def clip_decoder_args(path, start=0.0, end=None):
     args = ["-threads", "2"]
     if start and start > 0.02:
         args += ["-ss", f"{start:.3f}"]
-    args += ["-i", str(path)]
     if end is not None and end > start:
+        # -t는 입력 쪽에 둔다. 출력 쪽(-i 뒤)에 두면 첫 출력(영상)에만
+        # 걸려 소리 출력은 클립 끝까지 계속 디코딩되고, ffmpeg가 끝나지
+        # 않아 fps 필터 마지막 프레임 방출(EOF)이 늦어진다. trimEnd가
+        # 있는 항목이 끝 지점에서 약 2초 멈추던 원인이다 (실측).
+        # 입력 쪽 -t는 영상·소리를 함께 끊어 90프레임·소리 3.0초처럼
+        # 구간 길이와 정확히 맞는다.
         args += ["-t", f"{max(0.04, end - start):.3f}"]
+    args += ["-i", str(path)]
     return args
 
 
@@ -3809,8 +3815,11 @@ class ProgramPlayer:
                 hint = " " + status["message"] if not status["ok"] else ""
                 return False, ("재생할 수 없습니다: " + idx_name
                                + (" — " + reason if reason else "") + hint)
-        else:
-            dec.flush()
+        # 같은 디코더를 이어 쓸 때(일시정지·스탠바이·Hold 후 재생)는
+        # 버퍼를 비우지 않는다. 비디오 파이프가 막혀 있는 동안 ffmpeg는
+        # 소리를 영상보다 약 0.45초 먼저 채워 두는데, 영상은 2프레임
+        # 정도만 비우고 소리를 전부 비우면 소리가 화면보다 그만큼
+        # 빨라진다 (실측 -0.47초). flush는 클립이 바뀔 때만 쓴다.
         with self.lock:
             self._flush_transition_locked()
         self.start_clock()
@@ -3864,8 +3873,9 @@ class ProgramPlayer:
         if first is not None:
             with self.lock:
                 self.hold = first
-        if dec is not None:
-            dec.clear_audio()
+        if dec is not None and first is not None:
+            # 꺼낸 첫 프레임 1장 몫의 소리만 버린다 (나머지는 영상과 짝이 맞는다)
+            dec.take_audio(program_samples(self.std, 1), timeout=0)
         self.start_clock()
         self._cue_pvw_async()
         return True, f"재생 준비중: {item['name']} 첫 화면에서 대기합니다."
@@ -3939,7 +3949,6 @@ class ProgramPlayer:
         return True, f"{index + 1}번 {item['name']}"
 
     def goto(self, index, seconds=0.0, play=True):
-        self._next_epoch()
         """지정한 항목의 지정 지점으로 바로 간다 (브라우저 조작을 그대로 반영).
 
         v2.0.4: 예전에는 무엇을 하든 _stop_decoders()로 두 엔진을 모두 버렸다.
@@ -3948,6 +3957,7 @@ class ProgramPlayer:
           - 가는 항목이 PVW에 준비돼 있으면 그 디코더를 그대로 PGM으로 올리고(TAKE와 같은
             방식), - 아니면 PVW·프리로드는 살려 둔 채 지금 엔진만 바꾼다.
         """
+        self._next_epoch()
         with self.lock:
             if not (0 <= index < len(self.items)):
                 return False, "항목을 찾을 수 없습니다."
@@ -4218,7 +4228,10 @@ class ProgramPlayer:
                 if first is not None:
                     with self.lock:
                         self.hold = first
-            dec.clear_audio()
+                    # 꺼낸 첫 프레임 1장 몫의 소리만 버린다. 소리를 전부
+                    # 비우면 재생 때 소리가 화면보다 약 0.47초 빨라진다.
+                    dec.take_audio(program_samples(self.std, 1), timeout=0)
+            # play 모드에서는 미리 받아 둔 영상·소리 짝을 그대로 쓴다
             if old is not None:
                 self._stop_async(old)
             self._cue_pvw_async()
@@ -4235,7 +4248,8 @@ class ProgramPlayer:
             if first is not None:
                 with self.lock:
                     self.hold = first
-            dec.clear_audio()
+                # 꺼낸 첫 프레임 1장 몫의 소리만 버린다 (standby()와 동일)
+                dec.take_audio(program_samples(self.std, 1), timeout=0)
         self._cue_pvw_async()
 
     def note_preview(self, delta):
@@ -4259,6 +4273,11 @@ def put_paired(frame_q, audio_q, frame, audio, state):
     어긋나 립싱크가 밀린다. 한쪽 큐가 비어 있어 같이 버릴 게 없으면
     빚(debt)으로 기록해 다음에 오는 반대쪽을 버려 개수를 맞춘다.
     버린 쌍 수를 돌려준다.
+
+    빚 상한 3은 임시 방편이다: 상한을 넘은 만큼은 빚으로 기록되지
+    않으므로 영상·소리 개수가 그만큼 영구히 어긋난다 (상한을 넘길
+    때마다 pair_overflow 카운터에 따로 집계해 상태로 노출한다.
+    동작 자체는 바꾸지 않는다).
     """
     dropped = 0
     # 빚 청산: 지난번에 한쪽만 버렸으면 이번 반대쪽을 버린다
@@ -4286,6 +4305,9 @@ def put_paired(frame_q, audio_q, frame, audio, state):
             try:
                 audio_q.get_nowait()
             except Exception:
+                if state.get("audio_debt", 0) >= 3:
+                    # 상한 초과분은 빚으로 못 남겨 개수가 영구히 어긋난다
+                    state["pair_overflow"] = state.get("pair_overflow", 0) + 1
                 state["audio_debt"] = min(state.get("audio_debt", 0) + 1, 3)  # 빚이 무한히 쌓이면 오디오가 굶어 ffmpeg이 비디오를 읽지 않는 교착이 된다
             dropped += 1
     if audio is not None:
@@ -4303,6 +4325,8 @@ def put_paired(frame_q, audio_q, frame, audio, state):
             try:
                 frame_q.get_nowait()
             except Exception:
+                if state.get("frame_debt", 0) >= 3:
+                    state["pair_overflow"] = state.get("pair_overflow", 0) + 1
                 state["frame_debt"] = min(state.get("frame_debt", 0) + 1, 3)  # 빚 상한: 반대쪽이 굶어 교착되는 것을 막는다
             dropped += 1
     return dropped
@@ -4325,9 +4349,10 @@ class ProgramOut:
         self.port_key = port_key     # 설정 키 (port_pgm_out / port_pvw_out)
         self.silent = silent         # True면 소리를 무음으로 내보낸다 (PVW)
         self.bus = bus if bus is not None else PROGRAM.bus
-        self.written = 0; self._pair_state = {}; self.audio_sent = 0  # 재시작하면 이전 짝맞춤 빚을 버린다
-        self.dropped = 0
+        self.written = 0
+        self._pair_state = {}
         self.audio_sent = 0
+        self.dropped = 0
         self.started_at = 0.0
         self.std = program_standard()
         self.lock = threading.Lock()
@@ -4414,7 +4439,9 @@ class ProgramOut:
         with self.lock:
             self.proc = proc
             self.error = ""
-            self.written = 0; self._pair_state = {}; self.audio_sent = 0  # 재시작하면 이전 짝맞춤 빚을 버린다
+            self.written = 0
+            self._pair_state = {}   # 재시작하면 이전 짝맞춤 빚을 버린다
+            self.audio_sent = 0
             self.dropped = 0
             self.started_at = time.time()
             self._run = True
@@ -4575,6 +4602,9 @@ class ProgramOut:
             return {"running": self.proc is not None and self.proc.poll() is None,
                     "device": self.device,
                     "written": self.written,
+                    "dropped": self.dropped,
+                    "pair_overflow": int(getattr(self, "_pair_state", {})
+                                         .get("pair_overflow", 0)),
                     "error": self.error,
                     "elapsed": (time.time() - self.started_at)
                     if self.proc is not None else 0}
@@ -5124,6 +5154,9 @@ class ProgramFeed:
                     "clients": len(self.subs), "frames": self.frames,
                     "mode": self.mode, "encoder": self.encoder,
                     "restarts": self.restarts,
+                    "dropped": self.dropped,
+                    "pair_overflow": int(getattr(self, "_pair_state", {})
+                                         .get("pair_overflow", 0)),
                     "error": self.error}
 
     def stop(self):
@@ -5797,7 +5830,8 @@ def streamdeck_command(action, key):
             elif action == "prev":
                 ok, msg = PROGRAM.prev()
             elif action == "next":
-                ok, msg = PROGRAM.next()
+                # 화면 경로(btnSkip 클릭)와 같은 동작: PVW를 TAKE한다
+                ok, msg = PROGRAM.skip("pgm")
             elif action == "manual-hold":
                 ok, msg = PROGRAM.set_manual_hold(
                     not PROGRAM._manual_hold_enabled())
@@ -8348,6 +8382,33 @@ class XdcamManager:
             dest = BASE / dest
         return dest
 
+    @staticmethod
+    def _check_space(dest_dir, total_bytes):
+        """저장 폴더 남은 용량 확인. 부족하면 거부 메시지, 충분하면 "".
+
+        클립 총 크기 + 5GB 여유(녹화 중이면 +20GB 여유)보다 남은
+        용량이 작으면 시작을 거부한다.
+        """
+        try:
+            recording = any(r.status()["recording"]
+                            for r in RECORDERS.values())
+        except Exception:
+            recording = False
+        reserve = (20 if recording else 5) * 1000 ** 3
+        need = int(total_bytes or 0) + reserve
+        probe = Path(dest_dir)
+        while not probe.exists() and probe.parent != probe:
+            probe = probe.parent
+        try:
+            free = shutil.disk_usage(probe).free
+        except OSError:
+            return ""
+        if free < need:
+            return (f"저장 공간이 부족합니다 "
+                    f"(필요 {need / 1000 ** 3:.1f} GB, "
+                    f"남음 {free / 1000 ** 3:.1f} GB)")
+        return ""
+
     def _fetch_one(self, ftp, clip, dest, on_bytes):
         """클립 하나를 임시 이름으로 받아 최종 이름으로 바꾼다."""
         tmp = dest.parent / (".part_" + dest.name)
@@ -8393,6 +8454,9 @@ class XdcamManager:
                 clip = clips.get(name) or {"name": name, "size": 0,
                                            "path": f"Clip/{name}"}
                 total = clip["size"]
+                space_err = self._check_space(dest_dir, total)
+                if space_err:
+                    raise OSError(space_err)
                 got = [0]
                 def _on(n):
                     got[0] += n
@@ -8430,6 +8494,14 @@ class XdcamManager:
             try:
                 clips = self._list_clips(ftp)
                 total = sum(c["size"] for c in clips) or 1
+                need_bytes = sum(
+                    c["size"] for c in clips
+                    if not ((dest_dir / c["name"]).exists() and c["size"]
+                            and (dest_dir / c["name"]).stat().st_size
+                            == c["size"]))
+                space_err = self._check_space(dest_dir, need_bytes)
+                if space_err:
+                    raise OSError(space_err)
                 done_bytes = [0]
                 copied = skipped = 0
                 for i, clip in enumerate(clips, 1):
@@ -8458,6 +8530,15 @@ class XdcamManager:
                 job, phase=f"백업 완료 · 복사 {copied}개 · 건너뜀 {skipped}개",
                 progress=100, state="완료", result=str(dest_dir))
         except Exception as e:
+            # 실패하면 남은 .part_* 임시 파일을 지운다
+            try:
+                for part in Path(dest_dir).glob(".part_*"):
+                    try:
+                        part.unlink()
+                    except OSError:
+                        pass
+            except OSError:
+                pass
             self._update_job(job, phase="실패", state="실패", error=str(e))
 
     def start_upload(self, path):

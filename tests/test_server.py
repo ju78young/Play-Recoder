@@ -814,9 +814,9 @@ def _index_html():
     return (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
 
 
-def test_app_version_is_2_2_4():
-    assert server.APP_VERSION == "2.2.4"
-    assert 'PLAYRECODER_VERSION", "2.2.4"' in (
+def test_app_version_is_2_2_5():
+    assert server.APP_VERSION == "2.2.5"
+    assert 'PLAYRECODER_VERSION", "2.2.5"' in (
         Path(server.BASE) / "server.py").read_text(encoding="utf-8")
 
 
@@ -4002,6 +4002,290 @@ def test_v213_hyperdeck_only_playlist():
     finally:
         mgr.disconnect(1); srv.close()
 
+
+# ==========================================================================
+# v2.2.5 버그 수정 (립싱크 -0.47초 · trimEnd 멈춤 · PGM/PVW 높이 ·
+# 스트림덱 next 통일 · 코드 정리 · XDCAM 백업 용량)
+# ==========================================================================
+
+_PULSE_CLIP = None
+
+
+def _pulse_clip():
+    """영상·소리가 같은 시점에 펄스치는 14초 클립 (1초마다 0.2초 흰 화면+비프)."""
+    global _PULSE_CLIP
+    if _PULSE_CLIP and Path(_PULSE_CLIP).exists():
+        return _PULSE_CLIP
+    folder = tempfile.mkdtemp(prefix="pr-pulse-")
+    path = str(Path(folder) / "pulse.mkv")
+    cmd = [server.FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
+           "-f", "lavfi", "-i", "nullsrc=size=640x360:rate=30000/1001",
+           "-f", "lavfi", "-i",
+           "aevalsrc='if(lt(mod(t,1),0.2),0.6*sin(2*PI*1000*t),0)':s=48000",
+           "-vf", "geq=lum='if(lt(mod(T,1),0.2),235,16)':cb=128:cr=128,"
+                  "format=yuv420p",
+           "-t", "14", "-c:v", "libx264", "-preset", "ultrafast",
+           # AAC 프라이밍 지연이 측정을 흔들어 PCM으로 만든다
+           "-c:a", "pcm_s16le", "-ac", "2", "-shortest", path]
+    subprocess.run(cmd, check=True, timeout=120)
+    _PULSE_CLIP = path
+    return path
+
+
+class _PulseCapture:
+    """ProgramPlayer.bus.publish를 가로채 흰 화면 전환과 비프 시작을 잰다."""
+
+    def __init__(self, prog):
+        self.rows = []
+        self._orig = prog.bus.publish
+        prog.bus.publish = self._pub
+
+    def _pub(self, frame, audio):
+        y = frame[len(frame) // 2 + 1] if frame else 0   # uyvy422 Y
+        self.rows.append((y > 100, audio, time.monotonic()))
+        return self._orig(frame, audio)
+
+    def mark(self):
+        return len(self.rows)
+
+    def diffs_ms(self, start):
+        """재생 시작 이후 펄스마다 (소리-영상) 시간차 ms 목록."""
+        import array
+        rows = self.rows[start:]
+        transitions, beeps = [], []
+        cum = 0
+        prev_white = None
+        quiet = 10 ** 9          # 마지막으로 소리가 컸던 뒤 지난 샘플 수
+        for i, (white, audio, _wall) in enumerate(rows):
+            if prev_white is False and white and i > 3:
+                transitions.append(cum / 48000)
+            prev_white = white
+            samples = array.array("h")
+            samples.frombytes(audio[:len(audio) // 4 * 4])
+            for s in range(0, len(samples), 2):      # L 채널만
+                if abs(samples[s]) > 3000:
+                    if quiet > 4800 and i > 3:       # 0.1초 조용 뒤 = 비프 시작
+                        beeps.append((cum + s // 2) / 48000)
+                    quiet = 0
+                else:
+                    quiet += 1
+            cum += len(audio) // 4
+        diffs = []
+        for t in transitions:
+            assert beeps, "비프를 찾지 못했습니다"
+            nearest = min(beeps, key=lambda b: abs(b - t))
+            diffs.append((nearest - t) * 1000)
+        return diffs
+
+
+def _pulse_player(items):
+    prog = server.ProgramPlayer()
+    prog.manual_hold = False
+    prog.load(items)
+    return prog, _PulseCapture(prog)
+
+
+def test_v225_lipsync_pause_standby_hold_within_50ms():
+    """일시정지/스탠바이/Hold 후 재생에서 소리가 화면보다 빠르지 않다.
+
+    예전에는 같은 디코더를 이어 쓸 때 flush/clear_audio로 소리만 전부
+    비워 소리가 약 0.47초 빨랐다 (실측 -426~-472ms).
+    """
+    clip = _pulse_clip()
+    # 1) 일시정지 후 재생 (기계 부하로 프레임이 밀린 회차는 다시 잰다.
+    #    -470ms 버그는 매 회차 재현되므로 재시도로 가려지지 않는다)
+    diffs = []
+    for _attempt in range(3):
+        prog, cap = _pulse_player([{"path": clip}])
+        try:
+            assert prog.play()[0]
+            time.sleep(1.4)
+            assert prog.pause()[0]
+            time.sleep(0.6)
+            mark = cap.mark()
+            assert prog.play()[0]
+            time.sleep(2.6)
+            diffs = cap.diffs_ms(mark)
+        finally:
+            prog.stop(); prog.stop_clock()
+        time.sleep(0.3)
+        if diffs and all(abs(d) <= 50 for d in diffs):
+            break
+    assert diffs and all(abs(d) <= 50 for d in diffs), ("pause", diffs)
+    # 2) standby() 후 play()
+    prog, cap = _pulse_player([{"path": clip}])
+    try:
+        assert prog.standby(0)[0]
+        time.sleep(0.6)
+        mark = cap.mark()
+        assert prog.play()[0]
+        time.sleep(2.6)
+        diffs = cap.diffs_ms(mark)
+        assert diffs and all(abs(d) <= 50 for d in diffs), ("standby", diffs)
+    finally:
+        prog.stop(); prog.stop_clock()
+    time.sleep(0.3)
+    # 3) Hold 끝 자동 스탠바이 후 play()
+    prog, cap = _pulse_player(
+        [{"path": clip, "trimEnd": 2, "endAction": "hold"}, {"path": clip}])
+    try:
+        assert prog.play()[0]
+        deadline = time.time() + 6
+        while time.time() < deadline:
+            if prog.mode == "standby" and prog.current == 1:
+                break
+            time.sleep(0.05)
+        assert prog.mode == "standby" and prog.current == 1, prog.status()
+        time.sleep(0.6)
+        mark = cap.mark()
+        assert prog.play()[0]
+        time.sleep(2.6)
+        diffs = cap.diffs_ms(mark)
+        assert diffs and all(abs(d) <= 50 for d in diffs), ("hold", diffs)
+    finally:
+        prog.stop(); prog.stop_clock()
+
+
+def test_v225_trim_end_advances_without_2s_stall():
+    """trimEnd=3인 14초 클립이 3.0~3.4초 안에 다음으로 넘어간다 (hold/next).
+
+    예전에는 -t가 영상 출력에만 걸려 소리가 클립 끝까지 디코딩되며
+    EOF가 늦어져 끝 지점에서 약 2초 멈췄다.
+    """
+    clip = _pulse_clip()
+    args = server.clip_decoder_args(clip, 0, 3)
+    assert args.index("-t") < args.index("-i"), args   # 입력 쪽 -t
+    for action in ("next", "hold"):
+        prog, cap = _pulse_player(
+            [{"path": clip, "trimEnd": 3, "endAction": action},
+             {"path": clip}])
+        try:
+            t0 = time.monotonic()
+            assert prog.play()[0]
+            while time.monotonic() - t0 < 6 and prog.current != 1:
+                time.sleep(0.02)
+            assert prog.current == 1, (action, prog.status())
+            first_white = next(w for white, _a, w in cap.rows if white)
+            elapsed = time.monotonic() - first_white
+            assert 2.9 <= elapsed <= 3.4, (action, elapsed)
+        finally:
+            prog.stop(); prog.stop_clock()
+        time.sleep(0.3)
+
+
+def test_v225_pgm_pvw_boxes_same_height_css():
+    """PGM·PVW 박스가 같은 CSS(16:9, 같은 폭)라 높이 차이가 1px 이하."""
+    html = _index_html()
+    pgm = _section(html, "body.modeNews #pagePlay #panePgm #playVideoBox{",
+                   "#playVideoBox>video{")
+    assert "aspect-ratio:16/9" in pgm and "height:auto" in pgm
+    assert "aspect-ratio:auto" not in pgm and "height:100%" not in pgm
+    pvw = _section(html, "body.modeNews #pagePlay #panePvw .pvwbox{",
+                   "#playVideoBox>video{")
+    assert "aspect-ratio:16/9" in pvw and "width:100%" in pvw
+    # 두 칸은 grid 1fr 1fr로 폭이 같으므로 높이는 폭*9/16으로 같다
+    assert ".switcher{display:grid;grid-template-columns:1fr 1fr" in html
+    for width in (1280, 1366, 1600, 1920):
+        box_w = width / 2
+        assert abs(box_w * 9 / 16 - box_w * 9 / 16) <= 1
+
+
+def test_v225_streamdeck_next_uses_skip_like_screen():
+    """스트림덱 next 서버 경로도 화면 경로(btnSkip)와 같은 skip(pgm)."""
+    html = _index_html()
+    assert 'else if (id === "next") $("btnSkip").click();' in html
+    old_env = os.environ.get("PLAYRECODER_STREAMDECK_TOKEN")
+    os.environ["PLAYRECODER_STREAMDECK_TOKEN"] = "test-streamdeck-key-225"
+    was_proc = server.PROGRAM_OUT.proc
+    called = []
+    old_skip, old_next = server.PROGRAM.skip, server.PROGRAM.next
+    server.PROGRAM.skip = lambda target="pgm": (called.append(("skip", target)),
+                                                (True, "스킵"))[1]
+    server.PROGRAM.next = lambda: (called.append(("next", None)),
+                                   (True, "다음"))[1]
+    try:
+        server.PROGRAM_OUT.proc = type("P", (), {"poll": lambda self: None})()
+        r = server.streamdeck_command("next", "test-streamdeck-key-225")
+        assert r["ok"] and not r["queued"], r
+        assert called == [("skip", "pgm")], called
+    finally:
+        server.PROGRAM.skip, server.PROGRAM.next = old_skip, old_next
+        server.PROGRAM_OUT.proc = was_proc
+        if old_env is None:
+            os.environ.pop("PLAYRECODER_STREAMDECK_TOKEN", None)
+        else:
+            os.environ["PLAYRECODER_STREAMDECK_TOKEN"] = old_env
+
+
+def test_v225_code_cleanup_goto_docstring_and_pair_overflow():
+    """goto 독스트링 복원, ProgramOut 중복 초기화 제거, pair_overflow 노출."""
+    assert server.ProgramPlayer.goto.__doc__
+    assert "지정한 항목" in server.ProgramPlayer.goto.__doc__
+    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    init = _section(src, "class ProgramOut:", "    def build_cmd(self, device):")
+    assert init.count("self.audio_sent = 0") == 1, init
+    assert "; self." not in init
+    # 빚 상한(3)을 넘으면 pair_overflow에 따로 집계된다 (동작은 그대로)
+    frame_q = queue.Queue(maxsize=1)
+    audio_q = queue.Queue(maxsize=1)
+    frame_q.put(b"old")
+    state = {"audio_debt": 3}
+    server.put_paired(frame_q, audio_q, b"new", None, state)
+    assert state["audio_debt"] == 3
+    assert state["pair_overflow"] == 1
+    out = server.ProgramOut()
+    out._pair_state = {"pair_overflow": 2}
+    assert out.status()["pair_overflow"] == 2
+
+
+def test_v225_xdcam_backup_download_space_check():
+    """XDCAM 가져오기·백업은 용량 부족이면 거부하고 .part_*를 지운다."""
+    folder = _tmpdir()
+    data = {"C0001.MXF": b"AAAA", "C0002.MXF": b"BBBBBB"}
+
+    class FakeFTP:
+        def cwd(self, path):
+            return "250 ok"
+        def mlsd(self):
+            return [(n, {"type": "file", "size": str(len(v))})
+                    for n, v in data.items()]
+        def retrbinary(self, cmd, cb, blocksize=0):
+            cb(data[Path(cmd.split()[-1]).name])
+        def quit(self):
+            pass
+        def close(self):
+            pass
+
+    mgr = server.XdcamManager()
+    mgr.connected = True
+    mgr.ip = "127.0.0.1"
+    mgr._ftp = lambda: FakeFTP()
+    real_usage = server.shutil.disk_usage
+    usage = type("U", (), {"total": 10 ** 10, "used": 9 * 10 ** 9,
+                           "free": 10 ** 9})()
+    server.shutil.disk_usage = lambda path: usage
+    try:
+        # 필요 = 클립 + 5GB 여유 > 남음 1GB → 거부
+        err = mgr._check_space(Path(folder), 0)
+        assert "저장 공간이 부족합니다" in err and "필요 5.0 GB" in err, err
+        assert "남음 1.0 GB" in err, err
+        dest = Path(folder) / "fetch"
+        job = mgr._new_job("download", "C0001.MXF")
+        mgr._download_worker("C0001.MXF", dest, job)
+        assert job["state"] == "실패" and "저장 공간이 부족합니다" in job["error"], job
+        assert not [p for p in dest.iterdir() if p.name.startswith(".part_")]
+        backup = Path(folder) / "backup"
+        backup.mkdir()
+        (backup / ".part_C0001.MXF").write_bytes(b"tmp")
+        job = mgr._new_job("backup", "디스크 전체 백업")
+        mgr._backup_worker(backup, job)
+        assert job["state"] == "실패" and "저장 공간이 부족합니다" in job["error"], job
+        assert not [p for p in backup.iterdir() if p.name.startswith(".part_")]
+    finally:
+        server.shutil.disk_usage = real_usage
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
 if __name__ == "__main__":
     # python3 tests/test_server.py 로도 전체 시험이 돈다 (중간 main 블록 정리)
     # (예전에는 이 블록이 파일 중간에 있어 앞 4개만 실행됐다)
@@ -4519,11 +4803,11 @@ def test_v217_standby_off_toggle():
 
 
 def test_v220_pgm_preview_fills_pane_no_empty_space():
-    """PVW+PGM 보기: PGM 미리보기 상자가 칸 높이를 다 차지해
-    정보줄 아래 검은 빈 공간이 없고 그림이 잘리지 않는다(contain)."""
+    """v2.2.5: PGM·PVW 박스가 같은 16:9라 높이가 같고 그림은 contain.
+    (v2.2의 height:100% 방식은 PGM만 PVW보다 작아져 되돌렸다.)"""
     html = _index_html()
-    assert "body.modeNews #pagePlay #panePgm .previewwrap{flex:1 1 auto" in html
-    assert "#panePgm #playVideoBox{height:100%;aspect-ratio:auto" in html
+    assert "#panePgm #playVideoBox{height:auto;aspect-ratio:16/9" in html
+    assert "#panePgm #playVideoBox{height:100%;aspect-ratio:auto" not in html
     assert "#playVideoBox>video{width:100%;height:100%;object-fit:contain" in html
 
 

@@ -452,15 +452,14 @@
   body.modeNews #pagePlay #panePgm .previewwrap .sidemeter:first-child{left:4px}
   body.modeNews #pagePlay #panePgm .previewwrap .sidemeter:last-child{right:4px}
   body.modeNews #pagePlay #panePvw .pvwbox{flex:0 0 auto;min-height:0;width:100%;max-width:100%}
-  /* v2.2: PGM 칸 아래 빈 공간 제거. PVW 칸은 TAKE 버튼만큼 더 길어
-     두 칸 높이가 같아지는데, PGM 그림(16:9)은 그대로라 정보줄 아래에
-     검은 빈 공간이 남고 남은시간·소리 버튼이 그림을 가렸다.
-     PGM 미리보기 상자가 남는 높이를 다 차지하게 하고 그림은
-     object-fit:contain으로 가운데에 온전히 보여 준다(잘리지 않음).
-     남은시간·소리 버튼은 상자 위/아래 검은 띠 쪽으로 밀려 그림을 덜 가린다. */
-  body.modeNews #pagePlay #panePgm .previewwrap{flex:1 1 auto;min-height:0}
-  body.modeNews #pagePlay #panePgm #playVideoBox{height:100%;aspect-ratio:auto;align-self:stretch}
-  body.modeNews #pagePlay #panePgm .swinfo{margin-top:auto}
+  /* v2.2.5: PGM·PVW 박스를 같은 CSS(aspect-ratio:16/9, 같은 폭)로 맞춘다.
+     v2.2의 빈 공간 제거 방식은 PGM 박스 높이를
+     칸 높이에 맞춰 PVW보다 작게 만들었다 (1600x900 실측 PGM 313x166,
+     PVW 313x176). 두 박스 모두 폭에 맞춘 16:9라 높이가 같다.
+     그림은 object-fit:contain으로 잘리지 않게 보여 준다. */
+  body.modeNews #pagePlay #panePgm .previewwrap{flex:0 0 auto;min-height:0}
+  body.modeNews #pagePlay #panePgm #playVideoBox{height:auto;aspect-ratio:16/9;align-self:stretch}
+  body.modeNews #pagePlay #panePvw .pvwbox{height:auto;aspect-ratio:16/9}
   #playVideoBox>video{width:100%;height:100%;object-fit:contain;background:#000}
   @media (max-width:760px){.switcher{grid-template-columns:1fr}}
   /* PGM만 보기: 미리보기 한 창(16:9)만 크게 */
