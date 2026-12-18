@@ -64,11 +64,58 @@ DATA_DIR = user_data_dir()
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.2.0")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.2.1")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
 UPDATE_PAGE_URL = "https://github.com/ju78young/Play-Recoder/releases/latest"
+
+# --- 화면 창 하나만 쓰기 (v2.2.1) ---
+# 웹 방식이라 창(탭)이 2~3개 열리면 창마다 미리보기 소리가 나서 같은
+# 소리가 겹쳐 울렸다. 서버가 화면 창 하나만 주인으로 인정하고, 나머지
+# 창은 '이미 열려 있습니다' 화면으로 막아 음소거한다. 주인은 2초마다
+# 심장박동(claim)을 보내고, TTL 동안 소식이 없으면 다음 창이 가져간다.
+UI_SESSION_TTL = 15.0
+_ui_session = {"client": None, "seen": 0.0}
+_ui_session_lock = threading.Lock()
+
+
+def ui_session_claim(client, takeover=False, now=None):
+    """화면 창 주인 자리를 달라고 한다. 주인인 창만 조작·소리가 된다."""
+    client = str(client or "").strip()
+    if not client:
+        return {"ok": False, "owner": False, "active": False,
+                "message": "창 식별자가 없습니다."}
+    now = time.monotonic() if now is None else now
+    with _ui_session_lock:
+        owner = _ui_session["client"]
+        fresh = bool(owner) and (now - _ui_session["seen"] <= UI_SESSION_TTL)
+        if not fresh or owner == client or takeover:
+            _ui_session["client"] = client
+            _ui_session["seen"] = now
+            return {"ok": True, "owner": True, "active": True,
+                    "message": "이 창이 화면 창입니다."}
+        return {"ok": False, "owner": False, "active": True,
+                "message": "이미 다른 창에서 열려 있습니다."}
+
+
+def ui_session_release(client):
+    """주인 창이 닫힐 때 자리를 비운다 (다른 창이 바로 쓸 수 있게)."""
+    client = str(client or "").strip()
+    with _ui_session_lock:
+        if client and _ui_session["client"] == client:
+            _ui_session["client"] = None
+            _ui_session["seen"] = 0.0
+            return True
+        return False
+
+
+def ui_session_active(now=None):
+    """지금 살아 있는 화면 창이 있는지 (exe를 또 눌렀을 때 새 탭 방지)."""
+    now = time.monotonic() if now is None else now
+    with _ui_session_lock:
+        return bool(_ui_session["client"]) and (
+            now - _ui_session["seen"] <= UI_SESSION_TTL)
 # 채널별 모니터 피드 로컬 포트: 녹화 피드 수신 19101/19102,
 # 모니터 출력 프로세스 연결 19201/19202 (둘 다 127.0.0.1 전용)
 MONITOR_FEED_BASE = 19100
@@ -5838,6 +5885,8 @@ class Handler(BaseHTTPRequestHandler):
             # 새 버전이 다시 켜졌는지 브라우저가 확인하는 곳 (업데이트 재시작 뒤 자동 새로고침)
             self._json({"ok": True, "app": "play-recoder",
                         "version": APP_VERSION, "pid": os.getpid()})
+        elif u.path == "/api/ui/status":
+            self._json({"ok": True, "active": ui_session_active()})
         elif u.path == "/api/probe":
             path = q.get("path", [""])[0]
             info = probe(path) if path and Path(path).exists() else None
@@ -6252,7 +6301,14 @@ class Handler(BaseHTTPRequestHandler):
             self._reject_origin()
             return
         u = urllib.parse.urlparse(self.path)
-        if u.path.startswith("/api/program/"):
+        if u.path == "/api/ui/claim":
+            d = self._body_json()
+            self._json(ui_session_claim(d.get("client"),
+                                         bool(d.get("takeover"))))
+        elif u.path == "/api/ui/release":
+            d = self._body_json()
+            self._json({"ok": ui_session_release(d.get("client"))})
+        elif u.path.startswith("/api/program/"):
             self._program_post(u.path)
         elif u.path == "/api/record/start":
             d = self._body_json()
@@ -6814,6 +6870,24 @@ def open_browser(url, opener=None, starter=None):
         return False
 
 
+def ui_window_already_open(url, fetcher=None):
+    """이미 실행 중인 서버에 살아 있는 화면 창이 있는지 묻는다.
+
+    True면 새 탭을 열지 않는다(창이 늘어나 소리가 겹치는 원인).
+    확인이 안 되면(옛 버전 등) None을 돌려줘 기존처럼 열어 준다.
+    """
+    try:
+        if fetcher is None:
+            with urllib.request.urlopen(url + "api/ui/status",
+                                        timeout=1.5) as r:
+                data = json.loads(r.read().decode("utf-8"))
+        else:
+            data = fetcher(url + "api/ui/status")
+        return bool(data.get("active"))
+    except Exception:
+        return None
+
+
 def program_auto_onair():
     """앱이 켜져 있는 동안 1번 PGM·3번 패스스루 SDI 출력을 상시 송출한다 (기본 동작).
 
@@ -6841,10 +6915,17 @@ def main():
     except OSError as e:
         import errno
         if e.errno == errno.EADDRINUSE:
-            # 이미 실행 중이면 오류로 죽지 않고 기존 화면을 열어 준다
+            # 이미 실행 중이면 오류로 죽지 않는다. 화면 창이 이미 열려
+            # 있으면 새 탭을 또 열지 않는다 — 창이 2~3개가 되면 창마다
+            # 미리보기 소리가 나서 겹쳐 울린다(v2.2.1). 창이 닫힌
+            # 상태면 기존처럼 열어 준다.
             print(f"Play-Recoder가 이미 실행 중입니다: {url}", flush=True)
             if "--no-browser" not in sys.argv:
-                open_browser(url)
+                if ui_window_already_open(url):
+                    print("화면 창이 이미 열려 있어 새 창을 열지 않습니다.",
+                          flush=True)
+                else:
+                    open_browser(url)
             return
         raise
     SERVER = server

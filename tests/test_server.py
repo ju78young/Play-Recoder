@@ -814,9 +814,9 @@ def _index_html():
     return (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
 
 
-def test_app_version_is_2_2_0():
-    assert server.APP_VERSION == "2.2.0"
-    assert 'PLAYRECODER_VERSION", "2.2.0"' in (
+def test_app_version_is_2_2_1():
+    assert server.APP_VERSION == "2.2.1"
+    assert 'PLAYRECODER_VERSION", "2.2.1"' in (
         Path(server.BASE) / "server.py").read_text(encoding="utf-8")
 
 
@@ -4339,11 +4339,11 @@ def test_v216_mute_silences_every_preview_audio_path():
     fn = _section(html, "function applyPreviewAudio(){", "function setPreviewMuted(on){")
     # 로컬 A/B 둘 다: 음소거·송출 중·비활성이면 무조건 음소거
     assert "[videoA, videoB].forEach(el => {" in fn
-    assert "el.muted = previewMuted || pgmAudible || el !== video;" in fn
+    assert "el.muted = uiWindowLocked || previewMuted || pgmAudible || el !== video;" in fn
     # 미터 게인도 같이 끈다 (muted가 WebAudio 경로에 안 걸릴 수 있다)
     assert "g.gain.value = el.muted ? 0 : 1;" in fn
     # PGM 미리보기는 송출 중일 때만 소리, 음소거면 그것도 꺼진다
-    assert "pp.muted = previewMuted || !pgmAudible;" in fn
+    assert "pp.muted = uiWindowLocked || previewMuted || !pgmAudible;" in fn
     # 미터는 게인을 거쳐 스피커로 보낸다 (직접 연결 금지)
     meter = _section(html, "function ensurePlayMeter(el){", "function startMeter(){")
     assert "const g = meterCtx.createGain();" in meter
@@ -4453,3 +4453,61 @@ def test_v220_pgm_preview_fills_pane_no_empty_space():
     assert "body.modeNews #pagePlay #panePgm .previewwrap{flex:1 1 auto" in html
     assert "#panePgm #playVideoBox{height:100%;aspect-ratio:auto" in html
     assert "#playVideoBox>video{width:100%;height:100%;object-fit:contain" in html
+
+
+def test_v221_single_ui_window_claim():
+    """v2.2.1: 화면 창은 하나만 주인 — 두 번째 창은 막히고,
+    넘겨받기(takeover)·닫기(release)·심장박동 만료 뒤에야 주인이 바뀐다."""
+    server.ui_session_release(server._ui_session["client"])
+    try:
+        assert server.ui_session_claim("win-a", now=100.0)["ok"]
+        assert server.ui_session_claim("win-a", now=101.0)["ok"], "주인 심장박동"
+        denied = server.ui_session_claim("win-b", now=102.0)
+        assert not denied["ok"] and denied["active"], "두 번째 창은 막힌다"
+        assert server.ui_session_active(now=102.0)
+        # 넘겨받으면 주인이 바뀌고 옛 주인은 다음 심장박동에서 막힌다
+        assert server.ui_session_claim("win-b", takeover=True, now=103.0)["ok"]
+        assert not server.ui_session_claim("win-a", now=104.0)["ok"]
+        # 주인이 닫으면(release) 바로 다음 창이 가져간다
+        assert server.ui_session_release("win-b")
+        assert not server.ui_session_active(now=104.0)
+        assert server.ui_session_claim("win-c", now=104.0)["ok"]
+        # 심장박동이 TTL 넘게 끊기면 다음 창이 가져간다
+        later = 104.0 + server.UI_SESSION_TTL + 1
+        assert not server.ui_session_active(now=later)
+        assert server.ui_session_claim("win-d", now=later)["ok"]
+        assert not server.ui_session_claim("", now=later)["ok"]
+    finally:
+        server.ui_session_release(server._ui_session["client"])
+
+
+def test_v221_second_launch_opens_no_new_tab_when_window_open():
+    """exe를 또 눌렀을 때 창이 이미 열려 있으면 새 탭을 열지 않는다."""
+    assert server.ui_window_already_open(
+        "http://127.0.0.1:8090/",
+        fetcher=lambda u: {"active": True}) is True
+    assert server.ui_window_already_open(
+        "http://127.0.0.1:8090/",
+        fetcher=lambda u: {"active": False}) is False
+    def boom(u):
+        raise OSError("no server")
+    assert server.ui_window_already_open(
+        "http://127.0.0.1:8090/", fetcher=boom) is None
+    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    assert "화면 창이 이미 열려 있어 새 창을 열지 않습니다" in src
+    assert '"/api/ui/claim"' in src and '"/api/ui/status"' in src
+
+
+def test_v221_duplicate_window_overlay_and_mute():
+    """중복 창은 차단 화면이 뜨고 모든 미리보기 소리가 꺼진다."""
+    html = _index_html()
+    for token in ("uiLockOverlay", "이미 다른 창에서 열려 있습니다",
+                  "btnUiTakeover", "이 창에서 사용하기",
+                  "uiWindowLocked", "/api/ui/claim", "/api/ui/release",
+                  "claimUiWindow(true)"):
+        assert token in html, token
+    # 막힌 창은 applyPreviewAudio에서 무조건 음소거 (A/B·PGM 전부)
+    assert "el.muted = uiWindowLocked || previewMuted" in html
+    assert "pp.muted = uiWindowLocked || previewMuted" in html
+    # 막힌 창에서 스페이스바 TAKE도 나가지 않는다
+    assert "if (typeof uiWindowLocked" in html

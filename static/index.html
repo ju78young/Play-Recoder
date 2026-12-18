@@ -492,6 +492,17 @@
             border-radius:14px;background:#fef2f2;color:#991b1b;font-size:17px;font-weight:700;
             line-height:1.45;align-items:flex-start;gap:10px}
   .alertbar.on{display:flex}
+  /* v2.2.1: 화면 창 하나만 — 중복 창은 이 화면으로 막고 소리를 끈다 */
+  #uiLockOverlay{position:fixed;inset:0;z-index:9999;display:flex;align-items:center;
+                 justify-content:center;background:rgba(15,23,42,.88);padding:20px}
+  #uiLockOverlay[hidden]{display:none}
+  #uiLockOverlay .uilockcard{background:#fff;border-radius:18px;padding:34px 38px;
+                 max-width:560px;text-align:center;box-shadow:0 18px 50px rgba(0,0,0,.4)}
+  #uiLockOverlay h2{font-size:28px;margin:0 0 14px;color:#0f2a4a}
+  #uiLockOverlay p{font-size:18px;line-height:1.6;color:#33415e;margin:0 0 22px}
+  #btnUiTakeover{font-size:20px;font-weight:800;padding:16px 30px;border:0;border-radius:12px;
+                 background:#0d5cb6;color:#fff;cursor:pointer}
+  #btnUiTakeover:hover{background:#0a4a92}
   .alertbar .amsg{flex:1 1 auto}
   .alertbar button{font-size:16px;font-weight:800;padding:8px 16px;border:0;border-radius:9px;
                    background:#dc2626;color:#fff;cursor:pointer;flex:0 0 auto}
@@ -1553,6 +1564,15 @@
 </style>
 </head>
 <body>
+<div id="uiLockOverlay" hidden role="alertdialog" aria-labelledby="uiLockTitle">
+  <div class="uilockcard">
+    <h2 id="uiLockTitle">이미 다른 창에서 열려 있습니다</h2>
+    <p>창이 여러 개 열리면 창마다 미리보기 소리가 나서 겹쳐 울립니다.<br>
+       이 창은 소리와 조작을 막아 뒀습니다. 원래 창을 쓰시거나,<br>
+       이 창에서 쓰려면 아래 버튼을 누르세요. (원래 창은 막힙니다)</p>
+    <button type="button" id="btnUiTakeover">이 창에서 사용하기</button>
+  </div>
+</div>
 <header>
   <img class="appicon" src="/icon.png" alt="UBC E-VCR" width="48" height="48">
   <h1>플레이리스트 플레이어 · 녹화 · 유튜브 송출</h1>
@@ -2365,16 +2385,58 @@ let previewMuted = false;
    규칙: 소리는 딱 하나만 난다. 송출 중(PGM 미리보기)에는 그것만,
    아니면 활성 로컬 영상만. 나머지는 무조건 음소거+게인 0. */
 const playMeterGains = new WeakMap();
+/* v2.2.1: 화면 창 하나만 주인이다. 중복 창은 막힌 상태(uiWindowLocked)로
+   시작해 주인 자리를 받을 때까지 모든 미리보기 소리가 꺼져 있다.
+   새로고침 직후에는 옛 창의 반납이 늦게 닿을 수 있어 처음 몇 초는
+   다시 달라고 해 본다. 막힌 창은 저절로 주인이 되지 않고, 버튼을
+   눌러 넘겨받을 때만 주인이 된다(원래 창은 다음 심장박동에서 막힌다). */
+let uiWindowLocked = true;
+const uiClientId = (window.crypto && crypto.randomUUID)
+  ? crypto.randomUUID()
+  : "ui-" + Date.now() + "-" + Math.random().toString(36).slice(2);
+const uiClaimDeadline = Date.now() + 4000;
+function setUiWindowLocked(on){
+  uiWindowLocked = !!on;
+  const ov = $("uiLockOverlay");
+  if (ov) ov.hidden = !uiWindowLocked;
+  if (uiWindowLocked)
+    document.querySelectorAll("video").forEach(el => { el.muted = true; });
+  applyPreviewAudio();
+}
+async function claimUiWindow(takeover){
+  try {
+    const r = await fetch("/api/ui/claim", {method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({client: uiClientId, takeover: !!takeover})});
+    const d = await r.json();
+    setUiWindowLocked(!d.ok);
+    return !!d.ok;
+  } catch(e) { return false; }
+}
+if ($("btnUiTakeover")) $("btnUiTakeover").onclick = () => claimUiWindow(true);
+claimUiWindow(false);
+setInterval(() => {
+  if (!uiWindowLocked) claimUiWindow(false);            /* 주인 심장박동 */
+  else if (Date.now() < uiClaimDeadline) claimUiWindow(false);
+}, 2000);
+addEventListener("focus", () => { if (!uiWindowLocked) claimUiWindow(false); });
+addEventListener("pagehide", () => {
+  try {
+    navigator.sendBeacon("/api/ui/release",
+      new Blob([JSON.stringify({client: uiClientId})],
+               {type: "application/json"}));
+  } catch(e) {}
+});
 function applyPreviewAudio(){
   const pgmAudible = (typeof progPreviewing !== "undefined" && progPreviewing);
   [videoA, videoB].forEach(el => {
     if (!el) return;
-    el.muted = previewMuted || pgmAudible || el !== video;
+    el.muted = uiWindowLocked || previewMuted || pgmAudible || el !== video;
     const g = playMeterGains.get(el);
     if (g) g.gain.value = el.muted ? 0 : 1;
   });
   const pp = $("progPreview");
-  if (pp) pp.muted = previewMuted || !pgmAudible;
+  if (pp) pp.muted = uiWindowLocked || previewMuted || !pgmAudible;
 }
 function setPreviewMuted(on){
   previewMuted = !!on;
@@ -4946,6 +5008,7 @@ document.addEventListener("keydown", e => {
   /* v2.0.4: 스페이스바를 길게 누르면 keydown이 반복(repeat)으로 계속 들어와
      TAKE가 연발로 나가던 문제 — 누른 순간 한 번만 처리한다. */
   if (e.repeat) return;
+  if (typeof uiWindowLocked !== "undefined" && uiWindowLocked) return;
   if (e.code !== "Space" && e.key !== " ") return;
   const page = $("pagePlay");
   if (!page || !page.classList.contains("on")) return;
