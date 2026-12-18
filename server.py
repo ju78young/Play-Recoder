@@ -64,7 +64,7 @@ DATA_DIR = user_data_dir()
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.2.5")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.2.6")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -3159,8 +3159,49 @@ class ProgramPlayer:
             pass
         return frame, audio
 
+    def _manual_next_standby(self):
+        """수동 넘김 ON + Hold 항목에서 [다음]을 누른 경우.
+
+        다음 아이템은 스탠바이(첫 화면 대기)까지만 넘기고 재생하지 않는다.
+        재생은 스페이스바(▶ 재생)를 눌러야 시작된다. 해당 없으면 None을
+        돌려줘 평소 동작(TAKE·바로 재생)을 하게 한다. 연속(next) 항목과
+        수동 넘김 OFF에서는 평소대로 바로 넘어가 재생된다.
+        """
+        if not self._manual_hold_enabled():
+            return None
+        with self.lock:
+            cur = self.current
+            item = self.current_item()
+            pending = self.hold_pending
+            waiting = (self.mode == "end-hold" and self._playable(pending))
+            pvw_idx = self.pvw_index
+            pvw_ready = bool(self.pvw_ready and self._playable(pvw_idx)
+                             and pvw_idx != cur)
+            action = self._end_action(item) if item else "hold"
+            loop = self.loop
+        if waiting:
+            return self.manual_advance()
+        if action != "hold":
+            return None
+        nxt = pvw_idx if pvw_ready else self.next_playable(cur)
+        if nxt is None and loop == "all":
+            first = self.first_playable()
+            if first is not None and first != cur:
+                nxt = first
+        if nxt is None:
+            return False, "스탠바이할 다음 항목이 없습니다."
+        ok, msg = self.standby(nxt)
+        if ok:
+            msg = ("⏭ 다음 아이템 스탠바이: " + msg
+                   + " 넘김만 됐습니다. 재생은 스페이스바를 누르세요.")
+        return ok, msg
+
     def skip(self, target="pgm"):
-        """스킵: PGM 현재 항목은 PVW로 TAKE하고, PVW 항목은 그다음 항목으로."""
+        """스킵: PGM 현재 항목은 PVW로 TAKE하고, PVW 항목은 그다음 항목으로.
+
+        단, 수동 넘김 ON + Hold 항목이면 다음 아이템 스탠바이까지만 하고
+        재생하지 않는다 (_manual_next_standby).
+        """
         target = (target or "pgm").lower()
         if target == "pvw":
             with self.lock:
@@ -3176,6 +3217,9 @@ class ProgramPlayer:
                 return True, "PVW에 세울 다음 항목이 없어 PVW를 비웠습니다."
             ok, msg = self.cue_pvw(nxt)
             return True, "PVW 항목을 건너뛰었습니다. " + msg
+        manual = self._manual_next_standby()
+        if manual is not None:
+            return manual
         with self.lock:
             ready = self.pvw_ready
         if ready:
@@ -3904,6 +3948,10 @@ class ProgramPlayer:
         return True, f"⏸ 스탠바이 OFF: {name} 대기를 취소했습니다 (PGM 블랙)."
 
     def next(self):
+        # 수동 넘김 ON + Hold면 다음 아이템 스탠바이까지만 (재생은 스페이스바)
+        manual = self._manual_next_standby()
+        if manual is not None:
+            return manual
         with self.lock:
             cur = self.current
         nxt = self.next_playable(cur)

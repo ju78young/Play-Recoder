@@ -394,21 +394,27 @@
                     display:flex;flex-direction:column;gap:6px;min-width:0}
   .swpane.pgm{border-color:#dc2626;box-shadow:0 0 0 3px #fee2e2 inset}
   .swpane.pvw{border-color:#16a34a;box-shadow:0 0 0 3px #dcfce7 inset}
-  .swhead{display:flex;align-items:center;gap:8px;font-weight:900;color:#e2e8f0}
-  .swtag{font-size:20px;letter-spacing:1px;color:#fff;padding:3px 12px;border-radius:7px;background:#475569}
+  .swhead{display:flex;align-items:center;gap:8px;font-weight:900;color:#e2e8f0;min-height:34px;min-width:0}
+  .swtag{flex:0 0 auto;white-space:nowrap;font-size:20px;letter-spacing:1px;color:#fff;padding:3px 12px;border-radius:7px;background:#475569}
   .swpane.pgm .swtag{background:#dc2626}
   .swpane.pvw .swtag{background:#16a34a}
-  .swout{font-size:12px;font-weight:700;color:#94a3b8}
-  .swbadge{margin-left:auto;font-size:13px;font-weight:900;padding:3px 10px;border-radius:999px;
+  /* v2.2.6: 수동 넘김 대기처럼 배지 문구가 길어지면 포트 표시(.swout)가
+     한 글자씩 세로로 감겨 PGM 헤더만 높아지고 영상 높이가 PVW와 어긋났다.
+     포트·배지 모두 한 줄로 두고 넘치면 …으로 줄인다. */
+  .swout{flex:0 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+         font-size:12px;font-weight:700;color:#94a3b8}
+  .swbadge{flex:0 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+           margin-left:auto;font-size:13px;font-weight:900;padding:3px 10px;border-radius:999px;
            background:#334155;color:#e2e8f0}
   .swpane.pgm .swbadge.on{background:#dc2626;color:#fff}
   .swpane.pvw .swbadge.ready{background:#16a34a;color:#fff}
   .swpane.pvw .swbadge.pending{background:#d97706;color:#fff}
   .swpane.pvw .swbadge.fail{background:#b91c1c;color:#fff}
-  .swinfo{display:flex;align-items:center;gap:8px;min-width:0;color:#e2e8f0;font-size:14px}
+  .swinfo{display:flex;align-items:center;gap:8px;min-width:0;min-height:28px;color:#e2e8f0;font-size:14px}
   .swinfo b{flex:0 0 auto;font-size:15px;background:#1e293b;border-radius:6px;padding:2px 8px;color:#fff}
   .swinfo .swfile{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:700}
-  .swinfo .swstate{flex:0 0 auto;font-size:12px;font-weight:800;color:#cbd5e1}
+  .swinfo .swstate{flex:0 1 auto;min-width:0;white-space:nowrap;overflow:hidden;
+                   text-overflow:ellipsis;font-size:12px;font-weight:800;color:#cbd5e1}
   .pvwbox{position:relative;background:#000;aspect-ratio:16/9;overflow:hidden}
   .pvwbox video,.pvwbox img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000}
   .pvwbox .pvwempty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
@@ -417,15 +423,18 @@
   .pvwbox .pvwready{position:absolute;left:10px;top:10px;display:none;background:#16a34a;color:#fff;
     font-weight:900;padding:5px 12px;border-radius:6px;letter-spacing:.5px}
   .pvwbox.ready .pvwready{display:block}
-  .takebtn{align-self:stretch;font-size:24px;font-weight:900;letter-spacing:3px;padding:12px;
-    border:0;border-radius:10px;background:#16a34a;color:#fff;cursor:pointer;min-height:54px}
+  /* TAKE와 다음 아이템 스탠바이 버튼 높이를 같게 고정한다 (힌트 줄 수 차이로
+     한쪽 칸만 길어져 영상 높이가 어긋나 보이지 않게) */
+  .takebtn{align-self:stretch;height:72px;display:flex;align-items:center;justify-content:center;
+    gap:10px;flex-wrap:wrap;font-size:24px;font-weight:900;letter-spacing:3px;padding:8px 12px;
+    border:0;border-radius:10px;background:#16a34a;color:#fff;cursor:pointer}
   .takebtn .hint{font-size:12px;letter-spacing:0;font-weight:700;opacity:.85}
   .takebtn:disabled{background:#334155;color:#94a3b8;cursor:not-allowed}
   .takebtn:not(:disabled):hover{background:#15803d}
   /* 다음 아이템 스탠바이: 미리보기(PGM) 밑에 TAKE와 같은 크기로 크게.
      누르면 넘김만 되고 재생은 스페이스바 — 노란 스탠바이 색으로 구분한다. */
   .nextstandbybtn{background:#eab308;color:#111827;letter-spacing:0;font-size:21px;line-height:1.15}
-  .nextstandbybtn .hint{display:block;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .nextstandbybtn .hint{display:block;width:100%;text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .nextstandbybtn:not(:disabled):hover{background:#facc15}
   .nextstandbybtn:disabled{background:#334155;color:#94a3b8}
   #playVideoBox{aspect-ratio:16/9;width:100%;background:#000;overflow:hidden;display:flex;align-items:center}
@@ -1691,7 +1700,7 @@
           <button class="play" id="btnPlay" title="재생 / 일시정지">▶ 재생</button>
           <button class="stop" id="btnStop" title="정지">■ 정지</button>
           <button id="btnFf" title="빨리감기 10초">+10초 ▶▶</button>
-          <button id="btnSkip" title="다음 파일로 (재생 제외된 항목은 건너뜁니다 · 멈춤 항목은 끝 화면에서 멈춤)">⏭ 다음</button>
+          <button id="btnSkip" title="다음 파일로 (재생 제외된 항목은 건너뜁니다 · 수동 넘김 ON + Hold면 다음 아이템 스탠바이까지만 하고 재생은 스페이스바)">⏭ 다음</button>
         </div>
         <div class="vcrrow vcr-deck">
           <button class="lentrim-btn" data-lentrim="-1" title="지금 클립 재생 길이 1초 줄이기">길이 -1초</button>
@@ -3500,6 +3509,17 @@ function nextItem(){
     });
     return;
   }
+  /* 수동 넘김 ON + Hold 항목: [다음]은 다음 아이템 스탠바이까지만 하고
+     재생하지 않는다 (재생은 스페이스바). 송출 중 서버 skip도 같은 규칙. */
+  if (manualHold && cur() && endActionOf(cur()) === "hold") {
+    if (pendingManualIdx >= 0) { nextItemStandby(); return; }
+    const nxtHold = nextPlayable(current);
+    if (nxtHold >= 0) {
+      progCmd("standby", { index: nxtHold });
+      cueStandby(nxtHold, "⏸ 다음 아이템 스탠바이:");
+    } else msg("스탠바이할 다음 파일이 없습니다.");
+    return;
+  }
   if (cur() && cur().stopAfter && video.src && !atEndScreen()) {
     /* 멈춤 항목은 먼저 마지막 화면에서 멈추고, 한 번 더 누를 때 서버도 다음으로 간다 */
     pauseAtEndScreen();
@@ -4596,7 +4616,10 @@ function renderSwitcher(st){
                      stop:"정지" }[st.mode] || st.mode;
   $("pgmState").textContent = modeName + (st.pgm_engine ? " · 엔진 " + st.pgm_engine : "");
   const badge = $("pgmBadge");
-  badge.textContent = modeName;
+  /* 배지는 짧게: 긴 문구는 헤더를 늘려 PGM/PVW 높이를 어긋나게 한다 */
+  badge.textContent = (st.mode === "end-hold" && st.hold_pending >= 0)
+    ? "✋ 수동 넘김 대기" : modeName;
+  badge.title = modeName;
   badge.classList.toggle("on", st.mode === "play");
   /* PVW */
   const pvwIdx = Number.isInteger(st.pvw_index) ? st.pvw_index : -1;

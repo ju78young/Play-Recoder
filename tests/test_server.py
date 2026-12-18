@@ -814,9 +814,9 @@ def _index_html():
     return (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
 
 
-def test_app_version_is_2_2_5():
-    assert server.APP_VERSION == "2.2.5"
-    assert 'PLAYRECODER_VERSION", "2.2.5"' in (
+def test_app_version_is_2_2_6():
+    assert server.APP_VERSION == "2.2.6"
+    assert 'PLAYRECODER_VERSION", "2.2.6"' in (
         Path(server.BASE) / "server.py").read_text(encoding="utf-8")
 
 
@@ -4959,3 +4959,73 @@ def test_v224_streamdeck_eight_buttons_token_and_queue():
             os.environ.pop("PLAYRECODER_STREAMDECK_TOKEN", None)
         else:
             os.environ["PLAYRECODER_STREAMDECK_TOKEN"] = old_env
+
+
+def test_v226_next_button_manual_hold_standby_only():
+    """수동 넘김 ON + 전체 Hold에서 [다음](skip/next)은 다음 아이템
+    스탠바이까지만 하고 재생하지 않는다. 재생은 play()로만 시작한다.
+    연속 항목·수동 넘김 OFF에서는 평소대로 바로 넘어가 재생된다."""
+    def make(action="hold", manual=True, mode="play"):
+        prog = server.ProgramPlayer()
+        prog.items = [
+            {"path": "/none/a.mp4", "name": "a.mp4", "duration": 2,
+             "endAction": action, "stopAfter": action == "hold"},
+            {"path": "/none/b.mp4", "name": "b.mp4", "duration": 2,
+             "endAction": "hold", "stopAfter": True},
+            {"path": "/none/c.mp4", "name": "c.mp4", "duration": 2,
+             "endAction": "hold", "stopAfter": True},
+        ]
+        prog.current = 0
+        prog.mode = mode
+        prog.manual_hold = manual
+        return prog
+    # 재생 중 + PVW 준비됨: TAKE로 재생하지 않고 PVW 항목 스탠바이
+    prog = make()
+    prog.pvw_index = 1
+    prog.pvw_ready = True
+    prog.pvw_hold = b"first-frame"
+    ok, msg = prog.skip("pgm")
+    assert ok and "스탠바이" in msg and "스페이스바" in msg, msg
+    assert prog.current == 1 and prog.mode == "standby", (prog.current, prog.mode)
+    assert prog.position == 0 and prog.hold_pending == -1
+    # 수동 넘김 대기(end-hold)에서 [다음]: 대기 항목 스탠바이만
+    prog = make(mode="end-hold")
+    prog.hold_pending = 1
+    ok, _msg = prog.skip("pgm")
+    assert ok and prog.current == 1 and prog.mode == "standby"
+    assert prog.hold_pending == -1
+    # next() 경로도 같은 규칙
+    prog = make()
+    ok, _msg = prog.next()
+    assert ok and prog.current == 1 and prog.mode == "standby", (prog.current, prog.mode)
+    # 연속(next) 항목은 수동 넘김 ON이어도 평소대로 바로 재생
+    prog = make(action="next")
+    ok, _msg = prog.skip("pgm")
+    assert ok and prog.current == 1 and prog.mode == "play", (prog.current, prog.mode)
+    # 수동 넘김 OFF + Hold는 평소대로 바로 재생 (기존 동작 유지)
+    prog = make(manual=False)
+    ok, _msg = prog.skip("pgm")
+    assert ok and prog.current == 1 and prog.mode == "play", (prog.current, prog.mode)
+    # 화면(로컬) 다음 버튼도 같은 규칙
+    html = _index_html()
+    nxt = _section(html, "function nextItem(){", '\n$(\"btnSkip\").onclick')
+    assert 'manualHold && cur() && endActionOf(cur()) === "hold"' in nxt
+    assert 'cueStandby(nxtHold, "⏸ 다음 아이템 스탠바이:")' in nxt
+    assert nxt.index("cueStandby(nxtHold") < nxt.index("advanceTo(nxt)")
+
+
+def test_v226_manual_waiting_header_keeps_pgm_pvw_height():
+    """수동 넘김 대기 때 긴 배지 문구가 PGM 헤더를 늘려 영상 높이가
+    PVW와 어긋나던 문제: 포트·배지·상태는 한 줄 … 처리, 배지는 짧게,
+    TAKE/다음 스탠바이 버튼 높이는 같게 고정한다."""
+    html = _index_html()
+    assert ".swout{flex:0 1 auto;min-width:0;white-space:nowrap;overflow:hidden" in html
+    assert ".swbadge{flex:0 1 auto;min-width:0;white-space:nowrap;overflow:hidden" in html
+    assert ".swinfo .swstate{flex:0 1 auto;min-width:0;white-space:nowrap" in html
+    assert ".swhead{display:flex;align-items:center;gap:8px" in html
+    assert "min-height:34px" in html and "min-height:28px" in html
+    assert ".takebtn{align-self:stretch;height:72px" in html
+    assert '"✋ 수동 넘김 대기"' in html
+    # 영상 박스 자체는 v2.2.5대로 같은 16:9
+    assert "#panePgm #playVideoBox{height:auto;aspect-ratio:16/9" in html
+    assert "#panePvw .pvwbox{height:auto;aspect-ratio:16/9}" in html
