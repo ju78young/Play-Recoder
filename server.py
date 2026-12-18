@@ -64,7 +64,7 @@ DATA_DIR = user_data_dir()
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.2.1")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.2.2")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -4061,7 +4061,7 @@ class ProgramPlayer:
         """홀드 수동 넘김 토글.
 
         켜면 Hold 항목이 끝나도 다음 첫 화면이 PGM으로 바로 넘어오지 않고
-        끝 화면을 유지한다. [다음 아이템 PGM으로]를 눌러야 넘어온다.
+        끝 화면을 유지한다. [다음 아이템 스탠바이]를 눌러야 넘어온다.
         대기 중에 끄면 그 자리에서 다음 첫 화면을 PGM으로 올린다.
         """
         on = bool(on)
@@ -4077,18 +4077,26 @@ class ProgramPlayer:
             ok, msg = self.manual_advance()
             return ok, "수동 넘김을 껐습니다. " + msg
         return True, ("✋ 수동 넘김 ON: Hold가 끝나면 끝 화면에서 기다립니다. "
-                      "[다음 아이템 PGM으로]를 눌러야 다음 첫 화면이 올라옵니다."
+                      "[다음 아이템 스탠바이]를 눌러야 다음 첫 화면이 올라옵니다."
                       if on else
                       "수동 넘김 OFF: Hold가 끝나면 다음 첫 화면이 바로 PGM에 올라옵니다.")
 
     def manual_advance(self):
-        """대기 중인 다음 아이템 첫 화면을 지금 PGM으로 올린다(스탠바이)."""
+        """다음 아이템 스탠바이: 첫 화면만 PGM으로 넘기고 재생은 하지 않는다.
+
+        mode가 standby로 남아 첫 화면에서 대기한다. 재생은 운영자가
+        스페이스바(▶ 재생)를 눌러야 시작된다 (play()).
+        """
         with self.lock:
             pending = self.hold_pending
             waiting = (self.mode == "end-hold" and self._playable(pending))
         if not waiting:
             return False, "수동 넘김 대기 중이 아닙니다. Hold 항목이 끝난 뒤에 눌러 주세요."
-        return self.standby(pending)
+        ok, msg = self.standby(pending)
+        if ok:
+            msg = ("⏸ 다음 아이템 스탠바이: " + msg
+                   + " 넘김만 됐습니다. 재생은 스페이스바를 누르세요.")
+        return ok, msg
 
     def _end_action(self, item):
         """항목 끝 동작: hold=다음 클립 첫 화면에서 대기, next=연속 자동 재생.
@@ -4139,7 +4147,7 @@ class ProgramPlayer:
             return
         if action == "hold" and self._manual_hold_enabled():
             # 수동 넘김: 다음 첫 화면을 바로 올리지 않고 끝 화면을 유지한다.
-            # 운영자가 [다음 아이템 PGM으로]를 눌러야 넘어온다 (송출 중
+            # 운영자가 [다음 아이템 스탠바이]를 눌러야 넘어온다 (송출 중
             # 다음 아이템을 늦게 보여 주고 싶을 때).
             with self.lock:
                 self.mode = "end-hold"

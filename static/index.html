@@ -422,6 +422,12 @@
   .takebtn .hint{font-size:12px;letter-spacing:0;font-weight:700;opacity:.85}
   .takebtn:disabled{background:#334155;color:#94a3b8;cursor:not-allowed}
   .takebtn:not(:disabled):hover{background:#15803d}
+  /* 다음 아이템 스탠바이: 미리보기(PGM) 밑에 TAKE와 같은 크기로 크게.
+     누르면 넘김만 되고 재생은 스페이스바 — 노란 스탠바이 색으로 구분한다. */
+  .nextstandbybtn{background:#eab308;color:#111827;letter-spacing:0;font-size:21px;line-height:1.15}
+  .nextstandbybtn .hint{display:block;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .nextstandbybtn:not(:disabled):hover{background:#facc15}
+  .nextstandbybtn:disabled{background:#334155;color:#94a3b8}
   #playVideoBox{aspect-ratio:16/9;width:100%;background:#000;overflow:hidden;display:flex;align-items:center}
   /* v2.0.3: 두 개 보기에서 PGM 칸도 PVW와 똑같이 '가로 폭에 맞춘 16:9'로 고정한다.
      예전에는 PGM 박스에 aspect-ratio:auto 와 height:100% 를 주고 부모를
@@ -1647,6 +1653,8 @@
             <div class="sidemeter" title="PGM 오디오 레벨 R"><div class="meter"><div id="meterR"></div></div><span>R</span></div>
           </div>
           <div class="swinfo"><b id="pgmNo">-</b><span class="swfile" id="pgmName">재생할 파일을 고르세요</span><span class="swstate" id="pgmState">정지</span></div>
+          <button type="button" class="takebtn nextstandbybtn" id="btnNextStandby" disabled
+                  title="홀드 수동 넘김 대기 중일 때 누르면 다음 아이템 첫 화면이 PGM으로 넘어와 스탠바이로 대기합니다. 넘김만 되고 재생은 되지 않습니다. 재생은 스페이스바(또는 ▶ 재생)를 누르세요.">⏸ 다음 아이템 스탠바이 <span class="hint">넘김만 · 재생은 스페이스바</span></button>
         </div>
       </div>
       <div class="now" id="nowTitle">재생할 파일을 목록에서 고르세요</div>
@@ -1744,7 +1752,7 @@
       </div>
       <div class="bulkrow manualrow" aria-label="홀드 수동 넘김">
         <button id="btnManualHold" aria-pressed="false" title="켜면 Hold 항목이 끝나도 다음 아이템 첫 화면이 PGM으로 바로 넘어오지 않고 끝 화면에서 기다립니다. 오른쪽 버튼을 눌러야 넘어옵니다.">✋ 수동 넘김 OFF</button>
-        <button id="btnManualAdvance" disabled title="수동 넘김 대기 중일 때 누르면 다음 아이템 첫 화면이 지금 PGM으로 올라옵니다. 재생을 누르면 시작합니다.">⏭ 다음 아이템 PGM으로</button>
+        <button id="btnManualAdvance" disabled title="수동 넘김 대기 중일 때 누르면 다음 아이템 첫 화면이 PGM으로 넘어와 스탠바이로 대기합니다. 넘김만 되고 재생은 스페이스바를 눌러야 시작합니다.">⏸ 다음 아이템 스탠바이</button>
       </div>
     </div>
   </aside>
@@ -3010,10 +3018,20 @@ function play(i, startAt, keepPaused){
   video.src = streamUrl(it, offset, (++streamSeq) + "-" + Date.now());
   video.playbackRate = Number($("speed").value);
   if (keepPaused) {
-    /* 일시정지 중 이동: 새 지점 화면에서 멈춘 상태로 둔다 */
-    video.addEventListener("canplay", () => video.pause(), { once:true });
+    /* 스탠바이/일시정지 중 이동: 첫 화면만 띄우고 멈춘 상태로 둔다.
+       예전에는 video.play()를 부른 뒤 canplay에서 pause했는데, 그 사이
+       클립이 바로 재생돼 버렸다(홀드 수동 넘김을 누르자마자 플레이).
+       이제 재생을 아예 시작하지 않고, 혹시 재생이 시작돼도 즉시 멈춘다.
+       재생은 스페이스바(▶ 재생)를 눌러야 시작된다. */
+    const holdStill = () => { if (standbyIdx === i) video.pause(); };  /* 스페이스바로 시작하면 standbyIdx가 풀려 멈추지 않는다 */
+    video.addEventListener("loadeddata", holdStill, { once:true });
+    video.addEventListener("canplay", holdStill, { once:true });
+    video.addEventListener("playing", holdStill, { once:true });
+    video.pause();
+    video.load();
+  } else {
+    video.play().catch(()=>{});
   }
-  video.play().catch(()=>{});
   /* 사용자가 직접 고른 경우에만 서버(1번 SDI)도 같은 클립·지점으로 보낸다 */
   if (opts.user !== false)
     progCmd("goto", { index: i, t: offset, play: !keepPaused });
@@ -3116,7 +3134,7 @@ function cueStandby(i, why){
   standbyIdx = i;
   render();
   msg((why ? why + " " : "") + "재생 준비중: " + (i + 1) + "번 " + items[i].name
-      + " 첫 화면에서 대기 중입니다. 재생을 누르면 바로 시작합니다.");
+      + " 첫 화면에서 대기 중입니다. 스페이스바(▶ 재생)를 누르면 시작합니다.");
   return true;
 }
 function renderStandbyTag(){
@@ -3184,7 +3202,7 @@ async function standbySelected(){
 if ($("btnStandby")) $("btnStandby").onclick = () => standbySelected();
 
 /* 홀드 수동 넘김: 켜면 Hold 항목이 끝나도 다음 첫 화면이 PGM으로 바로
-   넘어오지 않고 끝 화면에서 기다린다. [다음 아이템 PGM으로]를 눌러야
+   넘어오지 않고 끝 화면에서 기다린다. [다음 아이템 스탠바이]를 눌러야
    다음 첫 화면이 올라온다 (송출 중 다음 아이템을 늦게 보여 줄 때). */
 let manualHold = false;
 try { manualHold = localStorage.getItem("playRecoderManualHold") === "1"; } catch(e) {}
@@ -3197,18 +3215,27 @@ function manualWaitingIdx(){
   return pendingManualIdx;
 }
 function renderManualHold(){
-  const t = $("btnManualHold"), a = $("btnManualAdvance");
+  const t = $("btnManualHold"), a = $("btnManualAdvance"), big = $("btnNextStandby");
   if (t) {
     t.classList.toggle("on", !!manualHold);
     t.setAttribute("aria-pressed", manualHold ? "true" : "false");
     t.textContent = manualHold ? "✋ 수동 넘김 ON" : "✋ 수동 넘김 OFF";
   }
   const waiting = manualWaitingIdx();
+  const ready = waiting >= 0 && items[waiting];
   if (a) {
-    a.disabled = !(waiting >= 0 && items[waiting]);
-    a.textContent = (waiting >= 0 && items[waiting])
-      ? "⏭ 다음 아이템 PGM으로 · " + (waiting + 1) + "번 " + items[waiting].name
-      : "⏭ 다음 아이템 PGM으로";
+    a.disabled = !ready;
+    a.textContent = ready
+      ? "⏸ 다음 아이템 스탠바이 · " + (waiting + 1) + "번 " + items[waiting].name
+      : "⏸ 다음 아이템 스탠바이";
+  }
+  if (big) {
+    big.disabled = !ready;
+    big.innerHTML = ready
+      ? "⏸ 다음 아이템 스탠바이"
+        + ' <span class="hint">' + (waiting + 1) + "번 " + items[waiting].name
+        + " · 넘김만 · 재생은 스페이스바</span>"
+      : '⏸ 다음 아이템 스탠바이 <span class="hint">넘김만 · 재생은 스페이스바</span>';
   }
 }
 async function setManualHold(on){
@@ -3225,20 +3252,26 @@ async function setManualHold(on){
   pollProgram();
 }
 if ($("btnManualHold")) $("btnManualHold").onclick = () => setManualHold(!manualHold);
-if ($("btnManualAdvance")) $("btnManualAdvance").onclick = async () => {
+/* 다음 아이템 스탠바이: 넘김만 하고 재생은 하지 않는다.
+   첫 화면이 PGM에 올라와 대기하고, 스페이스바(▶ 재생)를 눌러야 시작한다. */
+async function nextItemStandby(ev){
+  /* 버튼에 포커스가 남으면 스페이스바가 재생 대신 이 버튼을 다시 누른다 */
+  if (ev && ev.currentTarget && ev.currentTarget.blur) ev.currentTarget.blur();
   if (progState.onair) {
     const r = await progCmd("manualadvance");
-    if (r && r.message) msg(r.message);
+    if (r && r.message) msg(r.message + " 재생은 스페이스바를 누르세요.");
     if (r && r.ok === false) showAlert("⚠ " + r.message);
     pollProgram();
     return;
   }
   if (pendingManualIdx >= 0) {
     const nxt = pendingManualIdx; pendingManualIdx = -1;
-    cueStandby(nxt, "✋ 수동 넘김:");
+    cueStandby(nxt, "⏸ 다음 아이템 스탠바이:");
     renderManualHold();
   }
-};
+}
+if ($("btnManualAdvance")) $("btnManualAdvance").onclick = nextItemStandby;
+if ($("btnNextStandby")) $("btnNextStandby").onclick = nextItemStandby;
 renderManualHold();
 /* 재생 제외/해제: 그 항목에서만, 명시적으로 부를 때만 바뀐다
    (플레이리스트의 '제외 / 해제' 버튼·우클릭 메뉴). 다음/이전은 이 값을 건드리지 않는다. */
@@ -3643,7 +3676,7 @@ function bindPlayVideo(el){
         $("pillPlay").textContent = "홀드 대기";
         $("pillPlay").classList.remove("onair");
         $("onairTag").classList.remove("on");
-        msg("✋ 수동 넘김: 끝 화면에서 기다리는 중입니다. [다음 아이템 PGM으로]를 누르면 "
+        msg("✋ 수동 넘김: 끝 화면에서 기다리는 중입니다. [다음 아이템 스탠바이]를 누르면 "
             + (nxtHold + 1) + "번 " + items[nxtHold].name + " 첫 화면이 올라옵니다.");
         renderManualHold();
         render();

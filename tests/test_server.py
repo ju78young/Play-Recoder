@@ -814,9 +814,9 @@ def _index_html():
     return (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
 
 
-def test_app_version_is_2_2_1():
-    assert server.APP_VERSION == "2.2.1"
-    assert 'PLAYRECODER_VERSION", "2.2.1"' in (
+def test_app_version_is_2_2_2():
+    assert server.APP_VERSION == "2.2.2"
+    assert 'PLAYRECODER_VERSION", "2.2.2"' in (
         Path(server.BASE) / "server.py").read_text(encoding="utf-8")
 
 
@@ -4362,7 +4362,7 @@ def test_v216_mute_silences_every_preview_audio_path():
 
 def test_v217_manual_hold_waits_for_button():
     """수동 넘김 ON: Hold가 끝나도 다음 첫 화면이 바로 안 올라오고,
-    [다음 아이템 PGM으로](manual_advance)를 눌러야 스탠바이로 올라온다."""
+    [다음 아이템 스탠바이](manual_advance)를 눌러야 스탠바이로 올라온다."""
     prog = server.ProgramPlayer()
     prog.items = [
         {"path": "/none/a.mp4", "name": "a.mp4", "duration": 2,
@@ -4386,6 +4386,78 @@ def test_v217_manual_hold_waits_for_button():
     assert prog.hold_pending == -1
     # 대기 중이 아닐 때 누르면 거부한다
     assert prog.manual_advance()[0] is False
+
+
+def test_v222_next_item_standby_button_big_and_cue_only():
+    """v2.2.2: 미리보기 밑 TAKE 크기 [다음 아이템 스탠바이] 버튼.
+
+    누르면 넘김만 되고(standby·첫 화면 대기) 재생은 스페이스바(play)로만
+    시작한다. 로컬 미리보기 스탠바이도 재생을 시작하지 않는다.
+    """
+    html = _index_html()
+    for token in ("btnNextStandby", "nextstandbybtn", "다음 아이템 스탠바이",
+                  "넘김만 · 재생은 스페이스바", "nextItemStandby"):
+        assert token in html, token
+    # 큰 버튼은 PGM 미리보기 칸 안, TAKE와 같은 takebtn 크기
+    pgm = html[html.index('id="panePgm"'):]
+    assert 'class="takebtn nextstandbybtn" id="btnNextStandby"' in pgm
+    # 로컬 스탠바이(keepPaused)는 video.play()를 부르지 않는다
+    play_fn = html[html.index("function play(i, startAt, keepPaused)"):]
+    play_fn = play_fn[:play_fn.index("\n/* ---- 다음 클립 미리 열기")]
+    assert "if (keepPaused)" in play_fn
+    keep = play_fn[play_fn.index("if (keepPaused) {"):]
+    assert "video.load();" in keep
+    assert keep.index("video.load();") < keep.index("} else {")
+    assert "video.play().catch" in keep[keep.index("} else {"):]
+    # 서버: manual_advance 뒤에는 standby로 남고, play()를 불러야 재생
+    prog = server.ProgramPlayer()
+    prog.items = [
+        {"path": "/none/a.mp4", "name": "a.mp4", "duration": 2,
+         "endAction": "hold", "stopAfter": True},
+        {"path": "/none/b.mp4", "name": "b.mp4", "duration": 2,
+         "endAction": "hold", "stopAfter": True},
+    ]
+    prog.current = 0
+    prog.mode = "end-hold"
+    prog.hold_pending = 1
+    prog.manual_hold = True
+    ok, msg = prog.manual_advance()
+    assert ok and "넘김만" in msg and "스페이스바" in msg
+    assert prog.current == 1 and prog.mode == "standby" and prog.position == 0
+
+
+def test_v222_manual_hold_rules_off_on_and_continuous():
+    """규칙: 수동 넘김 OFF면 Hold 끝나고 바로 다음 스탠바이,
+    ON이면 [다음 아이템 스탠바이] 눌러야 스탠바이 (홀드에서만),
+    전체 연속(next)은 수동 넘김과 상관없이 바로 이어 재생."""
+    def make(action, manual):
+        prog = server.ProgramPlayer()
+        prog.items = [
+            {"path": "/none/a.mp4", "name": "a.mp4", "duration": 2,
+             "endAction": action, "stopAfter": action == "hold"},
+            {"path": "/none/b.mp4", "name": "b.mp4", "duration": 2,
+             "endAction": "hold", "stopAfter": True},
+        ]
+        prog.current = 0
+        prog.mode = "play"
+        prog.manual_hold = manual
+        return prog
+    # OFF + Hold: 끝나면 바로 다음 첫 화면 스탠바이 (버튼 불필요)
+    prog = make("hold", False)
+    prog._advance()
+    assert prog.current == 1 and prog.mode == "standby", (prog.current, prog.mode)
+    assert prog.hold_pending == -1
+    # ON + Hold: 끝 화면에서 대기, 버튼 눌러야 스탠바이, 재생은 아님
+    prog = make("hold", True)
+    prog._advance()
+    assert prog.current == 0 and prog.mode == "end-hold" and prog.hold_pending == 1
+    ok, _msg = prog.manual_advance()
+    assert ok and prog.current == 1 and prog.mode == "standby"
+    # ON + 연속(next): 수동 넘김과 무관하게 바로 다음 재생
+    prog = make("next", True)
+    prog._advance()
+    assert prog.current == 1 and prog.mode == "play", (prog.current, prog.mode)
+    assert prog.hold_pending == -1
 
 
 def test_v217_manual_hold_toggle_off_releases_waiting():
@@ -4421,7 +4493,7 @@ def test_v217_hyperdeck_top_tabs_and_manual_buttons():
     assert "btnHdDeckTab" not in html
     assert 'showTab("hyper1")' in html and 'showTab("hyper2")' in html
     for token in ("btnManualHold", "btnManualAdvance", "수동 넘김",
-                  "다음 아이템 PGM으로", "manualhold", "manualadvance",
+                  "다음 아이템 스탠바이", "btnNextStandby", "manualhold", "manualadvance",
                   "pendingManualIdx"):
         assert token in html, token
     src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
