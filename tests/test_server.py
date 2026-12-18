@@ -4599,6 +4599,7 @@ def test_v223_hold_yellow_next_green_and_space_unified():
     assert "end-hold" in html and "end-next" in html
     assert "if (manualWaitingIdx() >= 0) nextItemStandby();" in html
     assert "이 아이템 스탠바이 (PGM 첫 화면 대기)" in html
+    assert "d.playlists.slice(0, 3)" in html
     assert "selected = i;\n    standbySelected();" in html
     prog = server.ProgramPlayer()
     prog.items = [

@@ -5364,11 +5364,11 @@ async function refreshPlaylists(){
     const o = document.createElement("option");
     o.value = n; o.textContent = n; sel.appendChild(o);
   });
-  /* 플레이리스트 제목 옆 좌측 상단: 저장 목록 2개까지 빠른 버튼으로 */
+  /* 플레이리스트 제목 옆 좌측 상단: 저장 목록 3개까지 빠른 버튼으로 */
   const quick = $("plQuick");
   if (quick) {
     quick.innerHTML = "";
-    d.playlists.slice(0, 2).forEach(n => {
+    d.playlists.slice(0, 3).forEach(n => {
       const b = document.createElement("button");
       b.type = "button"; b.textContent = "📋 " + n;
       b.title = "저장 목록 '" + n + "' 불러오기";
