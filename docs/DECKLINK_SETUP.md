@@ -171,3 +171,15 @@ NDI→SDI 변환기로 SDI 입력에 물리거나, 별도 프로그램을 함께
 
 [docs/DECKLINK_CHECKLIST.md](DECKLINK_CHECKLIST.md) 를 함께 보세요.
 하드웨어 없이 확인한 항목과 실기에서 확인해야 하는 항목을 나눠 두었습니다.
+
+## 11. macOS · UltraStudio 4K Mini · 1포트 장치
+
+맥(Apple Silicon)에서는 `.app`/`.dmg` 로 빌드·설치하며, **Blackmagic Desktop Video** 와
+**덱링크용 ffmpeg**(Homebrew `ffmpegdecklink` 의 `ffmpeg-dl`, 또는 직접 빌드한 ffmpeg)를 따로 둡니다.
+UltraStudio 4K Mini(입력 1 + 출력 1 동시), UltraStudio Mini Recorder(입력 전용),
+UltraStudio Mini Monitor(출력 전용)는 장치 방향을 자동으로 구분해 배정합니다.
+자세한 설치·빌드·업데이트 방법은 **[docs/MACOS_SETUP.md](MACOS_SETUP.md)** 를 보세요.
+
+- 덱링크 입출력이 들어 있는 빌드가 있으면 앱이 그것을 먼저 고릅니다.
+- SDI 출력 규격은 `1080i59.94`(기본)·`1080p29.97`·`1080p59.94`·`720p59.94`·`2160p29.97`(4K UHD) 중에서 고릅니다.
+- DeckLink Duo 2 4포트 배정과 Windows 동작은 그대로입니다.

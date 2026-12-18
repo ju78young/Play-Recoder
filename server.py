@@ -28,14 +28,36 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import sys
 if getattr(sys, "frozen", False):
     BASE = Path(sys.executable).resolve().parent
-    STATIC = Path(getattr(sys, "_MEIPASS", BASE)) / "static"
 else:
     BASE = Path(__file__).resolve().parent
-    STATIC = BASE / "static"
-UPLOAD_DIR = BASE / "uploads"
+
+
+def _resolve_static_dir():
+    """화면(static) 폴더를 찾는다.
+
+    윈도우 onefile 은 _MEIPASS/static, 맥 .app(PyInstaller 6)은
+    Contents/Frameworks/static 또는 Contents/Resources/static 에 놓인다.
+    """
+    cands = []
+    meipass = getattr(sys, "_MEIPASS", "")
+    if meipass:
+        cands.append(Path(meipass) / "static")
+    cands.append(BASE / "static")
+    cands += [BASE.parent / "Resources" / "static",
+              BASE.parent / "Frameworks" / "static",
+              BASE / "_internal" / "static"]
+    for c in cands:
+        try:
+            if c.is_dir():
+                return c
+        except OSError:
+            pass
+    return cands[0] if cands else BASE / "static"
+
+
+STATIC = _resolve_static_dir()
 
 
 def user_data_dir():
@@ -61,10 +83,28 @@ def user_data_dir():
 
 
 DATA_DIR = user_data_dir()
+
+
+def writable_dir(platform=None, frozen=None, data_dir=None, base=None):
+    """프로그램이 설정·로그·녹화를 쓰는 폴더.
+
+    macOS .app 의 실행 파일은 꾸러미 안(Contents/MacOS)이라 거기에 쓰면 안 되므로
+    ~/Library/Application Support/Play-Recoder 를 쓴다. 윈도우 exe·개발 실행은
+    예전처럼 BASE(실행 파일 옆)다.
+    """
+    plat = platform or sys.platform
+    frz = getattr(sys, "frozen", False) if frozen is None else frozen
+    if frz and plat == "darwin":
+        return Path(data_dir) if data_dir is not None else DATA_DIR
+    return Path(base) if base is not None else BASE
+
+
+APP_DATA = writable_dir()
+UPLOAD_DIR = APP_DATA / "uploads"
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.2.6")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.2.7")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -123,9 +163,9 @@ MONITOR_OUT_BASE = 19200
 # 유튜브 RTMP 송출 주소. 시험 때는 환경변수로 null/파일 출력으로 바꿀 수 있다.
 STREAM_RTMP_BASE = os.environ.get(
     "PLAYRECODER_STREAM_RTMP", "rtmp://a.rtmp.youtube.com/live2")
-STREAM_KEY_FILE = BASE / "stream_key.txt"  # 설정 파일과 분리, 권한 600으로 저장
-OAUTH_CLIENT_FILE = BASE / "oauth_client.json"  # 사용자가 넣는 OAuth 클라이언트, 권한 600
-OAUTH_TOKEN_FILE = BASE / "oauth_token.json"    # 구글 로그인 토큰, 권한 600
+STREAM_KEY_FILE = APP_DATA / "stream_key.txt"  # 설정 파일과 분리, 권한 600으로 저장
+OAUTH_CLIENT_FILE = APP_DATA / "oauth_client.json"  # 사용자가 넣는 OAuth 클라이언트, 권한 600
+OAUTH_TOKEN_FILE = APP_DATA / "oauth_token.json"    # 구글 로그인 토큰, 권한 600
 OAUTH_SCOPE = "https://www.googleapis.com/auth/youtube.readonly"
 STREAM_BITRATES_KBPS = (3000, 4500, 6000, 9000, 12000)
 
@@ -138,7 +178,9 @@ def custom_ffmpeg_path():
     재배포 라이선스 문제로 저장소·릴리즈에는 nonfree ffmpeg를 넣지 않는다.
     """
     try:
-        path_file = globals().get("SETTINGS_FILE") or (BASE / "settings.json")
+        # 모듈을 읽는 중(SETTINGS_FILE 정의 전)에도 맥 .app 의 APP_DATA 를 본다
+        path_file = (globals().get("SETTINGS_FILE")
+                     or ((globals().get("APP_DATA") or BASE) / "settings.json"))
         data = json.loads(Path(path_file).read_text(encoding="utf-8"))
     except Exception:
         return ""
@@ -150,30 +192,160 @@ def custom_ffmpeg_path():
     except Exception:
         return ""
     if p.is_dir():
-        exe = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
+        if os.name == "nt":
+            exe = "ffmpeg.exe"
+        elif sys.platform == "darwin":
+            # Homebrew ffmpegdecklink 은 ffmpeg-dl 로 설치된다
+            exe = "ffmpeg" if (p / "ffmpeg").exists() or not (p / "ffmpeg-dl").exists() \
+                else "ffmpeg-dl"
+        else:
+            exe = "ffmpeg"
         cand = p / exe
         return str(cand) if cand.exists() else str(p)
     return str(p) if p.exists() else ""
 
 
-def find_ffmpeg(name):
-    """설정에 지정한 ffmpeg → 앱 폴더 → PATH 순서로 찾는다."""
+def _tool_exe_names(name, platform=None, os_name=None):
+    """같은 도구의 실행 파일 이름 후보. 맥은 Homebrew ffmpeg-dl/ffprobe-dl 도 찾는다."""
+    plat = platform or sys.platform
+    if plat == "darwin":
+        return [name, name + "-dl"]
+    if os_name is None:
+        os_name = os.name
+    return [name + ".exe"] if (plat == "win32" or os_name == "nt") else [name]
+
+
+def _ffmpeg_candidate_paths(name, platform=None, base=None, meipass=None,
+                           os_name=None):
+    """찾을 순서대로 ffmpeg/ffprobe 실행 파일 경로 후보를 만든다 (존재 확인은 호출부).
+
+    맥: 앱 꾸러미 안(_MEIPASS/bin, .app/Contents/Resources/bin,
+    Contents/Frameworks/bin, 실행 파일 옆) → /opt/homebrew/bin → /usr/local/bin.
+    윈도우·리눅스: 실행 파일 옆(BASE) → BASE/ffmpeg (예전과 같다).
+    """
+    plat = platform or sys.platform
+    base = Path(base) if base is not None else BASE
+    names = _tool_exe_names(name, plat, os_name)
+    dirs = []
+    if plat == "darwin":
+        mp = meipass if meipass is not None else getattr(sys, "_MEIPASS", "")
+        if mp:
+            mp = Path(mp)
+            dirs += [mp / "bin", mp / "ffmpeg", mp]
+        # .app/Contents/MacOS 밑에서 실행되면 꾸러미의 Resources·Frameworks
+        if base.name == "MacOS":
+            contents = base.parent
+            dirs += [contents / "Resources" / "bin",
+                     contents / "Resources" / "ffmpeg",
+                     contents / "Resources",
+                     contents / "Frameworks" / "bin"]
+        # Homebrew 의 keg-only ffmpegdecklink(ffmpeg-dl)은 opt 경로에 들어간다
+        dirs += [base, base / "ffmpeg", base / "bin",
+                 Path("/opt/homebrew/bin"),
+                 Path("/opt/homebrew/opt/ffmpegdecklink/bin"),
+                 Path("/opt/homebrew/opt/ffmpeg-ma/bin"),
+                 Path("/usr/local/bin"),
+                 Path("/usr/local/opt/ffmpegdecklink/bin")]
+    else:
+        dirs += [base, base / "ffmpeg"]
+    out = []
+    for d in dirs:
+        for n in names:
+            p = d / n
+            if p not in out:
+                out.append(p)
+    return out
+
+
+def _custom_tool(name, platform=None):
+    """설정의 ffmpeg 경로에서 name(ffmpeg/ffprobe) 실행 파일을 찾는다."""
     custom = custom_ffmpeg_path()
-    if custom:
-        p = Path(custom)
-        if p.is_dir():
-            exe = name + (".exe" if os.name == "nt" else "")
-            for cand in (p / exe, p / "bin" / exe):
+    if not custom:
+        return ""
+    plat = platform or sys.platform
+    p = Path(custom)
+    names = _tool_exe_names(name, plat)
+    if p.is_dir():
+        for n in names:
+            for cand in (p / n, p / "bin" / n):
                 if cand.exists():
                     return str(cand)
-        elif p.suffix.lower() in (".exe", "") or p.is_file():
-            # ffmpeg.exe를 직접 지정한 경우 이름이 다르면 같은 폴더에서 찾는다
-            if p.stem.lower() == name.lower():
-                return str(p)
-            exe = name + (".exe" if os.name == "nt" else "")
-            cand = p.parent / exe
+        return ""
+    if not p.is_file():
+        return ""
+    stem = p.stem.lower()
+    if name == "ffmpeg":
+        if stem in ("ffmpeg", "ffmpeg-dl"):
+            return str(p)
+    elif name == "ffprobe":
+        if stem in ("ffprobe", "ffprobe-dl"):
+            return str(p)
+        # ffmpeg-dl 을 지정했으면 짝은 ffprobe-dl 이다
+        suffix = "-dl" if stem.endswith("-dl") else ""
+        for n in ([f"ffprobe{suffix}"] + names):
+            cand = p.parent / n
             if cand.exists():
                 return str(cand)
+        return ""
+    # ffmpeg.exe 등 실행 파일을 직접 지정한 경우: 같은 폴더에서 짝을 찾는다
+    for n in names:
+        cand = p.parent / n
+        if cand.exists():
+            return str(cand)
+    return ""
+
+
+def _has_decklink_build(path):
+    """그 ffmpeg에 decklink 입출력이 들어 있는지 (빠르게 -devices만 본다)."""
+    try:
+        r = subprocess.run([str(path), "-hide_banner", "-devices"],
+                           capture_output=True, text=True, timeout=10)
+    except Exception:
+        return False
+    text = (r.stdout or "") + (r.stderr or "")
+    return bool(re.search(r"^\s*\S+\s+decklink\s", text, re.M))
+
+
+def _find_ffmpeg_macos(name, base=None, meipass=None, platform="darwin"):
+    """맥에서 ffmpeg/ffprobe를 찾는다.
+
+    후보 순서: 번들 → /opt/homebrew/bin → /usr/local/bin → PATH.
+    ffmpeg 는 그중 **덱링크가 들어 있는 빌드**를 먼저 고른다 (앱에 함께 넣는
+    일반 ffmpeg는 nonfree 덱링크가 없어서, 사용자가 Homebrew 등으로 따로 둔
+    덱링크 ffmpeg·ffmpeg-dl 이 있으면 그쪽을 써야 녹화·송출이 된다).
+    “그런 빌드가 없으면 첫 번째로 찾은 ffmpeg를 쓴다.
+    ffprobe 는 고른 ffmpeg 와 이름이 맞는 짝(ffprobe / ffprobe-dl)을 고른다.
+    """
+    paths = [c for c in _ffmpeg_candidate_paths(name, platform, base, meipass)
+             if c.is_file()]
+    for n in _tool_exe_names(name, platform):
+        w = shutil.which(n)
+        if w and Path(w) not in paths:
+            paths.append(Path(w))
+    if not paths:
+        return name
+    if name == "ffmpeg":
+        for p in paths:
+            if _has_decklink_build(p):
+                return str(p)
+        return str(paths[0])
+    chosen = str(globals().get("FFMPEG") or "")
+    if chosen:
+        cp = Path(chosen)
+        for tag in ("-dl", ""):
+            cand = cp.with_name(f"ffprobe{tag}")
+            if cp.name.lower() in (f"ffmpeg{tag}",) and cand.is_file():
+                return str(cand)
+    return str(paths[0])
+
+
+def find_ffmpeg(name):
+    """설정에 지정한 ffmpeg → 앱 폴더 → (맥) Homebrew → PATH 순서로 찾는다."""
+    custom = _custom_tool(name)
+    if custom:
+        return custom
+    if sys.platform == "darwin":
+        return _find_ffmpeg_macos(name)
     exe = name + (".exe" if os.name == "nt" else "")
     for cand in (BASE / exe, BASE / "ffmpeg" / exe):
         if cand.exists():
@@ -196,6 +368,10 @@ def refresh_ffmpeg():
     _decklink_out_cache = None
     _ndi_cache = None
     _gpu_cache = None
+    try:
+        _DECKLINK_DETAIL_CACHE.update(at=0.0, ffmpeg="", detail=None, note="")
+    except Exception:
+        pass
     return FFMPEG, FFPROBE
 
 
@@ -213,16 +389,21 @@ def ffmpeg_status():
     ok = _found(FFMPEG) and _found(FFPROBE)
     message = ""
     if not ok:
-        message = ("같은 폴더에 ffmpeg.exe가 없습니다. "
-                   "앱 폴더(또는 설정의 ffmpeg 경로)에 ffmpeg.exe와 "
-                   "ffprobe.exe를 넣어 주세요.")
+        if sys.platform == "darwin":
+            message = ("ffmpeg를 찾지 못했습니다. 맥에서는 덱링크용 ffmpeg를 "
+                       "Homebrew(/opt/homebrew/bin)나 /usr/local/bin에 두거나 "
+                       "설정의 ffmpeg 경로에 지정해 주세요.")
+        else:
+            message = ("같은 폴더에 ffmpeg.exe가 없습니다. "
+                       "앱 폴더(또는 설정의 ffmpeg 경로)에 ffmpeg.exe와 "
+                       "ffprobe.exe를 넣어 주세요.")
     return {"ok": ok, "path": FFMPEG or "", "probe": FFPROBE or "",
             "message": message}
 
 # --- 로그 파일 -------------------------------------------------------------
 # ffmpeg 오류 원문이 남아야 "왜 녹화가 멈췄는지"를 나중에 확인할 수 있다.
 # 화면에는 마지막 한 줄만 보이고, 전체는 logs/ 에 쌓는다 (5MB마다 한 번 돌린다).
-LOG_DIR = BASE / "logs"
+LOG_DIR = APP_DATA / "logs"
 LOG_FILE = LOG_DIR / "play-recoder.log"
 LOG_MAX_BYTES = 5 * 1024 * 1024
 _LOG_LOCK = threading.Lock()
@@ -425,9 +606,11 @@ def make_thumbnail(path):
 def explorer_shortcuts():
     """탐색기 바로가기: 경로를 몰라도 눌러서 갈 수 있는 기본 폴더들."""
     home = Path.home()
-    cand = [("녹화 폴더", BASE / "recordings"), ("동영상", home / "Videos"),
-            ("다운로드", home / "Downloads"), ("바탕화면", home / "Desktop"),
-            ("내 폴더", home)]
+    cand = [("녹화 폴더", APP_DATA / "recordings"), ("동영상", home / "Videos")]
+    if sys.platform == "darwin":
+        cand.append(("영화", home / "Movies"))   # 맥은 ~/Movies
+    cand += [("다운로드", home / "Downloads"), ("바탕화면", home / "Desktop"),
+             ("내 폴더", home)]
     out, seen = [], set()
     for name, path in cand:
         try:
@@ -456,23 +639,26 @@ def _has_video(path):
 
 def default_explore_folder():
     """처음 열 때 보여줄 폴더: 영상 있는 곳을 먼저 고른다."""
-    rec = BASE / "recordings"
+    rec = APP_DATA / "recordings"
     try:
         rec.mkdir(parents=True, exist_ok=True)
     except OSError:
         pass
     home = Path.home()
-    for path in (rec, home / "Videos", home / "Downloads",
-                 home / "Desktop", home, BASE):
+    videos = [home / "Videos"]
+    if sys.platform == "darwin":
+        videos.append(home / "Movies")
+    for path in (rec, *videos, home / "Downloads",
+                 home / "Desktop", home, APP_DATA):
         try:
             if path.is_dir() and _has_video(path):
                 return path
         except OSError:
             continue
-    for path in (rec, home / "Videos", home, BASE):
+    for path in (rec, *videos, home, APP_DATA):
         if path.is_dir():
             return path
-    return BASE
+    return APP_DATA
 
 
 def explore_folder(folder=""):
@@ -480,7 +666,7 @@ def explore_folder(folder=""):
     if folder:
         p = Path(folder).expanduser()
         if not p.is_absolute():
-            p = BASE / p
+            p = APP_DATA / p
     else:
         p = default_explore_folder()
     if not p.is_dir():
@@ -531,11 +717,40 @@ def decklink_input_supported():
         return False
 
 
-def desktop_video_installed():
-    """윈도우에 Blackmagic Desktop Video(드라이버)가 설치돼 있는지 (알 수 없으면 None)."""
-    if os.name != "nt":
+def desktop_video_installed(platform=None, roots=None):
+    """Blackmagic Desktop Video(드라이버)가 설치돼 있는지 (알 수 없으면 None).
+
+    윈도우: Program Files 의 Blackmagic Design 폴더.
+    맥: /Library/Application Support/Blackmagic Design 또는
+        /Applications 의 Desktop Video Setup 앱.
+    """
+    plat = platform or sys.platform
+    if plat == "darwin":
+        if roots is not None:
+            cands = [Path(r) for r in roots]
+        else:
+            apps = Path("/Applications")
+            cands = [Path("/Library/Application Support/Blackmagic Design"),
+                     apps / "Blackmagic Desktop Video Setup.app",
+                     apps / "Desktop Video Setup.app"]
+            try:
+                if apps.is_dir():
+                    cands += sorted(apps.glob("*Desktop Video*.app"))
+            except OSError:
+                pass
+        for c in cands:
+            try:
+                if c.exists():
+                    return True
+            except OSError:
+                pass
+        return False
+    if os.name != "nt" and platform is None:
         return None
-    roots = [os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)")]
+    if plat not in ("win32", "nt") and platform is not None:
+        return None
+    roots = roots if roots is not None else [
+        os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)")]
     for root in roots:
         if not root:
             continue
@@ -545,6 +760,228 @@ def desktop_video_installed():
         except OSError:
             pass
     return False
+
+
+def parse_decklink_modern_devices(text, kind="sources"):
+    """`ffmpeg -sources/-sinks decklink` 목록에서 장치 표시 이름을 뽑는다.
+
+    출력 예:
+        Auto-detected sources for decklink:
+          46:00000000:002e0a00 [DeckLink SDI (1)]
+    """
+    marker = f"auto-detected {kind} for decklink"
+    names, in_list = [], False
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if marker in line.lower():
+            in_list = True
+            continue
+        if not in_list or not line:
+            continue
+        m = re.search(r"\[([^\]]+)\]\s*$", line)
+        if m:
+            name = m.group(1).strip()
+            if name and name not in names:
+                names.append(name)
+    return names
+
+
+def parse_decklink_legacy_devices(text):
+    """`-list_devices 1`(입력/출력) 출력에서 장치 이름을 뽑는다.
+
+    출력 예:
+        [decklink @ 0x...] Blackmagic DeckLink input devices:
+        [decklink @ 0x...] \t'DeckLink Duo 2 (1)'
+        (또는 [1] 'Name' / 1) 'Name')
+    """
+    devices = []
+    for line in (text or "").splitlines():
+        m = re.search(r"^\s*\[decklink[^\]]*\]\s+(?:\d+[\]\)]\s*)?'([^']+)'", line)
+        if not m:
+            m = re.search(r"^\s*(?:\[\d+\]|\d+\))\s+'([^']+)'", line)
+        if m and m.group(1) not in devices:
+            devices.append(m.group(1))
+    return devices
+
+
+def decklink_caps_from_name(name):
+    """입출력 목록을 못 얻을 때 이름으로 추정 (UltraStudio Mini Recorder/Monitor)."""
+    low = (name or "").lower()
+    if "monitor" in low and "recorder" not in low:
+        return False, True
+    if "recorder" in low or "capture" in low:
+        return True, False
+    return True, True
+
+
+def _decklink_detail_item(name, can_in, can_out):
+    numbered = bool(re.search(r"\(\d+\)\s*$", name or ""))
+    if can_in and can_out:
+        # 번호가 붙은 Duo 2 포트는 한 번에 입 또는 출 중 하나 (half-duplex 겸용).
+        # UltraStudio 4K Mini·Intensity 처럼 장치 하나가 입·출력을 동시에
+        # 처리하는 장치는 번호가 없고 full_duplex 로 구분한다.
+        full = not numbered
+        kind = "full_duplex" if full else "duplex"
+        label = ("입력+출력 동시 사용 (풀 듀플렉스)" if full
+                 else "입력/출력 겸용 (한 포트는 한 번에 하나)")
+    elif can_in:
+        kind, full, label = "input_only", False, "입력 전용 (녹화)"
+    elif can_out:
+        kind, full, label = "output_only", False, "출력 전용 (PGM 송출)"
+    else:
+        kind, full, label = "unknown", False, "입출력 정보 없음"
+    return {"name": name, "input": bool(can_in), "output": bool(can_out),
+            "kind": kind, "label": label, "full_duplex": full,
+            "numbered": numbered}
+
+
+def _ffmpeg_text(args, timeout=20):
+    """ffmpeg를 짧게 돌려 stdout+stderr를 돌려준다. 실패하면 빈 문자열."""
+    try:
+        r = subprocess.run([FFMPEG, "-hide_banner", *args],
+                           capture_output=True, text=True, timeout=timeout)
+        return (r.stdout or "") + (r.stderr or "")
+    except Exception:
+        return ""
+
+
+_DECKLINK_DETAIL_CACHE = {"at": 0.0, "ffmpeg": "", "detail": None, "note": ""}
+DECKLINK_DETAIL_TTL = 15.0
+
+
+def decklink_devices_detail(force=False):
+    """덱링크 장치와 입력/출력 지원 여부: (목록, 안내문).
+
+    최신 ffmpeg는 `-sources decklink`(입력 장치) / `-sinks decklink`(출력 장치)로
+    방향별 목록을 알려준다. 이걸로 UltraStudio Mini Recorder(입력 전용),
+    Mini Monitor(출력 전용), UltraStudio 4K Mini(같은 이름으로 입·출력 동시)를
+    구분한다. 오래된 ffmpeg는 `-list_devices 1`(입력/출력)로 돌아가고,
+    한쪽 목록만 얻으면 이름(Recorder/Monitor)으로 방향을 보충한다.
+    """
+    now = time.time()
+    cache = _DECKLINK_DETAIL_CACHE
+    if (not force and cache["detail"] is not None
+            and cache["ffmpeg"] == FFMPEG
+            and now - cache["at"] < DECKLINK_DETAIL_TTL):
+        return [dict(d) for d in cache["detail"]], cache["note"]
+    sources_text = _ffmpeg_text(["-sources", "decklink"])
+    sinks_text = _ffmpeg_text(["-sinks", "decklink"])
+    modern_src = "auto-detected sources for decklink" in sources_text.lower()
+    modern_sink = "auto-detected sinks for decklink" in sinks_text.lower()
+    legacy_in_valid = legacy_out_valid = False
+    inputs, outputs = [], []
+    if modern_src or modern_sink:
+        inputs = parse_decklink_modern_devices(sources_text, "sources")
+        outputs = parse_decklink_modern_devices(sinks_text, "sinks")
+    else:
+        legacy_in = _ffmpeg_text(["-f", "decklink", "-list_devices", "1", "-i", "dummy"])
+        legacy_out = _ffmpeg_text([
+            "-f", "lavfi", "-i", "nullsrc=s=64x64:d=0.1", "-frames:v", "1",
+            "-f", "decklink", "-list_devices", "1", "dummy"])
+        legacy_in_valid = "blackmagic decklink input devices" in legacy_in.lower()
+        legacy_out_valid = "blackmagic decklink output devices" in legacy_out.lower()
+        inputs = parse_decklink_legacy_devices(legacy_in)
+        outputs = parse_decklink_legacy_devices(legacy_out)
+    names = []
+    for n in inputs + outputs:
+        if n not in names:
+            names.append(n)
+    in_list_ok = modern_src or legacy_in_valid
+    out_list_ok = modern_sink or legacy_out_valid
+    in_supported = True if in_list_ok else decklink_input_supported()
+    out_supported = True if out_list_ok else decklink_output_available()
+    detail = []
+    for name in names:
+        hint_in, hint_out = decklink_caps_from_name(name)
+        if in_list_ok:
+            can_in = name in inputs
+        else:
+            can_in = hint_in and in_supported
+        if out_list_ok:
+            can_out = name in outputs
+        else:
+            can_out = hint_out and out_supported
+        detail.append(_decklink_detail_item(name, can_in, can_out))
+    note = ""
+    if not detail:
+        if not (in_supported or out_supported):
+            note = ("이 ffmpeg에 decklink 입력이 없습니다. 덱링크용 ffmpeg"
+                    "(Blackmagic Desktop Video 설치 + decklink 포함 빌드)가 필요합니다.")
+        else:
+            note = "덱링크 장치가 보이지 않습니다. 카드와 드라이버(Desktop Video)를 확인하세요."
+    cache.update(at=now, ffmpeg=FFMPEG, detail=[dict(d) for d in detail], note=note)
+    return detail, note
+
+
+def list_decklink_devices():
+    """ffmpeg decklink 장치 이름 목록(입력·출력 합침). 없으면 빈 목록 + 사유."""
+    detail, note = decklink_devices_detail()
+    return [d["name"] for d in detail], note
+
+
+def decklink_auto_roles(detail=None):
+    """1포트 UltraStudio 계열처럼 장치가 하나뿐일 때 역할별 자동 배정.
+
+    Duo 2 4포트(이름 끝 (1)~(4))처럼 여러 포트 장치는 예전 기본 배정을 그대로 둔다.
+    """
+    if detail is None:
+        detail, _ = decklink_devices_detail()
+    if not detail or len(detail) > 2:
+        return {}
+    if any(d.get("numbered") for d in detail):
+        return {}
+    ins = [d["name"] for d in detail if d.get("input")]
+    outs = [d["name"] for d in detail if d.get("output")]
+    duplex = [d["name"] for d in detail if d.get("input") and d.get("output")]
+    roles = {}
+    if len(detail) == 1:
+        if duplex:
+            roles = {"pgm_out": duplex[0], "rec_in": duplex[0],
+                     "full_duplex": True}
+        elif ins:
+            roles = {"rec_in": ins[0]}
+        elif outs:
+            roles = {"pgm_out": outs[0]}
+    elif len(detail) == 2 and len(duplex) == 2:
+        # 풀듀플렉스 두 대: 하나는 PGM, 하나는 녹화 입력으로 나눈다
+        roles = {"pgm_out": detail[0]["name"], "rec_in": detail[1]["name"]}
+    else:
+        if outs:
+            roles["pgm_out"] = outs[0]
+        if ins:
+            roles["rec_in"] = ins[0]
+    return roles
+
+
+def is_full_duplex_device(name):
+    """같은 장치를 입력·출력에 동시에 쓸 수 있는 장치인가 (UltraStudio 4K Mini 등)."""
+    name = (name or "").strip()
+    if not name or name == "__test__" or name.startswith("file:"):
+        return False
+    # Duo 2 포트 이름 (1)~(4) 는 입·출력을 동시에 못 한다 (기존 동작 유지)
+    if re.search(r"\(\d+\)\s*$", name):
+        return False
+    detail, _ = decklink_devices_detail()
+    for d in detail:
+        if d["name"] == name:
+            return bool(d.get("full_duplex"))
+    return False
+
+
+def decklink_input_args(device):
+    """decklink 입력 인자. 풀듀플렉스 장치는 -duplex_mode full 로 연다."""
+    args = ["-f", "decklink"]
+    if is_full_duplex_device(device):
+        args += ["-duplex_mode", "full"]
+    return args + ["-i", device]
+
+
+def decklink_output_tail(device):
+    """decklink 출력의 마지막 인자 부분 (-f decklink ... 장치이름)."""
+    tail = ["-f", "decklink"]
+    if is_full_duplex_device(device):
+        tail += ["-duplex_mode", "full"]
+    return tail + [device]
 
 
 _device_report_cache = {"at": 0.0, "data": None}
@@ -559,12 +996,14 @@ def device_report(force=False):
             and time.time() - _device_report_cache["at"] < 30:
         return _device_report_cache["data"]
     settings = load_settings()
-    devices, device_note = list_decklink_devices()
+    detail, device_note = decklink_devices_detail(force=True)
+    devices = [d["name"] for d in detail]
+    auto_roles = decklink_auto_roles(detail)
     out_ok = decklink_output_available()
     in_ok = decklink_input_supported()
     driver = desktop_video_installed()
     custom = custom_ffmpeg_path()
-    problems = []
+    problems, notes = [], []
     if not in_ok or not out_ok:
         problems.append(
             "이 ffmpeg에는 덱링크 입출력이 없습니다. 덱링크용으로 직접 빌드한 "
@@ -588,14 +1027,31 @@ def device_report(force=False):
     if port_problem:
         problems.append(port_problem)
     problems.extend(port_warnings(settings))
-    if not role_device(settings, "pgm_out"):
-        problems.append("PGM 출력 포트가 비어 있습니다. 설정에서 역할과 장치를 골라 주세요.")
+    pgm_dev = role_device(settings, "pgm_out") or settings.get("port_play_out", "")
+    has_out_device = any(d.get("output") for d in detail)
+    has_in_device = any(d.get("input") for d in detail)
+    if not pgm_dev:
+        if has_out_device:
+            problems.append("PGM 출력 포트가 비어 있습니다. 설정에서 역할과 장치를 골라 주세요.")
+        elif detail and not has_out_device:
+            notes.append("출력 장치가 없습니다(입력 전용 장비). SDI PGM 송출 없이 "
+                         "화면 미리보기로 재생·녹화합니다.")
+    if detail and has_out_device and not has_in_device:
+        notes.append("입력 장치가 없습니다(출력 전용 장비). 녹화 없이 PGM 송출과 "
+                     "파일 재생만 사용합니다.")
+    if auto_roles.get("full_duplex"):
+        notes.append(
+            f"{auto_roles['pgm_out']}: 입력 1·출력 1을 동시에 쓰는 풀듀플렉스 장치입니다 — "
+            "PGM 출력과 녹화 입력을 같은 장치로 자동 배정하고, 물리 PVW 출력 없이 "
+            "화면 PVW 미리보기로 동작합니다.")
     data = {
         "ffmpeg": {"path": FFMPEG, "custom": bool(custom),
                    "version": ffmpeg_version_text()},
         "decklink": {"input": in_ok, "output": out_ok,
                      "devices": devices, "note": device_note,
-                     "driver": driver},
+                     "driver": driver, "device_info": detail,
+                     "auto_roles": auto_roles,
+                     "full_duplex": bool(auto_roles.get("full_duplex"))},
         "ndi": {"supported": False,
                 "note": ("NDI(libndi_newtek)는 FFmpeg 4.2(2019년)에서 완전히 "
                          "제거되어 어떤 최신 빌드에도 없습니다. NDI 입력이 "
@@ -605,39 +1061,11 @@ def device_report(force=False):
         "ports": {**ports, "decklink_ports": normalize_decklink_ports(settings)},
         "gpu": detect_gpu(),
         "problems": problems,
+        "notes": notes,
         "checked_at": time.time(),
     }
     _device_report_cache.update(at=time.time(), data=data)
     return data
-
-
-def list_decklink_devices():
-    """ffmpeg decklink 입력 장치 목록. 없으면 빈 목록 + 사유."""
-    try:
-        r = subprocess.run(
-            [FFMPEG, "-hide_banner", "-f", "decklink", "-list_devices", "1", "-i", "dummy"],
-            capture_output=True, text=True, timeout=20)
-        text = r.stderr + r.stdout
-    except Exception as e:
-        return [], f"장치 조회 실패: {e}"
-    if "Unknown input format" in text or "decklink" not in text.lower():
-        return [], "이 ffmpeg에 decklink 입력이 없습니다. 덱링크용 ffmpeg(Blackmagic Desktop Video 설치 + decklink 포함 빌드)가 필요합니다."
-    devices = []
-    in_list = False
-    for line in text.splitlines():
-        if "Blackmagic DeckLink devices" in line or "decklink devices" in line.lower():
-            in_list = True
-            continue
-        m = re.search(r"^\s*\[decklink[^\]]*\]\s+'([^']+)'", line)
-        if m:
-            devices.append(m.group(1))
-        elif in_list:
-            m = re.search(r"^\s*\[\d+\]\s+'([^']+)'", line)
-            if m:
-                devices.append(m.group(1))
-    if not devices:
-        return [], "덱링크 장치가 보이지 않습니다. 카드와 드라이버(Desktop Video)를 확인하세요."
-    return devices, ""
 
 
 _decklink_out_cache = None
@@ -731,7 +1159,7 @@ def source_input_args(kind, device="", url="", channel=1, resolution="hd",
     if kind == "decklink":
         if not device:
             return None, "덱링크 입력 포트를 골라 주세요."
-        return ["-f", "decklink", "-i", device], ""
+        return decklink_input_args(device), ""
     if kind == "ndi":
         if not ndi_available():
             return None, NDI_UNAVAILABLE_MSG
@@ -816,7 +1244,7 @@ def record_capacity(codec, resolution, folder):
     bytes_per_hour = total_mbps * 1_000_000 / 8 * 3600
     folder_p = Path(folder or "recordings").expanduser()
     if not folder_p.is_absolute():
-        folder_p = BASE / folder_p
+        folder_p = APP_DATA / folder_p
     # 폴더가 아직 없으면 가장 가까운 기존 상위 폴더의 디스크로 계산
     probe_p = folder_p
     while not probe_p.exists() and probe_p.parent != probe_p:
@@ -866,16 +1294,29 @@ def detect_gpu():
             return r.returncode == 0
         except Exception:
             return False
-    found = {k: _test(v) for k, v in GPU_ENCODERS.items()}
+    if sys.platform == "darwin":
+        # 맥은 하드웨어 인코더가 VideoToolbox 하나뿐이다 (NVENC·QSV 시험은 건너뜀)
+        found = {k: (_test(v) if k == "videotoolbox" else False)
+                 for k, v in GPU_ENCODERS.items()}
+    else:
+        found = {k: _test(v) for k, v in GPU_ENCODERS.items()}
     found_h265 = {k: (_test(GPU_ENCODERS_H265[k]) if found.get(k) else False)
                   for k in GPU_ENCODERS}
-    # 플랫폼 기본값: 맥은 VideoToolbox, 그 외 NVENC > QuickSync 순
-    order = (["videotoolbox", "nvenc", "qsv"] if sys.platform == "darwin"
-             else ["nvenc", "qsv", "videotoolbox"])
+    # 플랫폼 기본값: 맥은 VideoToolbox > libx264 폴백, 그 외는 NVENC > QuickSync 순
+    order = gpu_auto_order(sys.platform)
     auto = next((k for k in order if found.get(k)), "cpu")
     _gpu_cache = {"available": found, "available_h265": found_h265,
                   "auto": auto}
     return _gpu_cache
+
+
+def gpu_auto_order(platform=None):
+    """GPU 인코더 자동 우선순위. 맥은 h264_videotoolbox 우선 → libx264 폴백,
+    윈도우·리눅스는 기존처럼 NVENC > QuickSync > VideoToolbox."""
+    plat = platform or sys.platform
+    if plat == "darwin":
+        return ["videotoolbox"]
+    return ["nvenc", "qsv", "videotoolbox"]
 
 
 def h264_encoder_args(gpu, bitrate="25M", realtime=False, codec="h264"):
@@ -894,7 +1335,9 @@ def h264_encoder_args(gpu, bitrate="25M", realtime=False, codec="h264"):
         elif choice == "qsv":
             args = ["-c:v", enc, "-preset", "veryfast"]
         else:
-            args = ["-c:v", enc, "-realtime", "1" if realtime else "0"]
+            # VideoToolbox(맥): 실시간이면 realtime 1, 하드웨어가 없으면 소프트웨어 폴백 허용
+            args = ["-c:v", enc, "-realtime", "1" if realtime else "0",
+                    "-allow_sw", "1"]
         return args + ["-b:v", bitrate, "-maxrate", bitrate,
                        "-bufsize", bitrate, "-pix_fmt", "yuv420p"], choice
     preset = "ultrafast" if realtime else "veryfast"
@@ -1239,7 +1682,7 @@ class Recorder:
             return self._abort(src_err)
         folder_p = Path(folder or "recordings").expanduser()
         if not folder_p.is_absolute():
-            folder_p = BASE / folder_p
+            folder_p = APP_DATA / folder_p
         try:
             folder_p.mkdir(parents=True, exist_ok=True)
         except Exception as e:
@@ -1318,6 +1761,13 @@ class Recorder:
         # 브라우저·일부 기기에서 재생이 안 될 수 있다. 미리보기는 yuv420p로 맞춘다.
         prev_enc = ["-c:v", "libx264", "-preset", "ultrafast",
                     "-tune", "zerolatency", "-pix_fmt", "yuv420p"]
+        if sys.platform == "darwin":
+            names = ffmpeg_encoder_names()
+            if "libx264" not in names and "h264_videotoolbox" in names:
+                # 맥의 덱링크용 ffmpeg(비GPL 빌드)에는 libx264가 없을 수 있다
+                prev_enc = ["-c:v", "h264_videotoolbox", "-realtime", "1",
+                            "-allow_sw", "1", "-b:v", "3M",
+                            "-pix_fmt", "yuv420p"]
         rec_target = str(outfile) if codec == "xdcam" else workfile
         cmd = [FFMPEG, "-hide_banner", "-y", *src,
                "-filter_complex", filt,
@@ -2104,8 +2554,13 @@ PROGRAM_STANDARDS = {
                    "setfield": "tff", "label": "1080i59.94 (방송 표준)"},
     "1080p29.97": {"w": 1920, "h": 1080, "num": 30000, "den": 1001,
                    "setfield": "prog", "label": "1080p29.97"},
+    "1080p59.94": {"w": 1920, "h": 1080, "num": 60000, "den": 1001,
+                   "setfield": "prog", "label": "1080p59.94 (3G-SDI)"},
     "720p59.94": {"w": 1280, "h": 720, "num": 60000, "den": 1001,
                   "setfield": "prog", "label": "720p59.94"},
+    # UltraStudio 4K Mini(12G-SDI) 같은 4K 장치용. 2160p29.97 UHD.
+    "2160p29.97": {"w": 3840, "h": 2160, "num": 30000, "den": 1001,
+                   "setfield": "prog", "label": "2160p29.97 (4K UHD)"},
 }
 DEFAULT_STANDARD = "1080i59.94"
 PROGRAM_PREVIEW_W, PROGRAM_PREVIEW_H = 960, 540
@@ -3379,7 +3834,6 @@ class ProgramPlayer:
             item = self.current_item()
             active = self.active
             start_idx = self.current
-            start_pos = self.position
             version = self._state_seq
             # TAKE가 꺼내 둔 첫 프레임·첫 소리 (있으면 이번 틱에 그대로 내보낸다)
             take_pack = self._take_pack
@@ -3527,7 +3981,7 @@ class ProgramPlayer:
             dev = role_device(load_settings(), "rec_in") or "__test__"
             args = ["-fflags", "nobuffer", "-flags", "low_delay",
                     "-probesize", "1000000", "-analyzeduration", "1000000",
-                    "-f", "decklink", "-i", dev]
+                    *decklink_input_args(dev)]
             if dev == "__test__":
                 args = ["-re", "-f", "lavfi",
                         "-i", "testsrc2=size=1280x720:rate=30000/1001"]
@@ -4257,7 +4711,6 @@ class ProgramPlayer:
         with self.lock:
             pre = self.preload_idx == index
             other = "B" if self.active == "A" else "A"
-            item = self.items[index] if 0 <= index < len(self.items) else None
         if pre and self.decoders.get(other) is not None:
             old_slot = self.active
             with self.lock:
@@ -4451,7 +4904,7 @@ class ProgramOut:
                 "-f", "mp4", "-y", device[5:]]
         return argv + maps + vf + [
             "-c:v", "rawvideo", "-pix_fmt", "uyvy422",
-            "-c:a", "pcm_s16le", "-f", "decklink", device]
+            "-c:a", "pcm_s16le", *decklink_output_tail(device)]
 
     def start(self, device=None, std=None):
         with self._io_lock:
@@ -4725,8 +5178,17 @@ class ProgramOut:
 
 _PREVIEW_ENCODERS = ("h264_nvenc", "h264_qsv", "h264_amf",
                      "h264_videotoolbox", "libx264")
+# 맥: h264_videotoolbox 우선 → libx264 폴백 (배포용 ffmpeg가 libx264 없이
+# videotoolbox만 있는 빌드여도 미리보기가 돕는다)
+_PREVIEW_ENCODERS_MACOS = ("h264_videotoolbox", "libx264")
 _ENCODER_NAMES = None
 _PREVIEW_ENCODER_CHOICE = None
+
+
+def preview_encoder_order(platform=None):
+    """미리보기 인코더 시도 순서 (플랫폼별)."""
+    return (_PREVIEW_ENCODERS_MACOS if (platform or sys.platform) == "darwin"
+            else _PREVIEW_ENCODERS)
 
 
 def ffmpeg_encoder_names():
@@ -4758,7 +5220,7 @@ def preview_encoder_args():
     if _PREVIEW_ENCODER_CHOICE is not None:
         return _PREVIEW_ENCODER_CHOICE
     names = ffmpeg_encoder_names()
-    for enc in _PREVIEW_ENCODERS:
+    for enc in preview_encoder_order():
         if enc not in names:
             continue
         if enc == "libx264":
@@ -4772,6 +5234,8 @@ def preview_encoder_args():
             args = ["-c:v", enc, "-preset", "veryfast"]
         elif enc == "h264_amf":
             args = ["-c:v", enc, "-quality", "speed"]
+        elif enc == "h264_videotoolbox":
+            args = ["-c:v", enc, "-realtime", "1", "-allow_sw", "1"]
         else:
             args = ["-c:v", enc]
         # 장치가 없거나 드라이버 초기화가 실패하면 다음 인코더로 넘어간다.
@@ -5281,7 +5745,7 @@ class MonitorOut:
             return argv + maps + vf + ["-f", "null", "-"]
         return argv + maps + vf + [
             "-c:v", "rawvideo", "-pix_fmt", "uyvy422",
-            "-c:a", "pcm_s16le", "-f", "decklink", device]
+            "-c:a", "pcm_s16le", *decklink_output_tail(device)]
 
     def start(self, channel=None, device=None):
         """channel: 1/2(녹화 채널) 또는 "program"/None(프로그램)."""
@@ -5387,7 +5851,6 @@ class MonitorOut:
         if dec is not None:
             dec.stop()
         std = program_standard()
-        info = {}
         args = ["-fflags", "nobuffer", "-flags", "low_delay",
                 "-probesize", "1000000", "-analyzeduration", "1000000",
                 "-i", f"tcp://127.0.0.1:{MONITOR_OUT_BASE + ch}"]
@@ -5656,10 +6119,10 @@ class PassthroughOut:
                     "-map", "0:v:0", "-map", "1:a:0", "-f", "null", "-"]
         return [FFMPEG, "-hide_banner", "-loglevel", "error",
                 "-fflags", "nobuffer", "-flags", "low_delay",
-                "-f", "decklink", "-i", input_device,
+                *decklink_input_args(input_device),
                 "-map", "0:v:0", "-map", "0:a:0?",
                 "-c:v", "rawvideo", "-pix_fmt", "uyvy422",
-                "-c:a", "pcm_s16le", "-f", "decklink", output_device]
+                "-c:a", "pcm_s16le", *decklink_output_tail(output_device)]
 
     def start(self, input_device, output_device):
         if not input_device or not output_device:
@@ -5904,10 +6367,19 @@ def program_onair(on=True):
         PROGRAM_OUTPUTS.ensure_watchdog()
         settings = load_settings()
         pgm_dev = role_device(settings, "pgm_out") or settings.get("port_play_out", "")
+        # 입력 전용 장비(UltraStudio Mini Recorder 등)만 있으면 SDI 출력 없이
+        # 테스트(널) 출력으로 화면 미리보기·재생을 그대로 쓴다.
+        output_missing = False
+        if not pgm_dev:
+            _detail, _note = decklink_devices_detail()
+            output_missing = bool(_detail) and not any(d.get("output") for d in _detail)
         ok, msg = PROGRAM_OUT.start(pgm_dev)
         if ok:
             PROGRAM_OUT.was_running = True
             PROGRAM.start_clock()
+            if output_missing:
+                msg += (" · 출력 장치가 없어 SDI 송출 없이 화면 미리보기(PGM)로 "
+                        "동작합니다.")
             pass_dev = role_device(settings, "passthrough_out")
             pass_in = role_device(settings, "rec_in")
             pvw_dev = role_device(settings, "pvw_out")
@@ -5916,7 +6388,7 @@ def program_onair(on=True):
                 PVW_OUT.was_running = pvw_ok
                 msg += f" · {role_port(settings, 'pvw_out')}번 PVW 출력도 켰습니다." if pvw_ok else \
                     " · PVW 출력은 시작하지 못했습니다: " + pvw_msg
-            if pass_dev:
+            if pass_dev and pass_in:
                 pass_ok, pass_msg = PASSTHROUGH_OUT.start(pass_in, pass_dev)
                 PASSTHROUGH_OUT.was_running = pass_ok
                 msg += " · " + pass_msg if pass_ok else \
@@ -6124,9 +6596,13 @@ class Handler(BaseHTTPRequestHandler):
                 files = [info for info in ex.map(probe, targets) if info]
             self._json({"files": files})
         elif u.path == "/api/decklink/devices":
-            devices, note = list_decklink_devices()
+            refresh = q.get("refresh", ["0"])[0] in ("1", "true", "yes")
+            detail, note = decklink_devices_detail(force=refresh)
+            devices = [d["name"] for d in detail]
+            auto = decklink_auto_roles(detail)
             d1, d2 = default_decklink_inputs()
             self._json({"devices": devices, "note": note,
+                        "device_info": detail, "auto_roles": auto,
                         "default_inputs": [d1, d2],
                         "port_warnings": port_warnings(load_settings())})
         elif u.path == "/api/ndi/sources":
@@ -7119,8 +7595,44 @@ def program_auto_onair():
         log_event("program", f"자동 송출 시작 오류: {e}")
 
 
+def self_check_info():
+    """--self-check 출력용: 묶인 앱에서 경로·화면파일·ffmpeg·쓰기 가능 여부를 확인한다."""
+    info = {
+        "version": APP_VERSION, "platform": sys.platform,
+        "frozen": bool(getattr(sys, "frozen", False)),
+        "base": str(BASE), "data_dir": str(APP_DATA),
+        "static": str(STATIC),
+        "static_index": (STATIC / "index.html").is_file(),
+        "ffmpeg": FFMPEG, "ffprobe": FFPROBE,
+        "ffmpeg_status": ffmpeg_status(),
+    }
+    try:
+        APP_DATA.mkdir(parents=True, exist_ok=True)
+        probe = APP_DATA / ".write-check"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+        info["writable"] = True
+    except Exception as e:
+        info["writable"] = False
+        info["write_error"] = str(e)
+    return info
+
+
 def main():
     global SERVER
+    if "--version" in sys.argv:
+        print(f"Play-Recoder {APP_VERSION}")
+        return
+    if "--self-check" in sys.argv:
+        info = self_check_info()
+        print(json.dumps(info, ensure_ascii=False))
+        if not (info.get("static_index") and info.get("writable")):
+            sys.exit(1)
+        return
+    try:
+        APP_DATA.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        pass
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     url = f"http://127.0.0.1:{PORT}/"
     if "--no-shortcut" not in sys.argv:
@@ -7169,6 +7681,7 @@ import queue as _queue
 
 PLAYLIST_DIR = DATA_DIR / "playlists"
 LEGACY_PLAYLIST_DIR = BASE / "playlists"
+# (맥 .app 번들 안은 쓰기 금지라 실제 데이터는 APP_DATA)
 
 
 def migrate_legacy_playlists(src=None, dst=None):
@@ -7195,7 +7708,7 @@ def migrate_legacy_playlists(src=None, dst=None):
     except Exception:
         pass
     return copied
-SETTINGS_FILE = BASE / "settings.json"
+SETTINGS_FILE = APP_DATA / "settings.json"
 DEFAULT_SETTINGS = {
     "drive_enabled": False,
     "rclone_remote": "gdrive:",   # rclone config로 사용자가 자기 계정 연결
@@ -7299,12 +7812,18 @@ def normalize_decklink_ports(settings):
 
 
 def role_device(settings, role):
-    """역할에 배정된 포트 장치 이름. 없으면 예전 설정 키로 떨어진다."""
+    """역할에 배정된 포트 장치 이름. 없으면 예전 설정 키 또는 1포트 장치 자동 배정."""
     for e in normalize_decklink_ports(settings):
         if e["role"] == role and e["device"]:
             return e["device"]
     key = _ROLE_LEGACY_KEY.get(role, "")
-    return str(settings.get(key) or "").strip() if key else ""
+    explicit = str(settings.get(key) or "").strip() if key else ""
+    if explicit:
+        return explicit
+    # UltraStudio 4K Mini(입력+출력 1개씩 동시)·Mini Recorder(입력 전용)·
+    # Mini Monitor(출력 전용)처럼 장치가 하나뿐일 때는 자동으로 배정한다.
+    # Duo 2 4포트처럼 포트가 여러 개면 decklink_auto_roles()가 비어 있어 예전 그대로다.
+    return str(decklink_auto_roles().get(role) or "")
 
 
 def role_port(settings, role):
@@ -7389,8 +7908,8 @@ class Uploader:
 
     def _upload_once(self, path, dest):
         rclone = shutil.which("rclone") or (
-            str(BASE / ("rclone.exe" if os.name == "nt" else "rclone"))
-            if (BASE / ("rclone.exe" if os.name == "nt" else "rclone")).exists() else None)
+            str(APP_DATA / ("rclone.exe" if os.name == "nt" else "rclone"))
+            if (APP_DATA / ("rclone.exe" if os.name == "nt" else "rclone")).exists() else None)
         if rclone:
             try:
                 r = subprocess.run([rclone, "copy", path, dest, "--progress=false"],
@@ -7428,7 +7947,7 @@ class Outputter:
 
     def _cmd(self, device, source_kind, path, start, record_device):
         if source_kind == "record":
-            src = ["-f", "decklink", "-i", record_device]
+            src = decklink_input_args(record_device)
         else:
             src = []
             if start > 0:
@@ -7442,7 +7961,7 @@ class Outputter:
                 "-vf", "setfield=tff", "-r", "30000/1001",
                 "-c:v", "rawvideo", "-pix_fmt", "uyvy422",
                 "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2",
-                "-f", "decklink", device]
+                *decklink_output_tail(device)]
 
     def start(self, kind, device, source_kind, path="", start=0.0,
               record_device=""):
@@ -7588,6 +8107,8 @@ def port_warnings(settings):
             continue
         for oname, odev in outs.items():
             if odev and odev != "__test__" and odev == idev:
+                if is_full_duplex_device(idev):
+                    continue    # UltraStudio 4K Mini: 같은 장치로 입·출력 동시 사용 가능
                 warnings.append(
                     f"{iname}와 {oname} 출력이 같은 포트입니다: {idev} — "
                     "녹화는 그대로 두지만, 이 포트는 동시에 입력·출력할 수 없습니다.")
@@ -7611,6 +8132,8 @@ def record_port_warning(device, settings=None):
                         or settings.get("port_play_out") or ""),
             "패스스루(3번)": (settings.get("port_passthrough_out")
                              or settings.get("port_monitor_out") or "")}
+    if is_full_duplex_device(device):
+        return ""      # UltraStudio 4K Mini 등 입·출력 동시 사용 장치
     for name, dev in outs.items():
         if dev and dev == device:
             return (f"녹화 입력 {device}가 {name} 출력과 같은 포트입니다 — "
@@ -7620,14 +8143,21 @@ def record_port_warning(device, settings=None):
 
 
 def default_decklink_inputs():
-    """녹화 입력 기본 배정: CH1은 기본 포트 없음, CH2는 2번 하이퍼덱 입력.
+    """녹화 입력 기본 배정: Duo 2는 CH1 없음·CH2 2번 입력, 1포트 장치는 그 입력.
 
     장치 이름은 PC마다 다르지만 보통 끝에 (1)(2) 번호가 붙는다.
     번호를 못 찾으면 목록 순서대로 첫 번째·두 번째를 쓴다.
+    UltraStudio 4K Mini·Mini Recorder처럼 포트가 하나뿐이면 그 입력을
+    CH1·CH2 모두의 기본으로 둔다(두 채널을 동시에 열면 기존처럼 막힌다).
     """
-    devices, _note = list_decklink_devices()
+    detail, _note = decklink_devices_detail()
+    devices = [d["name"] for d in detail]
     if not devices:
         return "", ""
+    auto = decklink_auto_roles(detail)
+    if auto:
+        rec = str(auto.get("rec_in") or "")
+        return rec, rec
     def pick(num):
         for name in devices:
             if f"({num})" in name or f"[{num}]" in name:
@@ -7641,7 +8171,7 @@ def default_decklink_inputs():
 HYPERDECK_CONTROL_PORT = 9993
 # FTP 포트는 기본 21. 시험(모의 장비)에서는 환경변수로 바꿀 수 있다.
 HYPERDECK_FTP_PORT = int(os.environ.get("PLAYRECODER_HYPERDECK_FTP_PORT", "21"))
-HYPERDECK_TMP_DIR = BASE / "hyperdeck_tmp"
+HYPERDECK_TMP_DIR = APP_DATA / "hyperdeck_tmp"
 
 
 def parse_hyperdeck_host(value):
@@ -8184,9 +8714,9 @@ class HyperDeckManager:
         base = Path(name or "").name
         if not base:
             return False, "가져올 파일을 고르세요.", None
-        dest_dir = Path(folder or "").expanduser() if folder else BASE / "recordings"
+        dest_dir = Path(folder or "").expanduser() if folder else APP_DATA / "recordings"
         if not dest_dir.is_absolute():
-            dest_dir = BASE / dest_dir
+            dest_dir = APP_DATA / dest_dir
         job = self._new_job(deck.index, "download", base)
         threading.Thread(target=self._download_worker,
                          args=(deck, base, dest_dir, job), daemon=True).start()
@@ -8425,9 +8955,9 @@ class XdcamManager:
 
     @staticmethod
     def _dest_dir(folder, default_name):
-        dest = Path(folder or "").expanduser() if folder else BASE / default_name
+        dest = Path(folder or "").expanduser() if folder else APP_DATA / default_name
         if not dest.is_absolute():
-            dest = BASE / dest
+            dest = APP_DATA / dest
         return dest
 
     @staticmethod
@@ -8680,11 +9210,54 @@ def version_newer(latest, current):
     return a > b
 
 
-def pick_update_asset(assets):
-    """릴리즈 첨부 중 업데이트 zip을 고른다 (ffmpeg 포함 zip 우선)."""
-    zips = [a for a in (assets or [])
-            if str(a.get("name", "")).lower().endswith(".zip")
-            and a.get("browser_download_url")]
+def _validate_zip_infos(infos):
+    """zip 항목이 너무 크거나 위험한 경로(../, 절대경로)가 아닌지 검사한다."""
+    if len(infos) > 5000 or sum(i.file_size for i in infos) > 2_000_000_000:
+        raise ValueError("zip이 너무 큽니다.")
+    for info in infos:
+        fn = str(info.filename or "").replace("\\", "/")
+        if fn.startswith("/") or ".." in Path(fn).parts:
+            raise ValueError("zip 안에 잘못된 경로가 있습니다.")
+
+
+def is_dmg_file(path):
+    """UDIF .dmg 인지 확인한다 (마지막 512바이트 꼬리표가 koly)."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(-512, os.SEEK_END)
+            return f.read(4) == b"koly"
+    except Exception:
+        return False
+
+
+def _shq(value):
+    """sh 한 겹 작은따옴표 인용."""
+    return "'" + str(value).replace("'", "'\"'\"'") + "'"
+
+
+def pick_update_asset(assets, platform=None):
+    """릴리즈 첨부 중 이 플랫폼의 업데이트 파일을 고른다.
+
+    맥: Play-Recoder-…macOS….zip (.app 꾸러미) → .dmg 순.
+    윈도우·기타: 예전처럼 Play-Recoder-windows.zip → 첫 zip.
+    """
+    items = [a for a in (assets or []) if a.get("browser_download_url")]
+    plat = platform or sys.platform
+    if plat == "darwin":
+        def low(a):
+            return str(a.get("name", "")).lower()
+        mac = [a for a in items
+               if any(k in low(a) for k in ("macos", "darwin", "osx", "mac-"))
+               or low(a).endswith(".dmg")]
+        zips = [a for a in mac if low(a).endswith(".zip")]
+        for a in zips:
+            if "macos" in low(a):
+                return a
+        if zips:
+            return zips[0]
+        dmgs = [a for a in mac if low(a).endswith(".dmg")]
+        return dmgs[0] if dmgs else None
+    zips = [a for a in items if str(a.get("name", "")).lower().endswith(".zip")]
     for a in zips:
         if a["name"].lower() == "play-recoder-windows.zip":
             return a
@@ -8701,10 +9274,21 @@ def update_busy_reason():
 
 
 class Updater:
-    def __init__(self, base=None, current=None, api_url=None):
+    def __init__(self, base=None, current=None, api_url=None, platform=None,
+                 frozen=None, work_root=None):
         self.base = Path(base) if base else BASE
         self.current = current or APP_VERSION
         self.api_url = api_url or UPDATE_API_URL
+        self.platform = platform or sys.platform
+        self.frozen = (bool(getattr(sys, "frozen", False))
+                       if frozen is None else bool(frozen))
+        # 맥 .app 은 꾸러미 안에 쓸 수 없어 작업 폴더를 사용자 폴더에 둔다
+        if work_root is not None:
+            self.work_root = Path(work_root)
+        elif base is None and self.platform == "darwin" and self.frozen:
+            self.work_root = DATA_DIR
+        else:
+            self.work_root = self.base
         self.lock = threading.Lock()
         self.state = "idle"  # idle/checking/available/downloading/ready/error
         self.latest = ""
@@ -8715,6 +9299,7 @@ class Updater:
         self.error = ""
         self.checked_at = 0.0
         self.src_dir = None      # 풀어 둔 새 파일 폴더
+        self.archive = None      # 맥: 받아 둔 .zip/.dmg 파일 경로
         self.script = None       # 재시작 때 돌릴 업데이터 스크립트
 
     # -- 상태 --
@@ -8737,11 +9322,28 @@ class Updater:
             }
 
     def _last_result(self):
-        try:
-            return (self.base / ".update-result.txt").read_text(
-                encoding="utf-8", errors="replace").strip()
-        except Exception:
-            return ""
+        for root in (self.work_root, self.base):
+            try:
+                text = (Path(root) / ".update-result.txt").read_text(
+                    encoding="utf-8", errors="replace").strip()
+                if text:
+                    return text
+            except Exception:
+                pass
+        return ""
+
+    def app_bundle_path(self):
+        """지금 실행 중인 macOS .app 꾸러미 경로 (아니면 None)."""
+        if self.platform != "darwin":
+            return None
+        p = Path(self.base).resolve() if self.base.exists() else Path(self.base)
+        # .../Play-Recoder.app/Contents/MacOS (PyInstaller .app 의 실행 파일 위치)
+        if p.name == "MacOS" and p.parent.name == "Contents" \
+                and p.parent.parent.name.endswith(".app"):
+            return p.parent.parent
+        if self.frozen:
+            return p / "Play-Recoder.app"
+        return None
 
     def _set(self, **kw):
         with self.lock:
@@ -8784,7 +9386,7 @@ class Updater:
             tag = str(data.get("tag_name") or "").lstrip("vV")
             if not parse_version(tag):
                 raise ValueError("릴리즈 버전을 읽을 수 없습니다.")
-            asset = pick_update_asset(data.get("assets"))
+            asset = pick_update_asset(data.get("assets"), self.platform)
             avail = version_newer(tag, self.current)
             self._set(
                 latest=tag,
@@ -8817,33 +9419,41 @@ class Updater:
         threading.Thread(target=self._download, daemon=True).start()
         return True, self.message
 
+    def _download_file(self, url, dest, total_hint=0):
+        """파일을 받아 해시·크기를 확인한다."""
+        total = int(total_hint or 0)
+        digest = hashlib.sha256()
+        got = 0
+        with self._open(url, timeout=60) as r, open(dest, "wb") as f:
+            total = total or int(r.headers.get("Content-Length") or 0)
+            while True:
+                chunk = r.read(262144)
+                if not chunk:
+                    break
+                f.write(chunk)
+                digest.update(chunk)
+                got += len(chunk)
+                if total:
+                    self._set(progress=min(99, int(got / total * 100)))
+        want = str(self.asset.get("digest") or "")
+        if want.startswith("sha256:") and digest.hexdigest() != want[7:]:
+            raise ValueError("받은 파일이 릴리즈와 다릅니다(해시 불일치). 다시 시도해 주세요.")
+        if total and got != total:
+            raise ValueError("다운로드가 중간에 끊겼습니다. 다시 시도해 주세요.")
+        return dest
+
     def _download(self):
         try:
-            work = self.base / ".update"
+            work = self.work_root / ".update"
             extracted = work / "extracted"
             shutil.rmtree(work, ignore_errors=True)
             extracted.mkdir(parents=True)
+            if self.platform == "darwin" and self.frozen:
+                self._download_macos(work)
+                return
             zip_path = work / "update.zip"
-            url = self.asset["browser_download_url"]
-            total = int(self.asset.get("size") or 0)
-            digest = hashlib.sha256()
-            got = 0
-            with self._open(url, timeout=60) as r, open(zip_path, "wb") as f:
-                total = total or int(r.headers.get("Content-Length") or 0)
-                while True:
-                    chunk = r.read(262144)
-                    if not chunk:
-                        break
-                    f.write(chunk)
-                    digest.update(chunk)
-                    got += len(chunk)
-                    if total:
-                        self._set(progress=min(99, int(got / total * 100)))
-            want = str(self.asset.get("digest") or "")
-            if want.startswith("sha256:") and digest.hexdigest() != want[7:]:
-                raise ValueError("받은 파일이 릴리즈와 다릅니다(해시 불일치). 다시 시도해 주세요.")
-            if total and got != total:
-                raise ValueError("다운로드가 중간에 끊겼습니다. 다시 시도해 주세요.")
+            self._download_file(self.asset["browser_download_url"], zip_path,
+                                self.asset.get("size") or 0)
             src = self._extract(zip_path, extracted)
             self._sanitize(src)
             if not any((src / name).exists() for name in
@@ -8857,11 +9467,39 @@ class Updater:
             self._set(state="error", error=str(e),
                       message=f"업데이트 실패: {e}")
 
+    def _download_macos(self, work):
+        """맥 .app: .zip(.app 꾸러미) 또는 .dmg 를 받아 두고 재시작 때 꾸러미를 교체한다.
+
+        zip 은 Python zipfile 로 풀지 않는다(심볼릭 링크·실행 권한이 사라짐).
+        업데이터 스크립트가 ditto/hdiutil 로 꺼내고 codesign(ad-hoc) 후 꾸러미를
+        통째로 바꾼다. 설정·플레이리스트는 ~/Library/Application Support 에 있어
+        꾸러미를 바꿔도 그대로 남는다.
+        """
+        name = str((self.asset or {}).get("name") or "").lower()
+        is_dmg = name.endswith(".dmg")
+        archive = work / ("update.dmg" if is_dmg else "update.zip")
+        self._download_file(self.asset["browser_download_url"], archive,
+                            self.asset.get("size") or 0)
+        if is_dmg:
+            if not is_dmg_file(archive):
+                raise ValueError("받은 파일이 올바른 .dmg 가 아닙니다. 다시 시도해 주세요.")
+        else:
+            with zipfile.ZipFile(archive) as z:
+                infos = z.infolist()
+            _validate_zip_infos(infos)
+            names = [i.filename.replace("\\", "/") for i in infos]
+            if not any(".app/Contents/MacOS/" in n for n in names):
+                raise ValueError("받은 zip 안에 Play-Recoder.app 이 없습니다. 다시 시도해 주세요.")
+        self._set(archive=str(archive))
+        script = self._write_updater_script(work, archive, os_name="darwin")
+        self._set(state="ready", progress=100, script=script,
+                  message=(f"v{self.latest} 다운로드 완료. "
+                           "재시작하면 앱(.app)을 새 버전으로 교체합니다."))
+
     def _extract(self, zip_path, dest):
         with zipfile.ZipFile(zip_path) as z:
             infos = z.infolist()
-            if len(infos) > 5000 or sum(i.file_size for i in infos) > 2_000_000_000:
-                raise ValueError("zip이 너무 큽니다.")
+            _validate_zip_infos(infos)
             dest_resolved = dest.resolve()
             for info in infos:
                 target = (dest / info.filename).resolve()
@@ -8901,12 +9539,109 @@ class Updater:
             return [str(Path(sys.executable).resolve())]
         return [sys.executable, str(self.base / "server.py"), "--no-browser"]
 
+    def _mac_app_updater_script(self, work, archive, result):
+        """macOS .app 교체용 sh 스크립트 내용."""
+        app = self.app_bundle_path()
+        pid = os.getpid()
+        log = work / "update.log"
+        return f"""#!/bin/sh
+# Play-Recoder macOS 앱(.app) 교체 스크립트 — v{self.latest}
+LOG={_shq(log)}
+RESULT={_shq(result)}
+ARCHIVE={_shq(archive)}
+WORK={_shq(work)}
+APP={_shq(app)}
+PID={pid}
+log() {{ echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" >> "$LOG"; }}
+log "update start (old pid $PID)"
+# 1) 옛 앱이 완전히 꺼질 때까지 최대 15초 기다린다 (그래도 살아 있으면 강제 종료)
+i=0
+while kill -0 "$PID" 2>/dev/null && [ "$(ps -o stat= -p "$PID" 2>/dev/null | cut -c1)" != "Z" ] && [ $i -lt 30 ]; do
+  sleep 0.5
+  i=$((i+1))
+done
+if kill -0 "$PID" 2>/dev/null; then
+  log "old process $PID still alive -> kill -9"
+  kill -9 "$PID" 2>/dev/null
+  sleep 1
+fi
+STAGE="$WORK/stage"
+rm -rf "$STAGE" "$WORK/unpacked" "$WORK/mnt"
+mkdir -p "$STAGE"
+# 2) 받아 둔 .zip/.dmg 에서 새 Play-Recoder.app 을 꺼낸다
+if [ -f "$ARCHIVE" ]; then
+  case "$ARCHIVE" in
+    *.dmg)
+      mkdir -p "$WORK/mnt"
+      if hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$WORK/mnt" "$ARCHIVE" >> "$LOG" 2>&1; then
+        CAND=$(find "$WORK/mnt" -maxdepth 2 -name '*.app' -type d | head -1)
+        if [ -n "$CAND" ]; then ditto "$CAND" "$STAGE/Play-Recoder.app" >> "$LOG" 2>&1; fi
+        hdiutil detach "$WORK/mnt" -force >> "$LOG" 2>&1
+      else
+        log "hdiutil attach failed"
+      fi
+      ;;
+    *)
+      if ditto -x -k "$ARCHIVE" "$WORK/unpacked" >> "$LOG" 2>&1 || unzip -q -o "$ARCHIVE" -d "$WORK/unpacked" >> "$LOG" 2>&1; then
+        CAND=$(find "$WORK/unpacked" -maxdepth 3 -name '*.app' -type d | head -1)
+        if [ -n "$CAND" ]; then ditto "$CAND" "$STAGE/Play-Recoder.app" >> "$LOG" 2>&1; fi
+      else
+        log "unpack failed"
+      fi
+      ;;
+  esac
+fi
+NEW="$STAGE/Play-Recoder.app"
+# 3) 새 앱이 올바른지 확인하고 격리 속성 제거 + 임시 서명(ad-hoc)
+if [ -d "$NEW" ] && [ -x "$NEW/Contents/MacOS/Play-Recoder" ]; then
+  xattr -dr com.apple.quarantine "$NEW" >> "$LOG" 2>&1
+  codesign --force --deep --sign - "$NEW" >> "$LOG" 2>&1
+  OLD="$APP.old"
+  rm -rf "$OLD" "$APP.new"
+  # 4) 꾸러미를 통째로 교체한다 (실패하면 옛 앱을 되돌린다)
+  if mv "$APP" "$OLD" >> "$LOG" 2>&1; then
+    if ditto "$NEW" "$APP" >> "$LOG" 2>&1 || cp -R "$NEW" "$APP" >> "$LOG" 2>&1; then
+      rm -rf "$OLD"
+      echo "ok v{self.latest}" > "$RESULT"
+      log "replaced $APP"
+    else
+      log "copy new app failed -> restore old"
+      rm -rf "$APP"
+      mv "$OLD" "$APP" >> "$LOG" 2>&1
+      echo "fail copy" > "$RESULT"
+    fi
+  else
+    log "move old app failed (permission?)"
+    echo "fail permission" > "$RESULT"
+  fi
+else
+  log "new app bundle missing or invalid"
+  echo "fail invalid" > "$RESULT"
+fi
+# 5) 새 버전(또는 되살린 옛 버전)을 다시 켠다
+if [ -d "$APP" ]; then
+  if ! open -n "$APP" >> "$LOG" 2>&1; then
+    nohup "$APP/Contents/MacOS/Play-Recoder" >> "$LOG" 2>&1 &
+  fi
+  log "relaunch requested"
+fi
+rm -rf "$STAGE" "$WORK/unpacked"
+"""
+
     def _write_updater_script(self, work, src, os_name=None):
         pid = os.getpid()
         log = work / "update.log"
         result = self.base / ".update-result.txt"
         cmd = self._relaunch_cmd()
-        if (os_name or os.name) == "nt":
+        plat = os_name or ("nt" if os.name == "nt" else self.platform)
+        if plat == "darwin" and self.frozen:
+            script = work / "apply-update.sh"
+            result = self.work_root / ".update-result.txt"
+            script.write_text(self._mac_app_updater_script(work, src, result),
+                              encoding="utf-8")
+            script.chmod(0o755)
+            return script
+        if plat == "nt":
             script = work / "apply-update.ps1"
             def q(x):
                 return "'" + str(x).replace("'", "''") + "'"

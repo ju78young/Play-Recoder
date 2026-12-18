@@ -2026,7 +2026,10 @@
         <h2>🔌 덱링크 포트 배정 · PGM/PVW 스위처</h2>
         <div class="note">Duo 2 4포트 기준입니다. <b>포트마다 역할을 내맘대로 바꿀 수 있습니다.</b>
           예: 1 입력 · 2 출력(PGM) · 3 패스스루 · 4 사용 안 함. 4번을 패스스루로 바꾸는 것도 됩니다.
-          패스스루는 입력 포트의 신호를 그대로 내보냅니다. PGM·패스스루·PVW·모니터 역할은 각각 한 포트에만 배정하세요.</div>
+          패스스루는 입력 포트의 신호를 그대로 내보냅니다. PGM·패스스루·PVW·모니터 역할은 각각 한 포트에만 배정하세요.
+          UltraStudio 4K Mini(입력+출력 동시)·UltraStudio Mini Recorder/Monitor(1포트) 같은 장치는 위 장치 목록에서
+          입출력 방향을 보고 자동으로 배정합니다.</div>
+        <div class="note" id="portDeviceInfo"></div>
         <label class="f">1번 포트 · 역할 / 장치</label>
         <select id="portRole1"></select><select id="portDev1"></select>
         <label class="f">2번 포트 · 역할 / 장치</label>
@@ -2038,12 +2041,16 @@
         <label class="f">녹화 CH1 입력 (선택 · 입력 포트가 2개면 두 번째 입력 사용)</label>
         <select id="portRecordIn"></select>
         <div class="note">녹화 입력과 출력에 같은 장치가 배정되면 <b>녹화를 끄지 않고
-          화면에 경고만</b> 표시합니다 (한 포트를 입력과 출력에 동시에 쓸 수는 없습니다).</div>
+          화면에 경고만</b> 표시합니다 (한 포트를 입력과 출력에 동시에 쓸 수는 없습니다).
+          단, UltraStudio 4K Mini 처럼 입력 1·출력 1을 동시에 쓰는 풀듀플렉스 장치는
+          같은 장치로 PGM 출력과 녹화 입력을 함께 쓸 수 있습니다.</div>
         <label class="f">1번 · SDI 출력 규격 (방송 표준)</label>
         <select id="progStandard">
           <option value="1080i59.94">1080i59.94 (방송 표준 · 1080i TFF)</option>
           <option value="1080p29.97">1080p29.97</option>
+          <option value="1080p59.94">1080p59.94 (3G-SDI)</option>
           <option value="720p59.94">720p59.94</option>
+          <option value="2160p29.97">2160p29.97 (4K UHD · 12G-SDI)</option>
         </select>
         <div class="note">모든 클립을 이 규격(1920×1080i59.94 · uyvy422 · 48kHz)으로 맞춰
           내보냅니다. 바꾼 규격은 송출을 껐다 켜면 적용됩니다.</div>
@@ -4237,14 +4244,22 @@ drop.addEventListener("drop", e => {
 
 /* 녹화 */
 let recording = { 1:false, 2:false };
-async function loadDevices(){
-  const r = await fetch("/api/decklink/devices");
+/* 덱링크 장치 이름 옆에 입력 전용/출력 전용/입력+출력 동시 사용(풀 듀플렉스) 표시.
+   UltraStudio Mini Recorder·Mini Monitor·UltraStudio 4K Mini처럼 1포트 장치도
+   한눈에 구분되게 서버(/api/decklink/devices)의 device_info 를 쓴다. */
+function deviceCapsLabel(d, name){
+  const info = (d && d.device_info) || [];
+  const it = info.find(x => x.name === name);
+  return it && it.label ? name + " · " + it.label : name;
+}
+async function loadDevices(force){
+  const r = await fetch("/api/decklink/devices" + (force ? "?refresh=1" : ""));
   const d = await r.json();
   ["device1","device2"].forEach(id => {
     const sel = $(id); const prev = sel.value; sel.innerHTML = "";
     d.devices.forEach(name => {
       const o = document.createElement("option");
-      o.value = name; o.textContent = name; sel.appendChild(o);
+      o.value = name; o.textContent = deviceCapsLabel(d, name); sel.appendChild(o);
     });
     if (!d.devices.length) {
       const none = document.createElement("option");
@@ -4259,7 +4274,7 @@ async function loadDevices(){
     none.value = ""; none.textContent = "(사용 안 함)"; s.appendChild(none);
     d.devices.forEach(name => {
       const o = document.createElement("option");
-      o.value = name; o.textContent = name; s.appendChild(o);
+      o.value = name; o.textContent = deviceCapsLabel(d, name); s.appendChild(o);
     });
     const t = document.createElement("option");
     t.value = "__test__"; t.textContent = "테스트 (하드웨어 없이 확인)";
@@ -4267,11 +4282,16 @@ async function loadDevices(){
     if (prev) s.value = prev;
   });
   loadPorts(d);
-  $("deviceNote").innerHTML = d.note
-    ? '<span class="warn">' + d.note + "</span>" : "";
+  const info = d.device_info || [];
+  let nhtml = d.note ? '<span class="warn">' + escHtml(d.note) + "</span>" : "";
+  if (info.length) {
+    if (nhtml) nhtml += "<br>";
+    nhtml += info.map(x => escHtml(x.name) + " — " + escHtml(x.label)).join("<br>");
+  }
+  $("deviceNote").innerHTML = nhtml;
   loadNdi();
 }
-$("btnDevices").onclick = loadDevices;
+$("btnDevices").onclick = () => loadDevices(true);
 
 /* 채널별 입력 소스 (OBS식 소스 선택) */
 const SRC_LABELS = { decklink:"덱링크", ndi:"NDI", url:"인터넷 주소", test:"테스트 신호" };
@@ -5020,16 +5040,26 @@ function renderDeviceReport(d){
   let h = "";
   h += devRow("ffmpeg", escHtml(f.version || "") + '<br>'
       + escHtml(f.path || "") + (f.custom ? ' <b>(직접 지정)</b>' : ' (앱 기본)'));
+  const dlist = (dl.device_info || []).map(x => escHtml(x.name) + " — " + escHtml(x.label)).join("<br>");
   h += devRow("덱링크 입력", ys(dl.input) + (dl.devices && dl.devices.length
       ? ' · ' + escHtml(dl.devices.join(", ")) : ""));
   h += devRow("덱링크 출력", ys(dl.output));
+  if (dl.device_info && dl.device_info.length)
+    h += devRow("장치 · 입출력", dlist);
+  if (dl.auto_roles && Object.keys(dl.auto_roles).filter(k => k !== "full_duplex").length) {
+    const ar = dl.auto_roles;
+    h += devRow("자동 배정", "PGM " + escHtml(ar.pgm_out || "-") + " · 녹화 입력 " + escHtml(ar.rec_in || "-")
+        + (ar.full_duplex ? " · 입력+출력 동시 사용(물리 PVW 출력 없음)" : ""));
+  }
   h += devRow("드라이버", dl.driver === true ? '<span class="ok">Desktop Video 설치됨</span>'
       : dl.driver === false ? '<span class="bad">설치 안 됨</span>'
-      : "확인 불가 (윈도우에서만 확인)");
+      : "확인 불가 (윈도우·맥에서 확인)");
   h += devRow("NDI", '<span class="bad">지원 안 됨</span> — ' + escHtml(nd.note || ""));
   h += devRow("포트", (p.decklink_ports || []).map(e => e.port + "번 " + e.role + " " + escHtml(e.device || "미배정")).join(" · "));
   h += devRow("GPU", escHtml(g.auto || "") + " "
       + Object.keys(g.available || {}).filter(k => g.available[k]).join(", "));
+  if (d.notes && d.notes.length)
+    h += '<div class="note">' + d.notes.map(escHtml).join("<br>") + "</div>";
   if (d.problems && d.problems.length)
     h += '<div class="warnbox">' + d.problems.map(escHtml).join("<br>") + "</div>";
   else h += '<div class="okbox">녹화·송출에 필요한 것이 모두 준비됐습니다.</div>';
@@ -5628,13 +5658,34 @@ async function loadPorts(deviceInfo){
   const r = await fetch("/api/settings");
   const d = await r.json();
   const devs = (deviceInfo && deviceInfo.devices) || [];
+  const auto = (deviceInfo && deviceInfo.auto_roles) || {};
   const pick = i => devs[i] || "";
+  /* 1포트 UltraStudio(4K Mini=입출력 동시, Mini Recorder=입력 전용,
+     Mini Monitor=출력 전용)는 서버가 정한 auto_roles 를 기본값으로 쓴다.
+     Duo 2 4포트처럼 auto_roles 가 비어 있으면 예전처럼 포트 번호 순서. */
+  const autoKeys = Object.keys(auto).filter(k => k !== "full_duplex");
+  const defaultPortDev = (n, role) => autoKeys.length ? (auto[role] || "") : pick(n - 1);
   const ports = d.decklink_ports || [];
   [1,2,3,4].forEach(n => {
     const e = ports.find(x => x.port === n) || {};
     if ($("portRole" + n)) $("portRole" + n).value = e.role || "none";
-    if ($("portDev" + n)) $("portDev" + n).value = e.device || pick(n - 1);
+    if ($("portDev" + n)) $("portDev" + n).value = e.device ||
+      defaultPortDev(n, $("portRole" + n) ? $("portRole" + n).value : "none");
   });
+  if ($("portDeviceInfo")) {
+    const info = (deviceInfo && deviceInfo.device_info) || [];
+    let lines = [];
+    if (auto.full_duplex) {
+      lines.push("입력 1·출력 1 동시 사용(풀 듀플렉스) 장치: PGM 출력과 녹화 입력을 같은 장치로 자동 배정합니다. 물리 PVW 출력은 없고 화면 PVW 미리보기로 동작합니다.");
+    } else if (autoKeys.length) {
+      lines.push(info.map(x => x.name + " — " + x.label).join(" · "));
+    } else if (info.length && info.every(x => x.input && !x.output)) {
+      lines.push("입력 전용 장치입니다. SDI PGM 출력 없이 화면 미리보기로 재생·녹화합니다.");
+    } else if (info.length && info.every(x => x.output && !x.input)) {
+      lines.push("출력 전용 장치입니다. PGM 송출과 파일 재생만 사용합니다.");
+    }
+    $("portDeviceInfo").textContent = lines.join(" ");
+  }
   $("portRecordIn").value = d.port_record_in || "";
   $("monitorSource").value = d.monitor_source || "program";
   if ($("progStandard")) $("progStandard").value = d.program_standard || "1080i59.94";

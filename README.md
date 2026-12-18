@@ -7,6 +7,18 @@ VCR 개념의 동영상 플레이리스트 플레이어 + 덱링크 녹화 프�
 
 ## 기능
 
+### v2.2.7 — macOS(.app/.dmg) 지원 · UltraStudio 4K Mini / 1포트 DeckLink 자동 배정 · 1080p59.94·2160p29.97 규격
+- **macOS Apple Silicon `.app`/`.dmg`** 빌드·실행: 데이터는 `~/Library/Application Support/Play-Recoder`,
+  인코더는 `h264_videotoolbox` 우선 → `libx264` 폴백, 자동 업데이트는 `.app` 꾸러미를 통째로 교체합니다.
+  (`.dmg`는 처음 설치용, `Play-Recoder-macos-arm64.zip`은 앱 안 자동 업데이트용)
+- **UltraStudio 4K Mini**(12G-SDI 입력 1 + 출력 1 동시, 풀듀플렉스)는 PGM 출력과 녹화 입력을 같은 장치로
+  자동 배정(`-duplex_mode full`), **UltraStudio Mini Recorder**(입력 전용)·**UltraStudio Mini Monitor**(출력 전용)는 1포트에 맞게 자동 배정합니다.
+  설정·장치 목록에서 장치마다 **입력 전용 / 출력 전용 / 입력+출력 동시(풀 듀플렉스)** 표시를 보여 줍니다.
+  DeckLink Duo 2 4포트 배정은 그대로입니다. 맥 설치·장치 안내: [docs/MACOS_SETUP.md](docs/MACOS_SETUP.md)
+- SDI 출력 규격에 **1080p59.94**(3G-SDI) · **2160p29.97**(4K UHD · 12G-SDI)을 추가했습니다(기본은 1080i59.94).
+- 앱에 `--version` / `--self-check`를 넣어 창 없이 묶인 경로·화면 파일·ffmpeg·쓰기 가능 여부를 점검합니다.
+- macOS 빌드 파일: `Play-Recoder-mac.spec`, `scripts/build_macos.sh`, `.github/workflows/build-macos.yml`(같은 내용 `drafts/build-macos.yml`), 설치 안내 `docs/MACOS_SETUP.md`.
+
 ### v2.2.6 — 수동 넘김 ON + Hold에서 [다음]은 스탠바이만 · PGM/PVW 높이
 - **수동 넘김 ON + 전체 Hold** 상태에서 **⏭ 다음** 버튼을 누르면 다음 아이템이 **스탠바이(첫 화면 대기)까지만** 넘어가고 바로 재생되지 않습니다. 재생은 **스페이스바(▶ 재생)**를 눌러야 시작합니다. 예전에는 송출 중 다음 버튼이 PVW를 TAKE해 바로 재생해 버렸습니다. 스트림덱 다음 아이템 버튼도 같습니다.
 - 연속 항목과 수동 넘김 OFF에서는 평소대로 다음으로 바로 넘어가 재생됩니다.
@@ -229,6 +241,16 @@ VCR 개념의 동영상 플레이리스트 플레이어 + 덱링크 녹화 프�
 - 모니터 화면은 재생 화면 또는 녹화 입력(들어오는 신호) 중 선택
   (녹화와 같은 입력 동시 열기는 카드·드라이버에 따라 실기 확인 필요)
 
+### 1포트 장치 · UltraStudio 4K Mini / Mini Recorder·Mini Monitor (macOS 지원)
+- 장치마다 **입력 가능 / 출력 가능**을 구분해 보여 주고, 1포트 장치는 역할을 자동 배정합니다.
+  - **UltraStudio 4K Mini** (Thunderbolt 3, 12G-SDI 입력 1 + 출력 1 동시): PGM 출력과 녹화 입력을
+    같은 장치로 자동 배정(풀듀플렉스, `-duplex_mode full`). 물리 PVW 출력 없이 화면 PVW 미리보기 사용.
+  - **UltraStudio Mini Recorder** 등 입력 전용: 녹화 입력에 자동 배정. 출력 없이 화면 미리보기(PGM)로 재생·녹화.
+  - **UltraStudio Mini Monitor** 등 출력 전용: PGM 출력에 자동 배정. PVW 는 화면 미리보기.
+  - **DeckLink Duo 2 4포트**는 기존 배정(1 PGM · 2 입력 · 3 패스스루 · 4 예비) 그대로입니다.
+- SDI 출력 규격에 **1080p59.94**(3G-SDI)와 **2160p29.97**(4K UHD · 12G-SDI)을 추가했습니다(기본은 1080i59.94).
+- 맥 설치는 **[docs/MACOS_SETUP.md](docs/MACOS_SETUP.md)** 를 보세요 (Desktop Video, 덱링크 ffmpeg, .app/.dmg, 맥 자동 업데이트).
+
 ### 구글 드라이브 자동 업로드
 - 녹화 파일을 로컬에 저장한 뒤 드라이브로 자동 업로드 (설정에서 켜고 끄기)
 - 인증은 **rclone**에 맡깁니다. 자격증명은 코드에 없습니다.
@@ -278,7 +300,8 @@ Blackmagic Desktop Video 드라이버 필요)
   바로가기가 자동으로 생깁니다 (지우면 다시 만들지 않습니다).
   이미 실행 중일 때 다시 실행하면 기존 화면이 열립니다.
 - 윈도우(소스): `run.bat` 더블클릭
-- 맥: `run.command` 더블클릭 (처음엔 우클릭 → 열기)
+- 맥: `Play-Recoder-<버전>-macOS-arm64.dmg` → `Play-Recoder.app` 을 Applications 로 끌어놓기 (처음엔 우클릭 → 열기).
+  소스로 직접 돌릴 때는 `run.command` 더블클릭. 데이터 폴더는 `~/Library/Application Support/Play-Recoder`.
 - 직접: `python3 server.py` → 브라우저가 자동으로 열립니다 (포트 8090)
 - 브라우저가 안 열리면 `http://127.0.0.1:8090/` 를 직접 여세요.
 
@@ -291,6 +314,9 @@ ffmpeg를 앱 폴더에 같이 두면 그걸 먼저 씁니다 (`ffmpeg.exe` / `f
 (비자유 코드라 재배포 불가 → 릴리즈에 포함하지 않습니다). 설치 순서·빌드 명령·테스트 신호로
 단자 확인하는 방법은 **[docs/DECKLINK_SETUP.md](docs/DECKLINK_SETUP.md)**,
 실기 점검표는 **[docs/DECKLINK_CHECKLIST.md](docs/DECKLINK_CHECKLIST.md)** 에 있습니다.
+
+맥은 **[docs/MACOS_SETUP.md](docs/MACOS_SETUP.md)** 에 Desktop Video·덱링크 ffmpeg(Homebrew `ffmpegdecklink` 의
+`ffmpeg-dl` 등)·UltraStudio 4K Mini / Mini Recorder·Mini Monitor 자동 배정을 정리해 두었습니다.
 
 NDI 입력은 FFmpeg 4.2(2019년)에서 제거되어 **지원하지 않습니다**(화면에 "지원 안 됨"으로 표시).
 
@@ -308,9 +334,20 @@ pyinstaller --onefile --name Play-Recoder --icon icon.ico --add-data "static;sta
 맥은 `--add-data "static:static"` 으로 바꿉니다.
 ffmpeg.exe와 rclone.exe를 exe 옆에 같이 배포하면 됩니다.
 
+### macOS(.app/.dmg) 빌드
+- `Play-Recoder-mac.spec` — PyInstaller macOS 전용 설정(.app, Apple Silicon arm64, 아이콘 `Play-Recoder.icns`)
+- `scripts/build_macos.sh` — 맥에서 로컬 빌드(.app + ad-hoc 서명 + .dmg + 업데이트용 zip)
+- `.github/workflows/build-macos.yml` (내용 같은 `drafts/build-macos.yml`) — GitHub Actions macos-15 빌드:
+  ffmpeg·ffprobe arm64 정적 빌드 내려받기(일반 재생용, 덱링크는 사용자 ffmpeg) → `Play-Recoder.app` →
+  `Play-Recoder-<버전>-macOS-arm64.dmg` + `Play-Recoder-macos-arm64.zip`(맥 자동 업데이트용).
+  앱 토큰에 workflows 권한이 없으면 `drafts/build-macos.yml` 을 GitHub 웹에서 새 파일로 올리세요.
+- 앱에는 `--version` / `--self-check` 가 있어 창 없이 묶인 경로·화면 파일·ffmpeg·쓰기 가능 여부를 JSON 으로 확인합니다.
+
 ## 구조
 
 - `server.py` — 서버 본체 (표준 라이브러리만 사용)
 - `static/index.html` — 화면 (재생/녹화/하이퍼덱/설정 탭, VCR 조작부)
 - `tests/test_server.py` — 자동 시험
-- 실행 중 생기는 것: `settings.json`, `playlists/`, `uploads/`, `recordings/`
+- `Play-Recoder-mac.spec`, `scripts/build_macos.sh`, `.github/workflows/build-macos.yml`, `drafts/build-macos.yml` — macOS 빌드
+- `docs/MACOS_SETUP.md` — 맥 설치·UltraStudio 4K Mini/1포트 장치 안내
+- 실행 중 생기는 것: `settings.json`, `playlists/`, `uploads/`, `recordings/` (맥 .app 은 `~/Library/Application Support/Play-Recoder`)

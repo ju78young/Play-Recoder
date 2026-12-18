@@ -814,9 +814,9 @@ def _index_html():
     return (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
 
 
-def test_app_version_is_2_2_6():
-    assert server.APP_VERSION == "2.2.6"
-    assert 'PLAYRECODER_VERSION", "2.2.6"' in (
+def test_app_version_is_2_2_7():
+    assert server.APP_VERSION == "2.2.7"
+    assert 'PLAYRECODER_VERSION", "2.2.7"' in (
         Path(server.BASE) / "server.py").read_text(encoding="utf-8")
 
 
@@ -5029,3 +5029,563 @@ def test_v226_manual_waiting_header_keeps_pgm_pvw_height():
     # 영상 박스 자체는 v2.2.5대로 같은 16:9
     assert "#panePgm #playVideoBox{height:auto;aspect-ratio:16/9" in html
     assert "#panePvw .pvwbox{height:auto;aspect-ratio:16/9}" in html
+
+
+# ==========================================================================
+# macOS(.app) 지원 + UltraStudio 4K Mini / UltraStudio Mini Recorder·Monitor (1포트)
+# ==========================================================================
+
+def test_mac_paths_ffmpeg_search_and_custom_ffmpeg_dl(monkeypatch):
+    """맥 .app 경로·데이터 폴더·ffmpeg 탐색 순서(bundle → Homebrew → PATH)."""
+    assert server._tool_exe_names("ffmpeg", "darwin") == ["ffmpeg", "ffmpeg-dl"]
+    assert server._tool_exe_names("ffmpeg", "win32") == ["ffmpeg.exe"]
+    base = Path("/Applications/Play-Recoder.app/Contents/MacOS")
+    mp = Path("/Applications/Play-Recoder.app/Contents/Frameworks")
+    paths = server._ffmpeg_candidate_paths("ffmpeg", "darwin", base, mp)
+    s = [str(p) for p in paths]
+    assert s[0] == str(mp / "bin" / "ffmpeg")
+    res = "/Applications/Play-Recoder.app/Contents/Resources/bin/ffmpeg"
+    assert res in s and str(mp / "bin" / "ffmpeg-dl") in s
+    i_res = s.index(res)
+    i_hb = s.index("/opt/homebrew/bin/ffmpeg")
+    i_ul = s.index("/usr/local/bin/ffmpeg")
+    assert i_res < i_hb < i_ul
+    assert "/opt/homebrew/opt/ffmpegdecklink/bin/ffmpeg-dl" in s
+    # 윈도우 후보 순서는 예전 그대로
+    w = [str(p).replace("\\", "/") for p in
+         server._ffmpeg_candidate_paths("ffmpeg", "win32", Path("C:/app"), None)]
+    assert w == ["C:/app/ffmpeg.exe", "C:/app/ffmpeg/ffmpeg.exe"]
+
+    # 맥 .app 은 쓰기 폴더를 사용자 폴더로, 윈도우 exe 는 앱 옆 그대로
+    assert server.writable_dir("darwin", True, data_dir="/tmp/data",
+                               base="/tmp/base") == Path("/tmp/data")
+    assert server.writable_dir("win32", True, data_dir="/tmp/data",
+                               base="/tmp/base") == Path("/tmp/base")
+    assert server.writable_dir("darwin", False, data_dir="/tmp/data",
+                               base="/tmp/base") == Path("/tmp/base")
+
+    # 설정의 ffmpeg 경로가 ffmpeg-dl 폴더/파일이어도 짝(ffprobe-dl)을 찾는다
+    old_file = server.SETTINGS_FILE
+    with tempfile.TemporaryDirectory() as d:
+        server.SETTINGS_FILE = Path(d) / "settings.json"
+        try:
+            exe = Path(d) / "ffmpeg-dl"; exe.write_text("", encoding="utf-8")
+            probe = Path(d) / "ffprobe-dl"; probe.write_text("", encoding="utf-8")
+            server.save_settings({"ffmpeg_path": str(d)})
+            assert server._custom_tool("ffmpeg", "darwin") == str(exe)
+            assert server._custom_tool("ffprobe", "darwin") == str(probe)
+            server.save_settings({"ffmpeg_path": str(exe)})
+            assert server._custom_tool("ffmpeg", "darwin") == str(exe)
+            assert server._custom_tool("ffprobe", "darwin") == str(probe)
+        finally:
+            server.SETTINGS_FILE = old_file
+
+    # 후보 중 decklink 이 들어 있는 빌드를 먼저 고르고, 없으면 첫 번째를 쓴다
+    with tempfile.TemporaryDirectory() as d:
+        bundle = Path(d) / "bundle" / "ffmpeg"; bundle.parent.mkdir(parents=True)
+        brew = Path(d) / "brew" / "ffmpeg"; brew.parent.mkdir(parents=True)
+        dl = brew.parent / "ffmpeg-dl"
+        for p in (bundle, brew, dl):
+            p.write_text("", encoding="utf-8")
+        monkeypatch.setattr(server, "_ffmpeg_candidate_paths",
+                            lambda name, platform=None, base=None, meipass=None:
+                            [bundle, brew, dl])
+        monkeypatch.setattr(server, "_has_decklink_build", lambda p: str(p) == str(dl))
+        monkeypatch.setattr(server.shutil, "which", lambda n: None)
+        assert server._find_ffmpeg_macos("ffmpeg") == str(dl)
+        monkeypatch.setattr(server, "_has_decklink_build", lambda p: False)
+        assert server._find_ffmpeg_macos("ffmpeg") == str(bundle)
+        probe_dl = brew.parent / "ffprobe-dl"; probe_dl.write_text("", encoding="utf-8")
+        old_ff = server.FFMPEG
+        server.FFMPEG = str(dl)
+        try:
+            monkeypatch.setattr(server, "_ffmpeg_candidate_paths",
+                                lambda name, platform=None, base=None, meipass=None:
+                                [probe_dl])
+            assert server._find_ffmpeg_macos("ffprobe") == str(probe_dl)
+        finally:
+            server.FFMPEG = old_ff
+
+
+def test_mac_bundle_static_writable_and_self_check(monkeypatch):
+    """맥 .app 꾸러미 안의 static(Resources) 찾기 · --self-check 정보."""
+    root = Path(server.BASE)
+    info = server.self_check_info()
+    assert info["version"] == server.APP_VERSION
+    assert "static_index" in info and "writable" in info and "data_dir" in info
+    src = (root / "server.py").read_text(encoding="utf-8")
+    assert '"--self-check" in sys.argv' in src and '"--version" in sys.argv' in src
+    with tempfile.TemporaryDirectory() as d:
+        macos = Path(d) / "Play-Recoder.app" / "Contents" / "MacOS"
+        res_static = Path(d) / "Play-Recoder.app" / "Contents" / "Resources" / "static"
+        res_static.mkdir(parents=True)
+        (res_static / "index.html").write_text("<html></html>", encoding="utf-8")
+        macos.mkdir(parents=True)
+        monkeypatch.setattr(server, "BASE", macos)
+        monkeypatch.delattr(sys, "_MEIPASS", raising=False)
+        assert server._resolve_static_dir() == res_static
+
+
+def test_mac_desktop_video_driver_detection(monkeypatch):
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "Blackmagic Design"; p.mkdir()
+        assert server.desktop_video_installed(platform="darwin", roots=[p]) is True
+        assert server.desktop_video_installed(
+            platform="darwin", roots=[Path(d) / "none"]) is False
+    assert server.desktop_video_installed(platform="linux", roots=[]) is None
+
+
+def test_mac_videotoolbox_first_then_libx264(monkeypatch):
+    """맥은 h264_videotoolbox 우선 → libx264 폴백 (윈도우는 NVENC/QSV 유지)."""
+    assert server.gpu_auto_order("darwin") == ["videotoolbox"]
+    assert server.gpu_auto_order("win32")[0] == "nvenc"
+    assert server.preview_encoder_order("darwin") == ("h264_videotoolbox", "libx264")
+    assert server.preview_encoder_order("win32")[0] == "h264_nvenc"
+    vt = {"available": {"nvenc": False, "qsv": False, "videotoolbox": True},
+          "available_h265": {"nvenc": False, "qsv": False, "videotoolbox": True},
+          "auto": "videotoolbox"}
+    monkeypatch.setattr(server, "detect_gpu", lambda: vt)
+    args, choice = server.h264_encoder_args("auto", "25M", realtime=True)
+    assert choice == "videotoolbox" and args[:2] == ["-c:v", "h264_videotoolbox"]
+    assert "-realtime" in args and "1" in args and "-allow_sw" in args
+    assert "-b:v" in args and "25M" in args
+    h265, c2 = server.h264_encoder_args("auto", "13M", realtime=False, codec="h265")
+    assert c2 == "videotoolbox" and h265[1] == "hevc_videotoolbox"
+    # videotoolbox 가 없으면 libx264 로 폴백
+    cpu = {"available": {k: False for k in vt["available"]},
+           "available_h265": {k: False for k in vt["available_h265"]},
+           "auto": "cpu"}
+    monkeypatch.setattr(server, "detect_gpu", lambda: cpu)
+    args, choice = server.h264_encoder_args("auto", "25M", realtime=True)
+    assert choice == "cpu" and args[:2] == ["-c:v", "libx264"]
+    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    assert 'h264_videotoolbox' in src and "recorder_preview" not in src  # 안내용
+    assert '"-realtime", "1", "-allow_sw", "1"' in src
+
+
+def test_decklink_parse_modern_and_legacy_lists():
+    modern = ("Auto-detected sources for decklink:\n"
+              "  46:00000000:002e0a00 [DeckLink Duo 2 (1)]\n"
+              "  46:00000000:002e0b00 [DeckLink Duo 2 (2)]\n")
+    assert server.parse_decklink_modern_devices(modern, "sources") == [
+        "DeckLink Duo 2 (1)", "DeckLink Duo 2 (2)"]
+    assert server.parse_decklink_modern_devices(
+        "Auto-detected sinks for decklink:\n", "sinks") == []
+    legacy = ("[decklink @ 0x1] Blackmagic DeckLink input devices:\n"
+              "[decklink @ 0x1] \t'DeckLink Duo 2 (1)'\n"
+              "[decklink @ 0x1] \t'UltraStudio 4K Mini'\n")
+    assert server.parse_decklink_legacy_devices(legacy) == [
+        "DeckLink Duo 2 (1)", "UltraStudio 4K Mini"]
+    numbered = "[decklink @ 0x1] 1) 'Old Card'\n[2] 'Old Card 2'\n"
+    assert server.parse_decklink_legacy_devices(numbered) == ["Old Card", "Old Card 2"]
+
+
+def _fake_decklink_detail(monkeypatch, item):
+    items = [dict(x) for x in (item if isinstance(item, list) else [item])]
+    monkeypatch.setattr(server, "decklink_devices_detail",
+                        lambda force=False: ([dict(x) for x in items], ""))
+
+
+def test_ultrastudio_4k_mini_full_duplex_auto_mapping(monkeypatch):
+    """UltraStudio 4K Mini: 입력 1 + 출력 1 동시(풀듀플렉스) 자동 배정."""
+    def fake_text(args, timeout=20):
+        if args[:1] == ["-sources"]:
+            return ("Auto-detected sources for decklink:\n"
+                    "  1:2:3 [UltraStudio 4K Mini]\n")
+        if args[:1] == ["-sinks"]:
+            return ("Auto-detected sinks for decklink:\n"
+                    "  1:2:3 [UltraStudio 4K Mini]\n")
+        return ""
+    monkeypatch.setattr(server, "_ffmpeg_text", fake_text)
+    monkeypatch.setattr(server, "decklink_input_supported", lambda: True)
+    monkeypatch.setattr(server, "decklink_output_available", lambda: True)
+    old_cache = dict(server._DECKLINK_DETAIL_CACHE)
+    try:
+        detail, note = server.decklink_devices_detail(force=True)
+        assert note == "" and len(detail) == 1
+        d = detail[0]
+        assert d["name"] == "UltraStudio 4K Mini"
+        assert d["input"] and d["output"] and d["full_duplex"]
+        assert d["kind"] == "full_duplex" and "동시" in d["label"]
+        auto = server.decklink_auto_roles(detail)
+        assert auto == {"pgm_out": "UltraStudio 4K Mini",
+                        "rec_in": "UltraStudio 4K Mini", "full_duplex": True}
+    finally:
+        server._DECKLINK_DETAIL_CACHE.clear()
+        server._DECKLINK_DETAIL_CACHE.update(old_cache)
+    item = server._decklink_detail_item("UltraStudio 4K Mini", True, True)
+    _fake_decklink_detail(monkeypatch, item)
+    assert server.default_decklink_inputs() == (
+        "UltraStudio 4K Mini", "UltraStudio 4K Mini")
+    empty = {**server.DEFAULT_SETTINGS, "decklink_ports": [
+        {"port": 1, "role": "pgm_out", "device": ""},
+        {"port": 2, "role": "rec_in", "device": ""},
+        {"port": 3, "role": "passthrough_out", "device": ""},
+        {"port": 4, "role": "none", "device": ""}]}
+    assert server.role_device(empty, "pgm_out") == "UltraStudio 4K Mini"
+    assert server.role_device(empty, "rec_in") == "UltraStudio 4K Mini"
+    assert server.role_device(empty, "pvw_out") == ""
+    assert server.role_device(empty, "passthrough_out") == ""
+    # 같은 장치로 입·출력 동시 사용 — -duplex_mode full, 같은 포트 경고 없음
+    assert server.decklink_input_args("UltraStudio 4K Mini") == [
+        "-f", "decklink", "-duplex_mode", "full", "-i", "UltraStudio 4K Mini"]
+    assert server.decklink_output_tail("UltraStudio 4K Mini") == [
+        "-f", "decklink", "-duplex_mode", "full", "UltraStudio 4K Mini"]
+    assert server.is_full_duplex_device("UltraStudio 4K Mini") is True
+    ws = server.port_warnings({"port_record_in2": "UltraStudio 4K Mini",
+                               "port_pgm_out": "UltraStudio 4K Mini",
+                               "port_record_in": "", "port_passthrough_out": "",
+                               "port_play_out": "", "port_monitor_out": ""})
+    assert not any("같은 포트" in w for w in ws)
+    assert server.record_port_warning(
+        "UltraStudio 4K Mini", {"port_pgm_out": "UltraStudio 4K Mini"}) == ""
+
+
+def test_ultrastudio_mini_recorder_and_monitor_single_port(monkeypatch):
+    """Mini Recorder(입력 전용) / Mini Monitor(출력 전용) / 둘 다 연결."""
+    old_cache = dict(server._DECKLINK_DETAIL_CACHE)
+    old_settings = server.SETTINGS_FILE
+    real_detail = server.decklink_devices_detail   # _fake_decklink_detail 로 바꾸기 전 원본
+    try:
+        # 1) Mini Recorder — 입력 전용
+        def rec_text(args, timeout=20):
+            if args[:1] == ["-sources"]:
+                return ("Auto-detected sources for decklink:\n"
+                        "  1:2:3 [UltraStudio Mini Recorder]\n")
+            if args[:1] == ["-sinks"]:
+                return "Auto-detected sinks for decklink:\n"
+            return ""
+        monkeypatch.setattr(server, "_ffmpeg_text", rec_text)
+        monkeypatch.setattr(server, "decklink_input_supported", lambda: True)
+        monkeypatch.setattr(server, "decklink_output_available", lambda: True)
+        detail, _ = real_detail(force=True)
+        assert len(detail) == 1 and detail[0]["kind"] == "input_only"
+        assert detail[0]["input"] and not detail[0]["output"]
+        auto = server.decklink_auto_roles(detail)
+        assert auto == {"rec_in": "UltraStudio Mini Recorder"}
+        assert server.default_decklink_inputs() == (
+            "UltraStudio Mini Recorder", "UltraStudio Mini Recorder")
+        _fake_decklink_detail(monkeypatch, detail[0])
+        assert server.decklink_input_args("UltraStudio Mini Recorder") == [
+            "-f", "decklink", "-i", "UltraStudio Mini Recorder"]
+        assert server.is_full_duplex_device("UltraStudio Mini Recorder") is False
+
+        # program_onair: 출력 장치가 없어도 SDI 출력 없이 화면 미리보기로 동작
+        with tempfile.TemporaryDirectory() as d:
+            server.SETTINGS_FILE = Path(d) / "settings.json"
+            class FakeOut:
+                def __init__(self):
+                    self.started = None; self.running = False; self.was_running = False
+                def start(self, dev=None, std=None):
+                    self.started = dev; self.running = True
+                    return True, "PGM SDI 출력을 켰습니다"
+                def stop(self):
+                    self.running = False; return True, "멈춤"
+                def status(self):
+                    return {"running": self.running}
+            class FakeProg:
+                def __init__(self): self.clock = False
+                def start_clock(self): self.clock = True
+                def stop_clock(self): pass
+                def _cue_pvw_async(self, force=False): pass
+                def stop(self): return True, ""
+            class FakeOutputs:
+                def ensure_watchdog(self): pass
+            fo, fp = FakeOut(), FakeProg()
+            monkeypatch.setattr(server, "PROGRAM_OUT", fo)
+            monkeypatch.setattr(server, "PVW_OUT", FakeOut())
+            monkeypatch.setattr(server, "PASSTHROUGH_OUT", FakeOut())
+            monkeypatch.setattr(server, "PROGRAM", fp)
+            monkeypatch.setattr(server, "PROGRAM_OUTPUTS", FakeOutputs())
+            ok, msg = server.program_onair(True)
+            assert ok and fo.started == "" and fp.clock
+            assert "출력 장치가 없어" in msg
+
+        # 2) Mini Monitor — 출력 전용
+        def mon_text(args, timeout=20):
+            if args[:1] == ["-sources"]:
+                return "Auto-detected sources for decklink:\n"
+            if args[:1] == ["-sinks"]:
+                return ("Auto-detected sinks for decklink:\n"
+                        "  1:2:3 [UltraStudio Mini Monitor]\n")
+            return ""
+        monkeypatch.setattr(server, "_ffmpeg_text", mon_text)
+        detail, _ = real_detail(force=True)
+        assert detail[0]["kind"] == "output_only" and detail[0]["output"]
+        _fake_decklink_detail(monkeypatch, detail[0])
+        assert server.decklink_auto_roles(detail) == {"pgm_out": "UltraStudio Mini Monitor"}
+        assert server.default_decklink_inputs() == ("", "")
+        with tempfile.TemporaryDirectory() as d:
+            server.SETTINGS_FILE = Path(d) / "settings.json"
+            fo = FakeOut()
+            monkeypatch.setattr(server, "PROGRAM_OUT", fo)
+            ok, msg = server.program_onair(True)
+            assert ok and fo.started == "UltraStudio Mini Monitor"
+            assert "출력 장치가 없어" not in msg
+
+        # 3) Recorder + Monitor 둘 다 — 입력 1(녹화) + 출력 1(PGM)
+        def both_text(args, timeout=20):
+            if args[:1] == ["-sources"]:
+                return ("Auto-detected sources for decklink:\n"
+                        "  1:2:3 [UltraStudio Mini Recorder]\n")
+            if args[:1] == ["-sinks"]:
+                return ("Auto-detected sinks for decklink:\n"
+                        "  1:2:3 [UltraStudio Mini Monitor]\n")
+            return ""
+        monkeypatch.setattr(server, "_ffmpeg_text", both_text)
+        detail, _ = real_detail(force=True)
+        assert [d["name"] for d in detail] == [
+            "UltraStudio Mini Recorder", "UltraStudio Mini Monitor"]
+        _fake_decklink_detail(monkeypatch, detail)
+        assert server.decklink_auto_roles(detail) == {
+            "pgm_out": "UltraStudio Mini Monitor",
+            "rec_in": "UltraStudio Mini Recorder"}
+        assert server.default_decklink_inputs() == (
+            "UltraStudio Mini Recorder", "UltraStudio Mini Recorder")
+        assert server.role_device(server.DEFAULT_SETTINGS, "rec_in") == "UltraStudio Mini Recorder"
+    finally:
+        server.SETTINGS_FILE = old_settings
+        server._DECKLINK_DETAIL_CACHE.clear()
+        server._DECKLINK_DETAIL_CACHE.update(old_cache)
+
+
+def test_decklink_duo2_four_ports_unchanged(monkeypatch):
+    """Duo 2 4포트는 기존 배정(1 PGM·2 입력·3 패스스루)과 경고가 그대로다."""
+    names = [f"DeckLink Duo 2 ({i})" for i in (1, 2, 3, 4)]
+    lines = "".join(f"  46:00000000:0000000{i} [{n}]\n" for i, n in enumerate(names, 1))
+    def modern(args, timeout=20):
+        if args[:1] == ["-sources"]:
+            return "Auto-detected sources for decklink:\n" + lines
+        if args[:1] == ["-sinks"]:
+            return "Auto-detected sinks for decklink:\n" + lines
+        return ""
+    old_cache = dict(server._DECKLINK_DETAIL_CACHE)
+    try:
+        monkeypatch.setattr(server, "_ffmpeg_text", modern)
+        monkeypatch.setattr(server, "decklink_input_supported", lambda: True)
+        monkeypatch.setattr(server, "decklink_output_available", lambda: True)
+        detail, _ = server.decklink_devices_detail(force=True)
+        assert [d["name"] for d in detail] == names
+        assert all(d["numbered"] and d["kind"] == "duplex" and not d["full_duplex"]
+                   for d in detail)
+        assert server.decklink_auto_roles(detail) == {}
+        assert server.default_decklink_inputs() == ("", "DeckLink Duo 2 (2)")
+        # 오래된 ffmpeg(-sources/-sinks 없음) → -list_devices 1 (입력/출력) 로 돌아간다
+        def legacy(args, timeout=20):
+            if args and args[0] == "-sources": return ""
+            if args and args[0] == "-sinks": return ""
+            if "-list_devices" in args and args[0] == "-f" and args[1] == "decklink":
+                return ("[decklink @ 0x1] Blackmagic DeckLink input devices:\n"
+                        + "".join(f"[decklink @ 0x1] \t'{n}'\n" for n in names))
+            if "-list_devices" in args and args[0] == "-f" and args[1] == "lavfi":
+                return ("[decklink @ 0x1] Blackmagic DeckLink output devices:\n"
+                        + "".join(f"[decklink @ 0x1] \t'{n}'\n" for n in names))
+            return ""
+        monkeypatch.setattr(server, "_ffmpeg_text", legacy)
+        detail2, note2 = server.decklink_devices_detail(force=True)
+        assert note2 == "" and [d["name"] for d in detail2] == names
+        assert all(d["input"] and d["output"] for d in detail2)
+    finally:
+        server._DECKLINK_DETAIL_CACHE.clear()
+        server._DECKLINK_DETAIL_CACHE.update(old_cache)
+    _fake_decklink_detail(monkeypatch, server._decklink_detail_item(names[0], True, True))
+    assert server.decklink_input_args(names[0]) == ["-f", "decklink", "-i", names[0]]
+    ws = server.port_warnings({"port_record_in2": names[0], "port_pgm_out": names[0],
+                               "port_record_in": "", "port_passthrough_out": "",
+                               "port_play_out": "", "port_monitor_out": ""})
+    assert any("같은 포트" in w for w in ws)
+
+
+def test_device_report_ultrastudio_by_capability(monkeypatch):
+    """장치 점검: UltraStudio 4K Mini 풀듀플렉스 · 입력 전용 장치 안내."""
+    old_settings = server.SETTINGS_FILE
+    old_cache = dict(server._device_report_cache)
+    with tempfile.TemporaryDirectory() as d:
+        server.SETTINGS_FILE = Path(d) / "settings.json"
+        try:
+            for name, val in (
+                    ("decklink_input_supported", lambda: True),
+                    ("decklink_output_available", lambda: True),
+                    ("ndi_available", lambda: False),
+                    ("detect_gpu", lambda: {"auto": "videotoolbox",
+                                            "available": {"videotoolbox": True}}),
+                    ("ffmpeg_version_text", lambda: "ffmpeg test"),
+                    ("desktop_video_installed", lambda: True)):
+                monkeypatch.setattr(server, name, val)
+            item = server._decklink_detail_item("UltraStudio 4K Mini", True, True)
+            _fake_decklink_detail(monkeypatch, item)
+            rep = server.device_report(force=True)
+            dl = rep["decklink"]
+            assert dl["full_duplex"] is True and dl["devices"] == ["UltraStudio 4K Mini"]
+            assert dl["auto_roles"]["pgm_out"] == "UltraStudio 4K Mini"
+            assert dl["device_info"][0]["kind"] == "full_duplex"
+            assert any("UltraStudio 4K Mini" in n for n in rep["notes"])
+            assert not rep["problems"]
+            # 입력 전용 장치만 있으면 PGM 출력 없음은 문제가 아니라 안내다
+            rec = server._decklink_detail_item("UltraStudio Mini Recorder", True, False)
+            _fake_decklink_detail(monkeypatch, rec)
+            rep2 = server.device_report(force=True)
+            assert any("출력 장치가 없습니다" in n for n in rep2["notes"])
+            assert not any("PGM 출력 포트가 비어" in p for p in rep2["problems"])
+        finally:
+            server.SETTINGS_FILE = old_settings
+            server._device_report_cache.clear()
+            server._device_report_cache.update(old_cache)
+
+
+def test_mac_program_standards_1080p59_and_4k(monkeypatch):
+    """1080p59.94 · 2160p29.97(4K UHD) 규격과 PGM/PVW 빌드 명령."""
+    p59 = server.PROGRAM_STANDARDS["1080p59.94"]
+    assert (p59["w"], p59["h"], p59["num"], p59["den"], p59["setfield"]) == (
+        1920, 1080, 60000, 1001, "prog")
+    uhd = server.PROGRAM_STANDARDS["2160p29.97"]
+    assert (uhd["w"], uhd["h"], uhd["num"], uhd["den"], uhd["setfield"]) == (
+        3840, 2160, 30000, 1001, "prog")
+    assert server.program_frame_bytes(uhd) == 3840 * 2160 * 2
+    sent = 0
+    for idx in range(600):
+        n, sent = server.audio_samples_to_send(p59, idx, sent)
+        assert n in (800, 801)
+    assert abs(sent - round(600 * 48000 * 1001 / 60000)) <= 1
+
+    item = server._decklink_detail_item("UltraStudio 4K Mini", True, True)
+    _fake_decklink_detail(monkeypatch, item)
+    out = server.ProgramOut(server.PROGRAM.bus, "PGM", "port_pgm_out")
+    out.std = uhd
+    out.audio_port = 12345
+    cmd = out.build_cmd("UltraStudio 4K Mini")
+    joined = " ".join(cmd)
+    assert "-s 3840x2160" in joined and "-r 30000/1001" in joined
+    assert "setfield=prog" in joined
+    assert cmd[-5:] == ["-f", "decklink", "-duplex_mode", "full", "UltraStudio 4K Mini"]
+
+    old_settings = server.SETTINGS_FILE
+    with tempfile.TemporaryDirectory() as d:
+        server.SETTINGS_FILE = Path(d) / "settings.json"
+        try:
+            server.save_settings({"program_standard": "2160p29.97"})
+            mon = server.MonitorOut()
+            mon.audio_port = 12345
+            mcmd = mon.build_cmd("UltraStudio 4K Mini")
+            mj = " ".join(mcmd)
+            assert "-s 3840x2160" in mj and "setfield=prog" in mj
+            assert mcmd[-5:] == ["-f", "decklink", "-duplex_mode", "full",
+                                 "UltraStudio 4K Mini"]
+        finally:
+            server.SETTINGS_FILE = old_settings
+    html = _index_html()
+    assert 'value="2160p29.97"' in html and 'value="1080p59.94"' in html
+    assert 'id="portDeviceInfo"' in html and "function deviceCapsLabel" in html
+    assert "auto_roles" in html and "입력+출력 동시 사용" in html
+
+
+def test_mac_updater_asset_pick_and_app_script(monkeypatch):
+    """맥 자동 업데이트: zip/dmg 선택, .app 꾸러미 교체 스크립트."""
+    assets = [
+        {"name": "Play-Recoder-windows.zip", "browser_download_url": "https://x/w"},
+        {"name": "Play-Recoder.exe", "browser_download_url": "https://x/e"},
+        {"name": "Play-Recoder-2.3.0-macOS-arm64.dmg",
+         "browser_download_url": "https://x/d"},
+        {"name": "Play-Recoder-macos-arm64.zip", "browser_download_url": "https://x/z"},
+    ]
+    assert server.pick_update_asset(assets, "darwin")["name"] == "Play-Recoder-macos-arm64.zip"
+    assert server.pick_update_asset(assets[:3], "darwin")["name"] == \
+        "Play-Recoder-2.3.0-macOS-arm64.dmg"
+    assert server.pick_update_asset([assets[0]], "darwin") is None
+    assert server.pick_update_asset(assets, "win32")["name"] == "Play-Recoder-windows.zip"
+    with tempfile.TemporaryDirectory() as d:
+        bad = Path(d) / "bad.dmg"; bad.write_bytes(b"x" * 600)
+        good = Path(d) / "good.dmg"; good.write_bytes(b"\0" * 600 + b"koly" + b"\0" * 508)
+        assert not server.is_dmg_file(bad) and server.is_dmg_file(good)
+        base = Path(d) / "Play-Recoder.app" / "Contents" / "MacOS"
+        base.mkdir(parents=True)
+        up = server.Updater(base=base, current="2.2.6", platform="darwin", frozen=True)
+        assert up.app_bundle_path() == (Path(d) / "Play-Recoder.app").resolve()
+        assert up.work_root == base
+        up.latest = "2.3.0"
+        work = Path(d) / ".update"; work.mkdir()
+        archive = work / "update.zip"; archive.write_bytes(b"zip")
+        script = up._write_updater_script(work, archive, os_name="darwin")
+        assert script.name == "apply-update.sh"
+        text = script.read_text(encoding="utf-8")
+        for part in ("ditto -x -k", "hdiutil attach", "hdiutil detach",
+                     "codesign --force --deep --sign -", "xattr -dr com.apple.quarantine",
+                     "kill -9", "open -n", str((Path(d) / "Play-Recoder.app").resolve()),
+                     'mv "$APP" "$OLD"', ".update-result.txt", "ok v2.3.0"):
+            assert part in text, part
+
+
+def test_mac_updater_download_zip_dmg_validation():
+    """맥 업데이터 다운로드: .app 꾸러미가 든 zip 만, .dmg 는 koly 꼬리표 확인."""
+    import io
+    import zipfile
+    with tempfile.TemporaryDirectory() as d:
+        base = Path(d) / "Play-Recoder.app" / "Contents" / "MacOS"
+        base.mkdir(parents=True)
+
+        def make_up(name, payload):
+            up = server.Updater(base=base, current="2.2.6", platform="darwin", frozen=True)
+            up.latest = "2.3.0"
+            up.asset = {"name": name, "browser_download_url": "https://x/a",
+                        "size": len(payload),
+                        "digest": "sha256:" + __import__("hashlib").sha256(payload).hexdigest()}
+            up._download_file = lambda url, dest, total_hint=0: (
+                Path(dest).write_bytes(payload), dest)[1]
+            return up
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("Play-Recoder.app/Contents/MacOS/Play-Recoder", "bin")
+        up = make_up("Play-Recoder-macos-arm64.zip", buf.getvalue())
+        up._download()
+        st = up.status()
+        assert st["state"] == "ready" and st["progress"] == 100, st
+        assert up.archive.endswith("update.zip") and Path(up.script).exists()
+
+        buf2 = io.BytesIO()
+        with zipfile.ZipFile(buf2, "w") as z:
+            z.writestr("server.py", "x")
+        up2 = make_up("Play-Recoder-macos-arm64.zip", buf2.getvalue())
+        up2._download()
+        assert up2.status()["state"] == "error"
+        assert "Play-Recoder.app" in up2.error
+
+        dmg = b"\0" * 500 + b"koly" + b"\0" * 508
+        up3 = make_up("Play-Recoder-2.3.0-macOS-arm64.dmg", dmg)
+        up3._download()
+        assert up3.status()["state"] == "ready", up3.status()
+        assert up3.archive.endswith("update.dmg")
+        assert "hdiutil attach" in Path(up3.script).read_text(encoding="utf-8")
+
+        up4 = make_up("Play-Recoder-2.3.0-macOS-arm64.dmg", b"notdmg" * 100)
+        up4._download()
+        assert up4.status()["state"] == "error"
+
+
+def test_macos_build_files_workflow_and_docs():
+    root = Path(server.BASE)
+    spec = (root / "Play-Recoder-mac.spec").read_text(encoding="utf-8")
+    for part in ("BUNDLE", 'target_arch="arm64"', "com.ju78young.play-recoder",
+                 "static", "NSLocalNetworkUsageDescription", "Play-Recoder.icns"):
+        assert part in spec, part
+    wf = (root / ".github" / "workflows" / "build-macos.yml").read_text(encoding="utf-8")
+    draft = (root / "drafts" / "build-macos.yml").read_text(encoding="utf-8")
+    assert wf.strip() == draft.strip()
+    for part in ("macos-15", "Play-Recoder-mac.spec", "hdiutil create", "hdiutil verify",
+                 "ditto -c -k --sequesterRsrc --keepParent", "Play-Recoder-macos-arm64.zip",
+                 "--self-check", "codesign --force --deep --sign -",
+                 "softprops/action-gh-release@v2", "python -m pytest tests/ -q",
+                 "ffmpeg-static"):
+        assert part in wf, part
+    sh = root / "scripts" / "build_macos.sh"
+    assert sh.is_file() and "Play-Recoder-mac.spec" in sh.read_text(encoding="utf-8")
+    doc = (root / "docs" / "MACOS_SETUP.md").read_text(encoding="utf-8")
+    for part in ("UltraStudio 4K Mini", "UltraStudio Mini Recorder",
+                 "UltraStudio Mini Monitor", "2160p29.97", "1080p59.94",
+                 "ffmpegdecklink", "Application Support/Play-Recoder",
+                 "-duplex_mode full", "build-macos.yml"):
+        assert part in doc, part
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    assert "docs/MACOS_SETUP.md" in readme and "docs/DECKLINK_SETUP.md" in readme
+    setup = (root / "docs" / "DECKLINK_SETUP.md").read_text(encoding="utf-8")
+    assert "MACOS_SETUP.md" in setup and "UltraStudio 4K Mini" in setup

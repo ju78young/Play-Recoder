@@ -103,6 +103,19 @@
 
 ---
 
+## B9. macOS · UltraStudio 4K Mini / 1포트 장치 (실기 확인)
+
+- [ ] 맥에서 Blackmagic Desktop Video 설치·재부팅 후 ⚙ 설정 › 장치 점검의 장치 목록에
+      `UltraStudio 4K Mini — 입력+출력 동시 사용 (풀 듀플렉스)` 가 보인다
+- [ ] 자동 배정 표시: PGM = UltraStudio 4K Mini, 녹화 입력 = UltraStudio 4K Mini (물리 PVW 출력 없음)
+- [ ] PGM 송출(창 없이도 유지)과 녹화를 **동시에** 켜도 오류 없이 둘 다 돈다 (`-duplex_mode full`)
+- [ ] 1080i59.94 출력 → 수신 장비가 1080i59.94(TFF)로 인식
+- [ ] 1080p59.94 · 2160p29.97 출력 → 수신 장비가 같은 규격으로 인식
+- [ ] UltraStudio Mini Recorder(입력 전용)만 있을 때: 녹화 CH1·CH2가 되고, SDI 출력 없이 화면 미리보기(PGM)로 재생된다
+- [ ] UltraStudio Mini Monitor(출력 전용)만 있을 때: PGM 송출·재생은 되고, PVW는 화면 미리보기만 된다
+- [ ] DeckLink Duo 2 4포트를 연결하면 기존 자동/수동 배정(1 PGM·2 입력·3 패스스루·4 예비)이 그대로 동작한다
+- [ ] 맥 앱 내 업데이트(.zip 또는 .dmg): 받기 → 재시작 → `.app` 교체·ad-hoc 서명·재실행 후 설정·플레이리스트 유지
+
 ## C. 알려진 한계
 
 - **NDI 미지원**: FFmpeg 4.2(2019년)에서 `libndi_newtek`가 제거되어 최신 빌드에 없습니다.

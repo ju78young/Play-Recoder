@@ -14,6 +14,7 @@ rclone
 dist/
 build/
 *.spec
+!Play-Recoder-mac.spec
 stream_key.txt
 oauth_client.json
 oauth_token.json
@@ -25,3 +26,6 @@ work/
 logs/
 *.part.mkv
 *.remux.mp4
+tools/
+Play-Recoder.icns
+.icon.iconset/
