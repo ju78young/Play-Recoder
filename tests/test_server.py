@@ -814,9 +814,9 @@ def _index_html():
     return (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
 
 
-def test_app_version_is_2_1_5():
-    assert server.APP_VERSION == "2.1.5"
-    assert 'PLAYRECODER_VERSION", "2.1.5"' in (
+def test_app_version_is_2_1_6():
+    assert server.APP_VERSION == "2.1.6"
+    assert 'PLAYRECODER_VERSION", "2.1.6"' in (
         Path(server.BASE) / "server.py").read_text(encoding="utf-8")
 
 
@@ -2328,17 +2328,15 @@ def test_v193_preview_mute_toggles_only_video_muted():
     assert "let previewMuted = false;" in html
     fn = _section(html, "function setPreviewMuted(on){", '\nif ($("btnPreviewMute"))')
     assert "previewMuted = !!on;" in fn
-    assert "video.muted = previewMuted;" in fn
-    assert '$("progPreview")' in fn and "pp.muted = previewMuted" in fn
+    # v2.1.6: 음소거는 applyPreviewAudio 한곳에서 A/B·PGM 미리보기 전부에 건다
+    assert "applyPreviewAudio();" in fn
     assert 'b.textContent = previewMuted ? "🔇 음소거" : "🔊 소리";' in fn
     for bad in ("progCmd", "fetch(", "PROGRAM", ".volume"):
         assert bad not in fn, bad
     # 재생 시작·전환·재생 중에도 토글 상태를 지킨다 (다시 false로 덮어쓰지 않는다)
-    assert "video.muted = previewMuted;" in html
-    assert "next.muted = previewMuted;" in html
-    assert "el.muted = previewMuted;" in html
     assert "video.muted = false;" not in html
     assert "next.muted = false;" not in html
+    assert "el.muted = false;" not in html
     # 버튼은 미리보기 상자 안 오른쪽 아래에 겹쳐 놓는다 (레이아웃 높이 변화 없음)
     assert "#pagePlay .videobox .prevMuteBtn{position:absolute;right:8px;bottom:8px;z-index:8;" in html
 
@@ -3723,7 +3721,7 @@ def test_v203_local_video_never_sounds_while_program_preview_plays():
     check = _section(html, "function checkProgPreview(){", "function openProgPreview(){")
     assert "if (!v.paused) { try { v.pause(); } catch(e) {} }" in check
     # 로컬 재생을 다시 시작할 때는 미리보기 소리 설정을 되살린다
-    assert 'video.muted = previewMuted; video.play();' in html
+    assert 'applyPreviewAudio(); video.play();' in html
 
 
 # --- v2.0.4 ---------------------------------------------------------------
@@ -4332,3 +4330,31 @@ def test_v212_saved_playlist_quick_buttons_top_left():
     assert 'confirm("저장 목록' in html
     assert "지금 목록은 교체됩니다" in html
 
+
+
+def test_v216_mute_silences_every_preview_audio_path():
+    """v2.1.6: 음소거해도 반대쪽 영상·미터 WebAudio 경로로 소리가 새어
+    같은 소리가 겹쳐 울리던 문제. 소리는 딱 하나만 나야 한다."""
+    html = _index_html()
+    fn = _section(html, "function applyPreviewAudio(){", "function setPreviewMuted(on){")
+    # 로컬 A/B 둘 다: 음소거·송출 중·비활성이면 무조건 음소거
+    assert "[videoA, videoB].forEach(el => {" in fn
+    assert "el.muted = previewMuted || pgmAudible || el !== video;" in fn
+    # 미터 게인도 같이 끈다 (muted가 WebAudio 경로에 안 걸릴 수 있다)
+    assert "g.gain.value = el.muted ? 0 : 1;" in fn
+    # PGM 미리보기는 송출 중일 때만 소리, 음소거면 그것도 꺼진다
+    assert "pp.muted = previewMuted || !pgmAudible;" in fn
+    # 미터는 게인을 거쳐 스피커로 보낸다 (직접 연결 금지)
+    meter = _section(html, "function ensurePlayMeter(el){", "function startMeter(){")
+    assert "const g = meterCtx.createGain();" in meter
+    assert "an.connect(g); g.connect(meterCtx.destination);" in meter
+    assert "an.connect(meterCtx.destination)" not in meter
+    assert "playMeterGains.set(el, g);" in meter
+    # 전환하면 옛 화면은 그 순간 음소거된다 (300ms 겹침 소리 방지)
+    swap = _section(html, "function swapPlayback(i){", "function advanceTo(i){")
+    assert "video = next;" in swap and "applyPreviewAudio();" in swap
+    # 송출 중 로컬 음소거는 게인까지 0으로
+    mute = _section(html, "function muteLocalVideos(){", "function startProgPreview(){")
+    assert "g.gain.value = 0;" in mute
+    # 어느 경로도 음소거를 false로 되돌리지 않는다
+    assert ".muted = false" not in html

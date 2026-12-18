@@ -2339,10 +2339,29 @@ let video = videoA;              // 지금 화면에 보이는(활성) 영상 �
 function idleVideo(){ return video === videoA ? videoB : videoA; }
 /* v1.9.3: 미리보기 소리(PC 모니터링)만 켜고 끈다. 서버 1번 SDI 송출 소리와는 무관하다. */
 let previewMuted = false;
+/* v2.1.6: 미리보기 소리는 한곳에서만 정한다.
+   재생 화면에는 소리 낼 수 있는 요소가 셋이다: 로컬 영상 A/B와 PGM 미리보기.
+   예전에는 음소거가 '지금 활성 영상'과 PGM 미리보기에만 걸려서, 반대쪽
+   영상(다음 클립 미리 받기·전환 직후 옛 화면)이 계속 소리를 내 같은 소리가
+   겹쳐 울렸다. 또 오디오 미터가 WebAudio로 소리를 스피커에 다시 보내는데,
+   그 경로에는 muted가 안 걸릴 수 있어 게인까지 같이 끈다.
+   규칙: 소리는 딱 하나만 난다. 송출 중(PGM 미리보기)에는 그것만,
+   아니면 활성 로컬 영상만. 나머지는 무조건 음소거+게인 0. */
+const playMeterGains = new WeakMap();
+function applyPreviewAudio(){
+  const pgmAudible = (typeof progPreviewing !== "undefined" && progPreviewing);
+  [videoA, videoB].forEach(el => {
+    if (!el) return;
+    el.muted = previewMuted || pgmAudible || el !== video;
+    const g = playMeterGains.get(el);
+    if (g) g.gain.value = el.muted ? 0 : 1;
+  });
+  const pp = $("progPreview");
+  if (pp) pp.muted = previewMuted || !pgmAudible;
+}
 function setPreviewMuted(on){
   previewMuted = !!on;
-  if (video) video.muted = previewMuted;
-  const pp = $("progPreview"); if (pp) pp.muted = previewMuted;
+  applyPreviewAudio();
   const b = $("btnPreviewMute");
   if (b) {
     b.classList.toggle("muted", previewMuted);
@@ -2907,7 +2926,7 @@ function play(i, startAt, keepPaused){
   streamBase = 0;
   video._base = 0;
   streamEnd = it.trimEnd != null ? trimEnd(it) : null;
-  video.muted = previewMuted;
+  applyPreviewAudio();
   video.classList.add("live");
   video.src = streamUrl(it, offset, (++streamSeq) + "-" + Date.now());
   video.playbackRate = Number($("speed").value);
@@ -2949,7 +2968,8 @@ function preloadNext(){
   preloadIdx = nxt;
   preloadReady = false;
   el._base = 0;
-  el.muted = true;
+  el.muted = true;   /* 미리 받는 쪽은 절대 소리 내지 않는다 */
+  applyPreviewAudio();
   el.playbackRate = Number($("speed").value) || 1;
   el.src = streamUrl(target, trimStart(target), (++preloadSeq) + "p" + Date.now());
   el.addEventListener("loadeddata", () => {
@@ -2977,10 +2997,11 @@ function swapPlayback(i){
   streamBase = next._base || 0;
   $("nowTitle").textContent = it.name;
   $("nowTitle").title = it.name;
-  next.muted = previewMuted;
+  next.muted = true;   /* 활성으로 바뀐 뒤 applyPreviewAudio가 소리를 정한다 */
   next.playbackRate = Number($("speed").value) || 1;
   next.classList.add("live");     /* 새 화면을 위로 올린다 */
   video = next;                   /* 이후 상태·조작은 새 요소 기준 */
+  applyPreviewAudio();            /* 옛 화면은 이 순간 음소거 — 겹쳐 울리지 않게 */
   preloadIdx = -1;
   preloadReady = false;
   endSeekGuard();
@@ -3170,7 +3191,7 @@ $("btnPlay").onclick = () => {
     } else play(current);
     render();
   }
-  else { standbyIdx = -1; video.muted = previewMuted; video.play(); progCmd("play"); render(); }
+  else { standbyIdx = -1; applyPreviewAudio(); video.play(); progCmd("play"); render(); }
 };
 function stopPlayback(){
   standbyIdx = -1;
@@ -3430,7 +3451,7 @@ function bindPlayVideo(el){
   el.addEventListener("playing", () => {
     if (el !== video) return;
     endSeekGuard();
-    el.muted = previewMuted;
+    applyPreviewAudio();
   });
   el.addEventListener("seeked", () => { if (el === video) endSeekGuard(); });
   el.addEventListener("play", () => {
@@ -4531,7 +4552,7 @@ async function progMseStart(el){
     ms.addEventListener("sourceopen", () => res(), {once: true});
     setTimeout(res, 3000);
   });
-  el.muted = previewMuted;
+  applyPreviewAudio();
   el.src = m.url;
   await opened;
   el.play().catch(()=>{});
@@ -4545,6 +4566,8 @@ function muteLocalVideos(){
   releasePreload();
   [videoA, videoB].forEach(v => {
     try { v.pause(); v.muted = true; } catch(e) {}
+    const g = playMeterGains.get(v);
+    if (g) g.gain.value = 0;   /* 미터 WebAudio 경로로도 소리가 새지 않게 */
   });
   try { endSeekGuard(); } catch(e) {}
 }
@@ -4558,7 +4581,7 @@ function startProgPreview(){
   /* 로컬 미리보기는 멈춘다: 숨은 <video>의 ended가 자동 goto를 보내는 것을 막고,
      PGM 미리보기 소리와 겹쳐 울리는 일도 막는다 */
   muteLocalVideos();
-  el.muted = previewMuted;    /* 미리보기 소리 토글 상태를 그대로 따른다 (송출과 무관) */
+  applyPreviewAudio();    /* PGM 미리보기만 소리, 로컬은 음소거 (송출과 무관) */
   el.onerror = () => { if (progPreviewing) openProgPreview(); };
   openProgPreview();
   clearInterval(progPreviewTimer);
@@ -4579,6 +4602,7 @@ function checkProgPreview(){
   if (!videoA.paused || !videoB.paused) {
     [videoA, videoB].forEach(v => { if (!v.paused) { try { v.pause(); } catch(e) {} } });
   }
+  applyPreviewAudio();   /* 로컬이 다시 살아나도 음소거·게인 0을 유지한다 */
   const el = $("progPreview"), img = $("progPreviewImg");
   if (progPreviewMode === "mjpeg") {
     if (img && img.complete && img.naturalWidth > 0) { progPreviewFails = 0; return; }
@@ -4642,7 +4666,7 @@ async function openProgPreview(){
   /* 예전 방식: 스트림 전체를 <video src>로 받는다 (브라우저가 처음부터 재생) */
   progPreviewMode = "src";
   el.onerror = () => { if (progPreviewing) openProgPreview(); };
-  el.muted = previewMuted;
+  applyPreviewAudio();
   try { el.pause(); } catch(e) {}
   el.src = "/api/program/preview?t=" + now;
   el.play().catch(()=>{});
@@ -5290,8 +5314,13 @@ function ensurePlayMeter(el){
     if (meterCtx.state === "suspended") meterCtx.resume().catch(()=>{});
     const src = meterCtx.createMediaElementSource(el);
     const an = meterCtx.createAnalyser(); an.fftSize=256;
-    src.connect(an); an.connect(meterCtx.destination);   // 소리는 그대로 스피커로
+    /* v2.1.6: 스피커로는 게인을 거쳐 보낸다. muted만으로는 이 WebAudio
+       경로의 소리가 안 꺼질 수 있어, 음소거·비활성 요소는 게인 0으로 막는다. */
+    const g = meterCtx.createGain();
+    src.connect(an); an.connect(g); g.connect(meterCtx.destination);
     playMeters.set(el, an);
+    playMeterGains.set(el, g);
+    applyPreviewAudio();
   }catch(e){ /* 미터 실패해도 재생 유지 */ }
 }
 function startMeter(){
