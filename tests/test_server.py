@@ -4324,7 +4324,7 @@ def test_v212_saved_playlist_quick_buttons_top_left():
     html = _index_html()
     assert 'id="plQuick"' in html
     assert html.index("<h2>플레이리스트</h2>") < html.index('id="plQuick"') < html.index('id="codecBadge"')
-    assert "d.playlists.slice(0, 2)" in html
+    assert "d.playlists.slice(0, 3)" in html
     assert "loadPlaylistByName(n)" in html
     # 빠른 버튼은 확인 창을 거쳐야 교체된다 (실수 클릭 방지)
     assert 'confirm("저장 목록' in html
