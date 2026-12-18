@@ -64,7 +64,7 @@ DATA_DIR = user_data_dir()
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.1.6")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.1.7")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -2690,6 +2690,8 @@ class ProgramPlayer:
         # 그대로 내보낸다 (예전에는 33ms 한 프레임만큼 소리가 빠졌다).
         self._take_pack = None
         self.tally_enabled = False        # 탈리 신호는 받지 않는다
+        self.manual_hold = None      # 수동 넘김(None=설정에서 읽음)
+        self.hold_pending = -1       # 수동 넘김 대기 중인 다음 항목
         self.preload_idx = -1
         self._preload_token = 0
         self._preload_thread = None
@@ -2821,6 +2823,11 @@ class ProgramPlayer:
                 "pgm_peak": round(self.pgm_peak, 4),
                 "pgm_peak_db": list(self.pgm_peak_db),
                 "rec_peak_db": list(self.rec_peak_db),
+                "manual_hold": self._manual_hold_enabled(),
+                "hold_pending": self.hold_pending,
+                "hold_pending_name": (self.items[self.hold_pending].get("name", "")
+                                      if 0 <= self.hold_pending < len(self.items)
+                                      else ""),
                 "engine": "single",
                 "epoch": self._epoch,
             }
@@ -3696,6 +3703,7 @@ class ProgramPlayer:
     def play(self):
         self._next_epoch()
         with self.lock:
+            self.hold_pending = -1
             if self.mode == "play":
                 return True, "이미 재생 중입니다."
             if self.mode == "end-hold":
@@ -3768,6 +3776,7 @@ class ProgramPlayer:
     def stop(self):
         self._next_epoch()
         with self.lock:
+            self.hold_pending = -1
             self.mode = "stop"
             self.position = 0
             self._state_seq += 1
@@ -3791,6 +3800,7 @@ class ProgramPlayer:
             self.current = idx
             self.position = 0
             self.mode = "standby"
+            self.hold_pending = -1
             self._state_seq += 1
             self.hold = None
             item = self.items[idx]
@@ -3805,6 +3815,29 @@ class ProgramPlayer:
         self.start_clock()
         self._cue_pvw_async()
         return True, f"재생 준비중: {item['name']} 첫 화면에서 대기합니다."
+
+    def standby_off(self):
+        """스탠바이 OFF: 첫 화면 대기를 취소하고 PGM을 블랙으로 내린다.
+
+        항목 선택(current)은 그대로 둬서 다시 스탠바이를 켜거나
+        재생을 누르면 그 항목부터 시작할 수 있다. PVW 대기는 유지한다.
+        """
+        self._next_epoch()
+        with self.lock:
+            if self.mode != "standby":
+                return False, "스탠바이 상태가 아닙니다."
+            item = self.current_item()
+            self.mode = "stop"
+            self.position = 0
+            self.hold = None
+            self.hold_pending = -1
+            self._take_pack = None
+            self._state_seq += 1
+        self._stop_decoders(keep_pvw=True, background=True)
+        self.bus.publish(PROGRAM_BLACK.setdefault(id(self.std), _black_frame(self.std)),
+                         silence(program_samples(self.std, max(1, self._tick_n))))
+        name = (item or {}).get("name", "")
+        return True, f"⏸ 스탠바이 OFF: {name} 대기를 취소했습니다 (PGM 블랙)."
 
     def next(self):
         with self.lock:
@@ -3968,6 +4001,48 @@ class ProgramPlayer:
                       "all": "전체 반복으로 바꿨습니다.",
                       "one": "한 파일 반복으로 바꿨습니다."}[mode]
 
+    def _manual_hold_enabled(self):
+        """수동 넘김 켜짐 여부. 처음 읽을 때 설정 파일 값을 가져온다."""
+        if self.manual_hold is None:
+            try:
+                self.manual_hold = bool(load_settings().get("manual_hold_advance"))
+            except Exception:
+                self.manual_hold = False
+        return bool(self.manual_hold)
+
+    def set_manual_hold(self, on):
+        """홀드 수동 넘김 토글.
+
+        켜면 Hold 항목이 끝나도 다음 첫 화면이 PGM으로 바로 넘어오지 않고
+        끝 화면을 유지한다. [다음 아이템 PGM으로]를 눌러야 넘어온다.
+        대기 중에 끄면 그 자리에서 다음 첫 화면을 PGM으로 올린다.
+        """
+        on = bool(on)
+        with self.lock:
+            self.manual_hold = on
+            pending = self.hold_pending
+            waiting = (self.mode == "end-hold" and self._playable(pending))
+        try:
+            save_settings({"manual_hold_advance": on})
+        except Exception:
+            pass
+        if not on and waiting:
+            ok, msg = self.manual_advance()
+            return ok, "수동 넘김을 껐습니다. " + msg
+        return True, ("✋ 수동 넘김 ON: Hold가 끝나면 끝 화면에서 기다립니다. "
+                      "[다음 아이템 PGM으로]를 눌러야 다음 첫 화면이 올라옵니다."
+                      if on else
+                      "수동 넘김 OFF: Hold가 끝나면 다음 첫 화면이 바로 PGM에 올라옵니다.")
+
+    def manual_advance(self):
+        """대기 중인 다음 아이템 첫 화면을 지금 PGM으로 올린다(스탠바이)."""
+        with self.lock:
+            pending = self.hold_pending
+            waiting = (self.mode == "end-hold" and self._playable(pending))
+        if not waiting:
+            return False, "수동 넘김 대기 중이 아닙니다. Hold 항목이 끝난 뒤에 눌러 주세요."
+        return self.standby(pending)
+
     def _end_action(self, item):
         """항목 끝 동작: hold=다음 클립 첫 화면에서 대기, next=연속 자동 재생.
 
@@ -4011,6 +4086,17 @@ class ProgramPlayer:
         if nxt is None:
             with self.lock:
                 self.mode = "end-hold"
+                self._state_seq += 1
+            self._stop_decoders(keep_pvw=True)
+            self._cue_pvw_async()
+            return
+        if action == "hold" and self._manual_hold_enabled():
+            # 수동 넘김: 다음 첫 화면을 바로 올리지 않고 끝 화면을 유지한다.
+            # 운영자가 [다음 아이템 PGM으로]를 눌러야 넘어온다 (송출 중
+            # 다음 아이템을 늦게 보여 주고 싶을 때).
+            with self.lock:
+                self.mode = "end-hold"
+                self.hold_pending = nxt
                 self._state_seq += 1
             self._stop_decoders(keep_pvw=True)
             self._cue_pvw_async()
@@ -5636,6 +5722,12 @@ class Handler(BaseHTTPRequestHandler):
                 ok, msg = PROGRAM.stop()
             elif action == "standby":
                 ok, msg = PROGRAM.standby(d.get("index"))
+            elif action == "standbyoff":
+                ok, msg = PROGRAM.standby_off()
+            elif action == "manualhold":
+                ok, msg = PROGRAM.set_manual_hold(bool(d.get("on")))
+            elif action == "manualadvance":
+                ok, msg = PROGRAM.manual_advance()
             elif action == "take":
                 ok, msg = PROGRAM.take()
             elif action == "playmode":
@@ -6837,6 +6929,7 @@ DEFAULT_SETTINGS = {
     "ffmpeg_path": "",        # 덱링크용으로 직접 빌드한 ffmpeg 경로 (폴더 또는 exe)
     "program_standard": "1080i59.94",
     "program_loop": "off",    # off / all / one
+    "manual_hold_advance": False,  # Hold 끝에서 다음 첫 화면을 수동으로 올린다
     # 화면 운용 방식: news(PVW·TAKE로 하나씩) / simple(한 창에서 순서대로 쭉)
     "program_play_mode": "simple",
     # 앱이 켜져 있는 동안 1번 PGM·3번 패스스루 SDI 출력을 자동으로 켜 둔다

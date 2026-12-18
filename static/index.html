@@ -199,6 +199,9 @@
   .modeSeg button.on{background:#1565c0;color:#fff}
   .modeSeg button:not(.on):hover{background:#e3ecf7}
 
+  .manualrow button.on{background:#f59e0b;color:#111827;outline:3px solid #b45309}
+  .manualrow #btnManualAdvance:not(:disabled){background:#b45309;color:#fff;font-weight:900}
+  .manualrow #btnManualAdvance:disabled{opacity:.45}
   /* 스탠바이 ON: PGM 테두리 노랑, 스탠바이 버튼 노랑, 재생 버튼 크게 빛남 */
   .swpane.pgm.standby-on{border-color:#facc15;box-shadow:0 0 0 4px #fef08a inset,0 0 20px #facc15}
   .swpane.pgm.standby-on .swtag{background:#eab308;color:#111827}
@@ -1565,7 +1568,8 @@
 <div class="tabs">
   <button id="tabPlay" class="on">▶ 재생</button>
   <button id="tabRec">● 녹화</button>
-  <button id="tabHyper">⏺ 하이퍼덱</button>
+  <button id="tabHyper1">⏺ 하이퍼덱 1</button>
+  <button id="tabHyper2">⏺ 하이퍼덱 2</button>
   <button id="tabXdcam">⏏ 소니 XDCAM</button>
   <button id="tabSettings">⚙ 설정</button>
 </div>
@@ -1699,7 +1703,7 @@
     <div class="card">
       <div class="playlist-title-row"><h2>플레이리스트</h2><span class="plquick" id="plQuick" aria-label="저장 목록 빠른 불러오기"></span>
         <button class="codecbadge" id="codecBadge" title="누르면 녹화 탭 코덱 설정으로 이동합니다">H.264</button>
-        <button class="standbybtn" id="btnStandby" title="선택한 항목의 첫 화면 스틸을 PGM에 올려 놓고 대기합니다. 재생(또는 스페이스바)을 누르면 그 자리에서 시작합니다.">⏸ 스탠바이</button>
+        <button class="standbybtn" id="btnStandby" aria-pressed="false" title="선택한 항목의 첫 화면 스틸을 PGM에 올려 놓고 대기합니다. 재생(또는 스페이스바)을 누르면 그 자리에서 시작합니다. 켜진 상태에서 같은 항목으로 다시 누르면 스탠바이가 꺼집니다(PGM 블랙).">⏸ 스탠바이 OFF</button>
 </div>
       <div class="plhead"><span>번호</span><span>썸네일</span><span>파일명</span><span>길이</span><span title="지금 기준으로 이 클립이 시작되는 예정 시각">예정 시작</span><span>상태</span><span></span></div><ul id="list"></ul>
       <div class="summary"><span class="nowclock" id="sumNow" title="현재 시각">현재 --:--:--</span><span id="sumCount">0개</span><span id="sumTotal">전체 0:00:00</span><span id="sumLeft">남은 목록 0:00:00</span><span id="sumEndClock" title="지금 시간 기준으로 목록이 끝나는 예정 시각">종료 예정 --:--:--</span></div>
@@ -1708,6 +1712,10 @@
         <button id="btnBulkNext" title="모든 클립이 끝나면 다음 클립을 바로 이어서 재생합니다">▶▶ 전체 연속</button>
         <button id="btnBulkLoop" title="목록을 끝까지 재생한 뒤 처음부터 다시 반복합니다">🔁 전체 루프</button>
         <button id="btnSelExclude" title="목록에서 고른 항목을 재생에서 제외하거나, 제외된 항목을 다시 재생에 넣습니다 (재생/다음 버튼과 따로 동작)">⏭ 제외 / 해제</button>
+      </div>
+      <div class="bulkrow manualrow" aria-label="홀드 수동 넘김">
+        <button id="btnManualHold" aria-pressed="false" title="켜면 Hold 항목이 끝나도 다음 아이템 첫 화면이 PGM으로 바로 넘어오지 않고 끝 화면에서 기다립니다. 오른쪽 버튼을 눌러야 넘어옵니다.">✋ 수동 넘김 OFF</button>
+        <button id="btnManualAdvance" disabled title="수동 넘김 대기 중일 때 누르면 다음 아이템 첫 화면이 지금 PGM으로 올라옵니다. 재생을 누르면 시작합니다.">⏭ 다음 아이템 PGM으로</button>
       </div>
     </div>
   </aside>
@@ -3047,7 +3055,11 @@ function renderStandbyTag(){
   tag.classList.toggle("on", !!on);
   tag.textContent = on ? "⏸ 스탠바이 · " + items[standbyIdx].name : "";
   const sb = $("btnStandby");
-  if (sb) sb.classList.toggle("on", !!on);
+  if (sb) {
+    sb.classList.toggle("on", !!on);
+    sb.setAttribute("aria-pressed", on ? "true" : "false");
+    sb.textContent = on ? "⏸ 스탠바이 ON" : "⏸ 스탠바이 OFF";
+  }
   const pane = $("panePgm");
   if (pane) pane.classList.toggle("standby-on", !!on);
   const bp = $("btnPlay");
@@ -3066,6 +3078,26 @@ async function standbySelected(){
     return;
   }
   selected = i;
+  /* 이미 이 항목이 스탠바이 ON이면 다시 눌러 OFF로 끈다 (토글).
+     다른 항목을 고른 상태면 그 항목으로 스탠바이를 옮긴다. */
+  const standbyOn = standbyIdx === i && current === i
+    && (!progState.onair || progState.mode === "standby");
+  if (standbyOn) {
+    if (progState.onair) {
+      const r = await progCmd("standbyoff");
+      if (r && r.ok) {
+        standbyIdx = -1; render();
+        msg(r.message);
+      } else if (r && r.message) { msg(r.message); showAlert("⚠ " + r.message); }
+      pollProgram();
+      return;
+    }
+    standbyIdx = -1;
+    stopPlayback();
+    render();
+    msg("⏸ 스탠바이 OFF: " + (i + 1) + "번 " + items[i].name + " 대기를 취소했습니다.");
+    return;
+  }
   if (progState.onair) {
     const r = await progCmd("standby", { index: i });
     if (r && r.ok) {
@@ -3079,6 +3111,64 @@ async function standbySelected(){
   cueStandby(i, "⏸ 스탠바이:");
 }
 if ($("btnStandby")) $("btnStandby").onclick = () => standbySelected();
+
+/* 홀드 수동 넘김: 켜면 Hold 항목이 끝나도 다음 첫 화면이 PGM으로 바로
+   넘어오지 않고 끝 화면에서 기다린다. [다음 아이템 PGM으로]를 눌러야
+   다음 첫 화면이 올라온다 (송출 중 다음 아이템을 늦게 보여 줄 때). */
+let manualHold = false;
+try { manualHold = localStorage.getItem("playRecoderManualHold") === "1"; } catch(e) {}
+let pendingManualIdx = -1;   /* 로컬(송출 꺼짐) 수동 넘김 대기 중인 다음 항목 */
+function manualWaitingIdx(){
+  try {
+    if (progState.onair)
+      return Number.isInteger(progState.hold_pending) ? progState.hold_pending : -1;
+  } catch(e) { /* progState 선언 전 첫 호출 */ }
+  return pendingManualIdx;
+}
+function renderManualHold(){
+  const t = $("btnManualHold"), a = $("btnManualAdvance");
+  if (t) {
+    t.classList.toggle("on", !!manualHold);
+    t.setAttribute("aria-pressed", manualHold ? "true" : "false");
+    t.textContent = manualHold ? "✋ 수동 넘김 ON" : "✋ 수동 넘김 OFF";
+  }
+  const waiting = manualWaitingIdx();
+  if (a) {
+    a.disabled = !(waiting >= 0 && items[waiting]);
+    a.textContent = (waiting >= 0 && items[waiting])
+      ? "⏭ 다음 아이템 PGM으로 · " + (waiting + 1) + "번 " + items[waiting].name
+      : "⏭ 다음 아이템 PGM으로";
+  }
+}
+async function setManualHold(on){
+  manualHold = !!on;
+  try { localStorage.setItem("playRecoderManualHold", manualHold ? "1" : "0"); } catch(e) {}
+  renderManualHold();
+  const r = await progCmd("manualhold", { on: manualHold });
+  if (r && r.message) msg(r.message);
+  if (!manualHold && pendingManualIdx >= 0 && !progState.onair) {
+    const nxt = pendingManualIdx; pendingManualIdx = -1;
+    cueStandby(nxt, "Hold:");
+  }
+  renderManualHold();
+  pollProgram();
+}
+if ($("btnManualHold")) $("btnManualHold").onclick = () => setManualHold(!manualHold);
+if ($("btnManualAdvance")) $("btnManualAdvance").onclick = async () => {
+  if (progState.onair) {
+    const r = await progCmd("manualadvance");
+    if (r && r.message) msg(r.message);
+    if (r && r.ok === false) showAlert("⚠ " + r.message);
+    pollProgram();
+    return;
+  }
+  if (pendingManualIdx >= 0) {
+    const nxt = pendingManualIdx; pendingManualIdx = -1;
+    cueStandby(nxt, "✋ 수동 넘김:");
+    renderManualHold();
+  }
+};
+renderManualHold();
 /* 재생 제외/해제: 그 항목에서만, 명시적으로 부를 때만 바뀐다
    (플레이리스트의 '제외 / 해제' 버튼·우클릭 메뉴). 다음/이전은 이 값을 건드리지 않는다. */
 function toggleExcludeAt(i){
@@ -3474,6 +3564,20 @@ function bindPlayVideo(el){
       /* Hold: 끝나면 다음 클립 첫 화면을 띄워 놓고 대기한다 (TAKE 불필요).
          다음이 없으면 마지막 화면을 잡고 멈춘다. */
       const nxtHold = nextPlayable(current);
+      if (nxtHold >= 0 && manualHold) {
+        /* 수동 넘김: 다음 첫 화면을 바로 올리지 않고 끝 화면에서 기다린다 */
+        pendingManualIdx = nxtHold;
+        standbyIdx = -1;
+        el.pause();
+        $("pillPlay").textContent = "홀드 대기";
+        $("pillPlay").classList.remove("onair");
+        $("onairTag").classList.remove("on");
+        msg("✋ 수동 넘김: 끝 화면에서 기다리는 중입니다. [다음 아이템 PGM으로]를 누르면 "
+            + (nxtHold + 1) + "번 " + items[nxtHold].name + " 첫 화면이 올라옵니다.");
+        renderManualHold();
+        render();
+        return;
+      }
       if (nxtHold >= 0) { cueStandby(nxtHold, "Hold:"); return; }
       standbyIdx = -1;
       el.pause();
@@ -4181,6 +4285,7 @@ function progCmd(action, body){
     .then(d => {
       /* 조작 직후 화면이 1초를 기다리지 않고 서버 상태로 바로 맞춰진다 */
       if (d && d.program && (progState.onair || action === "output"
+                             || action === "manualhold" || action === "manualadvance"
                              || (body && body.on))) renderProgState(d.program);
       return d;
     }).catch(() => null);
@@ -4257,6 +4362,7 @@ function followProgramState(st){
     const pillText = playing ? "ON AIR"
       : st.mode === "pause" ? "일시정지"
       : st.mode === "standby" ? "스탠바이"
+      : st.mode === "end-hold" && st.hold_pending >= 0 ? "홀드 대기"
       : "정지";                     /* stop · end-hold · 그 밖의 상태 */
     $("pillPlay").textContent = pillText;
     $("pillPlay").classList.toggle("onair", playing);
@@ -4275,9 +4381,21 @@ function followProgramState(st){
   }
 }
 
+let manualHoldSynced = false;
 function renderProgState(st){
   if (!st) return;
   progState = st;
+  /* 수동 넘김: 처음 한 번은 화면에 저장된 값을 서버에 올리고,
+     그 뒤로는 서버 상태(설정 파일에 저장됨)를 그대로 따른다. */
+  if (!manualHoldSynced) {
+    manualHoldSynced = true;
+    if (!!st.manual_hold !== !!manualHold)
+      progCmd("manualhold", { on: manualHold });
+  } else if (typeof st.manual_hold === "boolean" && st.manual_hold !== manualHold) {
+    manualHold = st.manual_hold;
+    try { localStorage.setItem("playRecoderManualHold", manualHold ? "1" : "0"); } catch(e) {}
+  }
+  renderManualHold();
   progStatusAt = performance.now();
   const bar = $("onairBar");
   if (bar) bar.classList.toggle("on", !!st.onair);
@@ -4330,7 +4448,9 @@ function renderSwitcher(st){
   $("pgmName").textContent = st.pgm_item || st.item || "재생할 파일을 고르세요";
   $("pgmName").title = st.path || "";
   const modeName = { play:"재생 중", pause:"일시정지", standby:"스탠바이",
-                     "end-hold":"끝 화면 유지", stop:"정지" }[st.mode] || st.mode;
+                     "end-hold":(st.hold_pending >= 0
+                       ? "홀드 대기 · 다음 아이템 수동 넘김 대기" : "끝 화면 유지"),
+                     stop:"정지" }[st.mode] || st.mode;
   $("pgmState").textContent = modeName + (st.pgm_engine ? " · 엔진 " + st.pgm_engine : "");
   const badge = $("pgmBadge");
   badge.textContent = modeName;
@@ -5081,15 +5201,20 @@ function showTab(name){
   if (name === false) name = "play";
   $("pagePlay").classList.toggle("on", name === "play");
   $("pageRec").classList.toggle("on", name === "rec");
-  $("pageHyper").classList.toggle("on", name === "hyper");
+  $("pageHyper").classList.toggle("on", name === "hyper" || name === "hyper1" || name === "hyper2");
   $("pageXdcam").classList.toggle("on", name === "xdcam");
   $("pageSettings").classList.toggle("on", name === "settings");
   $("tabPlay").classList.toggle("on", name === "play");
   $("tabRec").classList.toggle("on", name === "rec");
-  $("tabHyper").classList.toggle("on", name === "hyper");
+  $("tabHyper1").classList.toggle("on", name === "hyper1" || name === "hyper");
+  $("tabHyper2").classList.toggle("on", name === "hyper2");
   $("tabXdcam").classList.toggle("on", name === "xdcam");
   $("tabSettings").classList.toggle("on", name === "settings");
-  if (name === "hyper") { pollHyperDeck(); enterHyperTab(); }
+  if (name === "hyper" || name === "hyper1" || name === "hyper2") {
+    if (typeof selectHyperDeck === "function")
+      selectHyperDeck(name === "hyper2" ? 2 : 1);
+    pollHyperDeck(); enterHyperTab();
+  }
   if (name === "xdcam") { pollXdcam(); loadXdcamClips(); }
   else leaveHyperTab();
   if (name === "play") {
@@ -5102,7 +5227,8 @@ function showTab(name){
 }
 $("tabPlay").onclick = () => showTab("play");
 $("tabRec").onclick = () => showTab("rec");
-$("tabHyper").onclick = () => showTab("hyper");
+$("tabHyper1").onclick = () => showTab("hyper1");
+$("tabHyper2").onclick = () => showTab("hyper2");
 $("tabXdcam").onclick = () => showTab("xdcam");
 $("tabSettings").onclick = () => showTab("settings");
 
@@ -5984,7 +6110,7 @@ setInterval(pollHyperQueues, 1000);
   };
 });
 /* 하이퍼덱 2단 배치: 왼쪽 미리보기+연결·설정, 오른쪽 플레이리스트.
-   하이퍼덱 1·2 탭으로 덱을 바꿔 본다. */
+   덱 선택은 상단 하이퍼덱 1·2 탭으로 한다. */
 let hyperDeckTab = 1;
 function selectHyperDeck(deck){
   hyperDeckTab = deck;
@@ -5994,8 +6120,9 @@ function selectHyperDeck(deck){
       const el = $(prefix + d);
       if (el) el.style.display = on ? "" : "none";
     });
-    const tab = $("btnHdDeckTab" + d);
-    if (tab) tab.classList.toggle("on", on);
+    const tab = $("tabHyper" + d);
+    if (tab && $("pageHyper").classList.contains("on"))
+      tab.classList.toggle("on", on);
   });
   loadHyperClips(deck, $("hdClipList" + deck));
 }
@@ -6003,11 +6130,7 @@ function selectHyperDeck(deck){
   const prevcol = document.querySelector(".hyper-prevcol");
   const side = document.querySelector(".hyper-side");
   if (!prevcol || !side) return;
-  const tabs = document.createElement("div");
-  tabs.className = "hddecktabs";
-  tabs.innerHTML = '<button id="btnHdDeckTab1">하이퍼덱 1</button>' +
-                   '<button id="btnHdDeckTab2">하이퍼덱 2</button>';
-  prevcol.insertBefore(tabs, prevcol.firstChild);
+  /* 하이퍼덱 1·2 선택은 상단 탭(tabHyper1·tabHyper2)으로 옮겼다 */
   [1,2].forEach(deck => {
     /* 연결·설정 카드(deckSet)를 미리보기 밑으로 */
     prevcol.appendChild($("deckSet" + deck));
@@ -6027,7 +6150,6 @@ function selectHyperDeck(deck){
     clipCard.after(qCard);
     qCard.appendChild(qHead); qCard.appendChild(queue);
     qCard.appendChild(qBtns); qCard.appendChild(qNote);
-    $("btnHdDeckTab" + deck).onclick = () => selectHyperDeck(deck);
   });
   selectHyperDeck(1);
 })();

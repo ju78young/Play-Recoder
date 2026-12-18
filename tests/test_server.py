@@ -814,9 +814,9 @@ def _index_html():
     return (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
 
 
-def test_app_version_is_2_1_6():
-    assert server.APP_VERSION == "2.1.6"
-    assert 'PLAYRECODER_VERSION", "2.1.6"' in (
+def test_app_version_is_2_1_7():
+    assert server.APP_VERSION == "2.1.7"
+    assert 'PLAYRECODER_VERSION", "2.1.7"' in (
         Path(server.BASE) / "server.py").read_text(encoding="utf-8")
 
 
@@ -2102,8 +2102,8 @@ def test_v190_ui_compaction_many_rows_and_fixed_right_column():
     """화면 압축: 목록이 6~8개 보이고, 녹화 탭 오른쪽 미리보기는 고정."""
     html = _index_html()
     play = _section(html, 'id="pagePlay"', 'id="pageRec"')
-    # 일괄 적용·제외가 한 줄 (설명문 제거)
-    assert play.count('class="bulkrow') == 1
+    # 일괄 적용·제외 한 줄 + 홀드 수동 넘김 한 줄 (설명문 제거)
+    assert play.count('class="bulkrow') == 2
     assert "탐색기에서 끌어다 넣기 · 끌어서 순서 변경" not in play
     # 행 높이·간격 축소
     assert "#list li{min-height:48px}" in html
@@ -3967,7 +3967,7 @@ def test_v213_hyperdeck_only_playlist():
     for token in ("hdQueue1", "hdQueue2", "btnHdQueuePlay1", "data-hd-queue",
                   "addToHyperQueue", "playHyperQueue", "pollHyperQueues",
                   "/api/hyperdeck/play-clip", "/api/hyperdeck/cue-clip",
-                  "하이퍼덱 1 플레이리스트", "hddecktabs", "selectHyperDeck",
+                  "하이퍼덱 1 플레이리스트", "tabHyper1", "tabHyper2", "selectHyperDeck",
                   "hdthumb", "hdClipCard", "hdQueueCard"):
         assert token in html, token
     src = pathlib.Path(server.__file__).read_text(encoding="utf-8")
@@ -4358,3 +4358,89 @@ def test_v216_mute_silences_every_preview_audio_path():
     assert "g.gain.value = 0;" in mute
     # 어느 경로도 음소거를 false로 되돌리지 않는다
     assert ".muted = false" not in html
+
+
+def test_v217_manual_hold_waits_for_button():
+    """수동 넘김 ON: Hold가 끝나도 다음 첫 화면이 바로 안 올라오고,
+    [다음 아이템 PGM으로](manual_advance)를 눌러야 스탠바이로 올라온다."""
+    prog = server.ProgramPlayer()
+    prog.items = [
+        {"path": "/none/a.mp4", "name": "a.mp4", "duration": 2,
+         "endAction": "hold", "stopAfter": True},
+        {"path": "/none/b.mp4", "name": "b.mp4", "duration": 2,
+         "endAction": "hold", "stopAfter": True},
+    ]
+    prog.current = 0
+    prog.mode = "play"
+    prog.manual_hold = True
+    prog._advance()
+    assert prog.mode == "end-hold", prog.mode
+    assert prog.current == 0, "수동 넘김인데 다음 항목으로 넘어갔다"
+    assert prog.hold_pending == 1
+    st = prog.status()
+    assert st["manual_hold"] is True and st["hold_pending"] == 1
+    assert st["hold_pending_name"] == "b.mp4"
+    ok, _msg = prog.manual_advance()
+    assert ok
+    assert prog.current == 1 and prog.mode == "standby", (prog.current, prog.mode)
+    assert prog.hold_pending == -1
+    # 대기 중이 아닐 때 누르면 거부한다
+    assert prog.manual_advance()[0] is False
+
+
+def test_v217_manual_hold_toggle_off_releases_waiting():
+    """수동 넘김 대기 중에 토글을 끄면 다음 첫 화면이 바로 올라온다."""
+    old_settings = server.SETTINGS_FILE
+    folder = _tmpdir()
+    try:
+        server.SETTINGS_FILE = Path(folder) / "settings.json"
+        prog = server.ProgramPlayer()
+        prog.items = [
+            {"path": "/none/a.mp4", "name": "a.mp4", "duration": 2,
+             "endAction": "hold", "stopAfter": True},
+            {"path": "/none/b.mp4", "name": "b.mp4", "duration": 2,
+             "endAction": "hold", "stopAfter": True},
+        ]
+        prog.current = 0
+        prog.mode = "end-hold"
+        prog.hold_pending = 1
+        prog.manual_hold = True
+        ok, _msg = prog.set_manual_hold(False)
+        assert ok and prog.current == 1 and prog.mode == "standby"
+        assert server.load_settings()["manual_hold_advance"] is False
+    finally:
+        server.SETTINGS_FILE = old_settings
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_v217_hyperdeck_top_tabs_and_manual_buttons():
+    """하이퍼덱 1·2는 상단 탭, 홀드 수동 넘김 버튼이 화면에 있다."""
+    html = _index_html()
+    assert 'id="tabHyper1"' in html and 'id="tabHyper2"' in html
+    assert 'id="tabHyper"' not in html
+    assert "btnHdDeckTab" not in html
+    assert 'showTab("hyper1")' in html and 'showTab("hyper2")' in html
+    for token in ("btnManualHold", "btnManualAdvance", "수동 넘김",
+                  "다음 아이템 PGM으로", "manualhold", "manualadvance",
+                  "pendingManualIdx"):
+        assert token in html, token
+    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    assert "def set_manual_hold" in src and "def manual_advance" in src
+
+
+def test_v217_standby_off_toggle():
+    """스탠바이 ON인 항목을 다시 누르면 OFF가 된다 (서버 standby_off)."""
+    prog = server.ProgramPlayer()
+    prog.items = [{"path": "/none/a.mp4", "name": "a.mp4", "duration": 2,
+                   "endAction": "hold", "stopAfter": True}]
+    prog.current = 0
+    prog.mode = "standby"
+    prog.hold = b"first-frame"
+    ok, msg = prog.standby_off()
+    assert ok and "스탠바이 OFF" in msg
+    assert prog.mode == "stop" and prog.hold is None
+    assert prog.current == 0, "선택 항목은 유지돼 다시 켤 수 있어야 한다"
+    assert prog.standby_off()[0] is False, "꺼진 상태에서 또 끄면 거부"
+    html = _index_html()
+    for token in ("standbyoff", "스탠바이 ON", "스탠바이 OFF", "standbyOn"):
+        assert token in html, token
