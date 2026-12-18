@@ -814,9 +814,9 @@ def _index_html():
     return (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
 
 
-def test_app_version_is_2_2_2():
-    assert server.APP_VERSION == "2.2.2"
-    assert 'PLAYRECODER_VERSION", "2.2.2"' in (
+def test_app_version_is_2_2_3():
+    assert server.APP_VERSION == "2.2.3"
+    assert 'PLAYRECODER_VERSION", "2.2.3"' in (
         Path(server.BASE) / "server.py").read_text(encoding="utf-8")
 
 
@@ -4396,7 +4396,7 @@ def test_v222_next_item_standby_button_big_and_cue_only():
     """
     html = _index_html()
     for token in ("btnNextStandby", "nextstandbybtn", "다음 아이템 스탠바이",
-                  "넘김만 · 재생은 스페이스바", "nextItemStandby"):
+                  "스페이스바 한 번 더 누르면 재생", "nextItemStandby"):
         assert token in html, token
     # 큰 버튼은 PGM 미리보기 칸 안, TAKE와 같은 takebtn 크기
     pgm = html[html.index('id="panePgm"'):]
@@ -4583,3 +4583,35 @@ def test_v221_duplicate_window_overlay_and_mute():
     assert "pp.muted = uiWindowLocked || previewMuted" in html
     # 막힌 창에서 스페이스바 TAKE도 나가지 않는다
     assert "if (typeof uiWindowLocked" in html
+
+
+def test_v223_hold_yellow_next_green_and_space_unified():
+    """v2.2.3: 홀드 노란색·연속 초록색, 스페이스바 통일.
+
+    수동 넘김 대기 중 첫 재생 입력(play)은 다음 아이템 스탠바이까지만
+    하고, 또 한 번 눌러야 재생된다. 화면 스페이스바도 같은 순서다.
+    """
+    html = _index_html()
+    assert ".endbtn.hold{background:#facc15" in html
+    assert ".endbtn.next{background:#22c55e" in html
+    assert "#btnBulkHold{background:#facc15" in html
+    assert "#btnBulkNext{background:#22c55e" in html
+    assert "end-hold" in html and "end-next" in html
+    assert "if (manualWaitingIdx() >= 0) nextItemStandby();" in html
+    assert "이 아이템 스탠바이 (PGM 첫 화면 대기)" in html
+    assert "selected = i;\n    standbySelected();" in html
+    prog = server.ProgramPlayer()
+    prog.items = [
+        {"path": "/none/a.mp4", "name": "a.mp4", "duration": 2,
+         "endAction": "hold", "stopAfter": True},
+        {"path": "/none/b.mp4", "name": "b.mp4", "duration": 2,
+         "endAction": "hold", "stopAfter": True},
+    ]
+    prog.current = 0
+    prog.mode = "end-hold"
+    prog.hold_pending = 1
+    prog.manual_hold = True
+    ok, _msg = prog.play()          # 스페이스 1번: 스탠바이만
+    assert ok and prog.current == 1 and prog.mode == "standby", (prog.current, prog.mode)
+    ok, _msg = prog.play()          # 스페이스 또 1번: 재생
+    assert prog.mode == "play", prog.mode

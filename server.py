@@ -64,7 +64,7 @@ DATA_DIR = user_data_dir()
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.2.2")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.2.3")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -3748,6 +3748,13 @@ class ProgramPlayer:
         return len(clean)
 
     def play(self):
+        # 수동 넘김 대기 중 첫 재생 입력(스페이스바/▶)은 재생이 아니라
+        # 다음 아이템 스탠바이까지만 한다. 한 번 더 눌러야 재생된다.
+        with self.lock:
+            waiting = (self.mode == "end-hold"
+                       and self._playable(self.hold_pending))
+        if waiting:
+            return self.manual_advance()
         self._next_epoch()
         with self.lock:
             self.hold_pending = -1

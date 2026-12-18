@@ -1059,8 +1059,12 @@
   }
   .endbtn{flex:0 0 auto;min-height:30px;padding:2px 10px;font-size:13px;font-weight:800;
     border-radius:999px;border:1px solid #cbd5e1;background:#f1f5f9;color:#475569}
-  .endbtn.hold{background:#fef3c7;border-color:#f59e0b;color:#92400e}
-  .endbtn.next{background:#dcfce7;border-color:#22c55e;color:#166534}
+  .endbtn.hold{background:#facc15;border:2px solid #a16207;color:#422006}
+  .endbtn.next{background:#22c55e;border:2px solid #15803d;color:#fff}
+  #btnBulkHold{background:#facc15;border:2px solid #a16207;color:#422006;font-weight:900}
+  #btnBulkNext{background:#22c55e;border:2px solid #15803d;color:#fff;font-weight:900}
+  #list li.end-hold:not(.playing){box-shadow:inset 6px 0 0 #eab308}
+  #list li.end-next:not(.playing){box-shadow:inset 6px 0 0 #22c55e}
   .hdcliplist{margin-top:8px;display:flex;flex-direction:column;gap:6px;max-height:260px;overflow-y:auto}
   .hdclip{display:flex;align-items:center;gap:8px;padding:6px 8px;border:1px solid #e2e8f0;border-radius:8px;background:#fff}
   .hdclip .meta{flex:1 1 auto;min-width:0}
@@ -1654,7 +1658,7 @@
           </div>
           <div class="swinfo"><b id="pgmNo">-</b><span class="swfile" id="pgmName">재생할 파일을 고르세요</span><span class="swstate" id="pgmState">정지</span></div>
           <button type="button" class="takebtn nextstandbybtn" id="btnNextStandby" disabled
-                  title="홀드 수동 넘김 대기 중일 때 누르면 다음 아이템 첫 화면이 PGM으로 넘어와 스탠바이로 대기합니다. 넘김만 되고 재생은 되지 않습니다. 재생은 스페이스바(또는 ▶ 재생)를 누르세요.">⏸ 다음 아이템 스탠바이 <span class="hint">넘김만 · 재생은 스페이스바</span></button>
+                  title="홀드 수동 넘김 대기 중일 때 누르면 다음 아이템 첫 화면이 PGM으로 넘어와 스탠바이로 대기합니다. 넘김만 되고 재생은 되지 않습니다. 재생은 스페이스바(또는 ▶ 재생)를 누르세요.">⏸ 다음 아이템 스탠바이 <span class="hint">스페이스바 한 번 더 누르면 재생</span></button>
         </div>
       </div>
       <div class="now" id="nowTitle">재생할 파일을 목록에서 고르세요</div>
@@ -2715,6 +2719,12 @@ function showCtxMenu(i, x, y){
     menu.appendChild(b);
   };
   add("▶ 재생", () => play(i), excluded);
+  add(i === standbyIdx && i === current
+      ? "⏸ 스탠바이 끄기"
+      : "⏸ 이 아이템 스탠바이 (PGM 첫 화면 대기)", () => {
+    selected = i;
+    standbySelected();
+  }, excluded);
   add("⏸ PVW에 세우기 (다음 화면 대기)", () => {
     cueStandby(i);
     progCmd("pvw", { index: i }).then(r => { if (r && r.message) msg(r.message); });
@@ -2755,7 +2765,8 @@ function render(){
     li.draggable = true; li.dataset.i = i;
     li.className = [i === current ? "playing" : i === nextIdx ? "next" : "",
                     i === selected ? "selected" : "",
-                    isExcluded(it) ? "excluded" : ""].filter(Boolean).join(" ");
+                    isExcluded(it) ? "excluded" : "",
+                    endActionOf(it) === "hold" ? "end-hold" : "end-next"].filter(Boolean).join(" ");
     const st = isExcluded(it) ? '<span class="st excluded">제외</span>'
       : i === standbyIdx && i === current ? '<span class="st standby">⏸ 준비중</span>'
       : i === current ? '<span class="st play">▶ 재생중</span>'
@@ -3024,9 +3035,9 @@ function play(i, startAt, keepPaused){
        이제 재생을 아예 시작하지 않고, 혹시 재생이 시작돼도 즉시 멈춘다.
        재생은 스페이스바(▶ 재생)를 눌러야 시작된다. */
     const holdStill = () => { if (standbyIdx === i) video.pause(); };  /* 스페이스바로 시작하면 standbyIdx가 풀려 멈추지 않는다 */
-    video.addEventListener("loadeddata", holdStill, { once:true });
-    video.addEventListener("canplay", holdStill, { once:true });
-    video.addEventListener("playing", holdStill, { once:true });
+    if (video._holdStill) ["loadeddata","canplay","playing"].forEach(ev => video.removeEventListener(ev, video._holdStill));
+    video._holdStill = holdStill;
+    ["loadeddata","canplay","playing"].forEach(ev => video.addEventListener(ev, holdStill));
     video.pause();
     video.load();
   } else {
@@ -3130,8 +3141,8 @@ function advanceTo(i){
    재생 버튼을 누르면 그 자리에서 바로 시작된다. */
 function cueStandby(i, why){
   if (i < 0 || i >= items.length || isExcluded(items[i])) return false;
+  standbyIdx = i;   /* play() 전에 세워 첫 화면 가드가 바로 듣게 한다 */
   play(i, trimStart(items[i]), true, { user:false });   /* 스탠바이는 서버에 따로 알린다 */
-  standbyIdx = i;
   render();
   msg((why ? why + " " : "") + "재생 준비중: " + (i + 1) + "번 " + items[i].name
       + " 첫 화면에서 대기 중입니다. 스페이스바(▶ 재생)를 누르면 시작합니다.");
@@ -3234,8 +3245,8 @@ function renderManualHold(){
     big.innerHTML = ready
       ? "⏸ 다음 아이템 스탠바이"
         + ' <span class="hint">' + (waiting + 1) + "번 " + items[waiting].name
-        + " · 넘김만 · 재생은 스페이스바</span>"
-      : '⏸ 다음 아이템 스탠바이 <span class="hint">넘김만 · 재생은 스페이스바</span>';
+        + " · 스페이스바 한 번 더 누르면 재생</span>"
+      : '⏸ 다음 아이템 스탠바이 <span class="hint">스페이스바 한 번 더 누르면 재생</span>';
   }
 }
 async function setManualHold(on){
@@ -3353,6 +3364,7 @@ function seekBy(d){
 
 /* 재생 버튼 하나가 재생/일시정지를 번갈아 한다 */
 $("btnPlay").onclick = () => {
+  if (manualWaitingIdx() >= 0) { nextItemStandby(); return; }  /* 첫 입력: 다음 스탠바이만, 또 눌러야 재생 */
   if (progState.onair) {
     /* 송출 중 재생/일시정지는 서버 상태를 보고 명령만 보낸다 (로컬 재생 없음).
        서버가 실패하면(재생할 항목 없음·디코더 오류 등) 이유를 반드시 보여 준다. */
@@ -5049,8 +5061,9 @@ document.addEventListener("keydown", e => {
   if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA"
             || t.tagName === "SELECT" || t.isContentEditable)) return;
   e.preventDefault();
-  if (progState.onair && (progState.mode === "standby" || progState.mode === "end-hold"))
-    $("btnPlay").click();   /* Hold 대기 중: 스페이스바로 그 클립 시작 */
+  if (manualWaitingIdx() >= 0) nextItemStandby();  /* 스페이스 1번: 다음 아이템 스탠바이 */
+  else if (progState.onair && (progState.mode === "standby" || progState.mode === "end-hold"))
+    $("btnPlay").click();   /* 스페이스 또 1번: 스탠바이 클립 재생 */
   else if (progState.onair) doTake();
   else if ($("btnPlay")) $("btnPlay").click();
 });
