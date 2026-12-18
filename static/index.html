@@ -1088,6 +1088,24 @@
   .settingswide{max-width:1920px;margin:0 auto 14px!important}
   @media (max-width:1100px){.settingsgrid{columns:1}}
   #pageSettings .codecbar{margin-top:0}
+  /* 엘가토 스트림덱: 주요 기능 8개를 한 화면에 4x2 타일로 꽉 채운다 */
+  .sdgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:10px}
+  @media (max-width:1100px){.sdgrid{grid-template-columns:repeat(2,1fr)}}
+  .sdtile{border:2px solid #cbd5e1;border-top:8px solid #2563eb;border-radius:12px;
+    padding:12px;background:#f8fafc;display:flex;flex-direction:column;gap:7px;min-width:0}
+  .sdtile .sdlabel{font-size:19px;font-weight:900;color:#0f2a4a;white-space:nowrap;
+    overflow:hidden;text-overflow:ellipsis}
+  .sdtile .sdhot{align-self:flex-start;background:#0d3c6b;color:#fff;border-radius:999px;
+    padding:2px 10px;font-size:13px;font-weight:800}
+  .sdtile .sdurl{font-size:11px;color:#64748b;white-space:nowrap;overflow:hidden;
+    text-overflow:ellipsis}
+  .sdtile .sdrow{display:flex;gap:6px;margin-top:auto}
+  .sdtile .sdrow button{flex:1;min-height:38px;font-size:14px;font-weight:800;cursor:pointer}
+  .sdtile.sd-playpause{border-top-color:#16a34a}
+  .sdtile.sd-stop{border-top-color:#dc2626}
+  .sdtile.sd-next-standby,.sdtile.sd-standby{border-top-color:#eab308}
+  .sdtile.sd-take{border-top-color:#7c3aed}
+  .sdtile.sd-manual-hold{border-top-color:#ea580c}
   .rec-settings-hint{margin-top:8px;font-size:13px}
   /* 하이퍼덱 탭 (v1.8.3): 녹화 탭처럼 왼쪽에 미리보기 2대를 위아래로 크게 두고,
      오른쪽에 연결 설정·파일 전송을 두어 따로 스크롤한다. */
@@ -1937,6 +1955,16 @@
           <button id="btnQualitySave">설정 저장</button>
           <div class="codecnote">HD422는 HD 규격이라 4K를 골라도 1920×1080으로 저장됩니다. 4K 녹화는 H.264를 쓰세요. <span id="gpuNote"></span></div>
         </div>
+      </div>
+      <div class="card settingswide" id="streamDeckCard">
+        <h2>🎛 엘가토 스트림덱 버튼 8개 (한 화면)</h2>
+        <div class="note">스트림덱 앱에서 버튼마다 <b>시스템 &gt; 웹사이트</b> 액션을 끌어다 놓고,
+          아래 타일의 <b>[주소 복사]</b>를 눌러 그 주소를 붙여넣은 뒤
+          <b>백그라운드에서 GET 요청</b>을 켜세요. 누를 때마다 새 창이 열리지 않고 명령만 실행됩니다.
+          주소 끝 열쇠는 이 PC 전용이라 업데이트해도 그대로 씁니다. 남에게 주지 마세요.<br>
+          웹사이트 액션 대신 <b>단축키</b> 액션에 타일의 <b>Ctrl+Alt+숫자</b>를 넣어도 됩니다
+          (이 화면 창이 앞에 있을 때 동작). 타일의 <b>[시험]</b>을 누르면 지금 바로 한 번 실행해 봅니다.</div>
+        <div class="sdgrid" id="sdGrid"><div class="note">불러오는 중…</div></div>
       </div>
     <div class="settingsgrid">
       <div class="card streamcard" id="streamCard">
@@ -5014,6 +5042,104 @@ async function pollProgram(){
   } catch(e) {}
 }
 setInterval(pollProgram, 1000);
+
+/* ===== 엘가토 스트림덱 버튼 8개 (v2.2.4) =====
+   송출 중 명령은 서버가 바로 실행하고, 송출이 꺼진 로컬 재생 명령은
+   서버 대기열에 쌓였다가 이 창이 0.2초마다 가져가 화면 버튼과 똑같이 실행한다. */
+const SD_LABELS = { prev:"⏮ 이전 아이템", playpause:"▶ 재생/일시정지",
+  next:"⏭ 다음 아이템", stop:"■ 정지", "next-standby":"⏸ 다음 아이템 스탠바이",
+  take:"⇄ TAKE", "manual-hold":"✋ 수동 넘김 ON/OFF", standby:"⏸ 스탠바이 ON/OFF" };
+function runStreamDeckAction(id){
+  if (typeof uiWindowLocked !== "undefined" && uiWindowLocked) return;
+  if (id === "prev") $("btnPrev").click();
+  else if (id === "playpause") $("btnPlay").click();
+  else if (id === "next") $("btnSkip").click();
+  else if (id === "stop") stopPlayback();
+  else if (id === "next-standby") nextItemStandby();
+  else if (id === "take") doTake();
+  else if (id === "manual-hold") setManualHold(!manualHold);
+  else if (id === "standby") standbySelected();
+  else return;
+  msg("스트림덱: " + (SD_LABELS[id] || id));
+}
+setInterval(async () => {
+  if (typeof uiWindowLocked !== "undefined" && uiWindowLocked) return;
+  try {
+    const r = await fetch("/api/streamdeck/poll");
+    const d = await r.json();
+    (d.actions || []).forEach(runStreamDeckAction);
+  } catch(e) {}
+}, 200);
+/* 단축키 액션용: Ctrl+Alt+1~8 (위 타일 순서와 같다) */
+const SD_HOTKEY_ORDER = ["prev","playpause","next","stop",
+                         "next-standby","take","manual-hold","standby"];
+document.addEventListener("keydown", e => {
+  if (e.repeat || !e.ctrlKey || !e.altKey) return;
+  const m = /^Digit([1-8])$/.exec(e.code || "");
+  if (!m) return;
+  const t = e.target;
+  if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA"
+            || t.tagName === "SELECT" || t.isContentEditable)) return;
+  e.preventDefault();
+  runStreamDeckAction(SD_HOTKEY_ORDER[Number(m[1]) - 1]);
+});
+async function copyText(text){
+  try { await navigator.clipboard.writeText(text); return true; }
+  catch(e) {
+    const ta = document.createElement("textarea");
+    ta.value = text; document.body.appendChild(ta); ta.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch(err) {}
+    ta.remove();
+    return ok;
+  }
+}
+async function renderStreamDeck(){
+  const grid = $("sdGrid");
+  if (!grid) return;
+  try {
+    const r = await fetch("/api/streamdeck/info");
+    const d = await r.json();
+    grid.innerHTML = "";
+    (d.actions || []).forEach(a => {
+      const tile = document.createElement("div");
+      tile.className = "sdtile sd-" + a.id;
+      const label = document.createElement("div");
+      label.className = "sdlabel"; label.textContent = a.label;
+      const hot = document.createElement("div");
+      hot.className = "sdhot"; hot.textContent = a.hotkey;
+      const url = document.createElement("div");
+      url.className = "sdurl"; url.textContent = a.url; url.title = a.url;
+      const row = document.createElement("div");
+      row.className = "sdrow";
+      const copy = document.createElement("button");
+      copy.textContent = "주소 복사";
+      copy.onclick = async () => {
+        copy.blur();
+        msg(await copyText(a.url)
+          ? a.label + " 주소를 복사했습니다. 스트림덱 웹사이트 액션에 붙여넣으세요."
+          : "복사가 안 됐습니다. 타일 주소를 길게 눌러 직접 복사해 주세요.");
+      };
+      const test = document.createElement("button");
+      test.textContent = "시험";
+      test.onclick = async () => {
+        test.blur();
+        try {
+          const rr = await fetch(a.url);
+          const dd = await rr.json();
+          msg(dd.message || (a.label + " 시험"));
+        } catch(e) { msg("시험 실패: 서버에 닿지 않았습니다."); }
+        pollProgram();
+      };
+      row.append(copy, test);
+      tile.append(label, hot, url, row);
+      grid.appendChild(tile);
+    });
+  } catch(e) {
+    grid.innerHTML = '<div class="note">스트림덱 주소를 불러오지 못했습니다.</div>';
+  }
+}
+renderStreamDeck();
 /* 송출 중에는 받은 서버 위치에서 시간 표시를 부드럽게 이어 간다 */
 setInterval(() => {
   if (progState.onair && !scrubbing) updateTimeDisplays();

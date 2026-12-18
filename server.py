@@ -64,7 +64,7 @@ DATA_DIR = user_data_dir()
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.2.3")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.2.4")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -5701,6 +5701,117 @@ PASSTHROUGH_OUT = PassthroughOut()
 PROGRAM_OUTPUTS = ProgramOutputs()
 
 
+# --- 엘가토 스트림덱 버튼 (v2.2.4) ---------------------------------------
+# 스트림덱 앱의 [시스템 > 웹사이트] 액션에 아래 주소를 넣고
+# '백그라운드에서 GET 요청'을 켜면, 버튼 한 번이 명령 하나가 된다.
+# 주소에는 이 PC에서만 만든 열쇠(key)가 붙는다: 외부 웹페이지가
+# <img src="http://127.0.0.1:8090/api/streamdeck/stop"> 같은 식으로
+# 몰래 정지를 거는 일을 막기 위해서다. 열쇠는 사용자 데이터 폴더에
+# 보관돼 업데이트해도 스트림덱 설정을 다시 할 필요가 없다.
+STREAMDECK_ACTIONS = (
+    {"id": "prev", "label": "⏮ 이전 아이템", "hotkey": "Ctrl+Alt+1"},
+    {"id": "playpause", "label": "▶ 재생/일시정지", "hotkey": "Ctrl+Alt+2"},
+    {"id": "next", "label": "⏭ 다음 아이템", "hotkey": "Ctrl+Alt+3"},
+    {"id": "stop", "label": "■ 정지", "hotkey": "Ctrl+Alt+4"},
+    {"id": "next-standby", "label": "⏸ 다음 아이템 스탠바이", "hotkey": "Ctrl+Alt+5"},
+    {"id": "take", "label": "⇄ TAKE", "hotkey": "Ctrl+Alt+6"},
+    {"id": "manual-hold", "label": "✋ 수동 넘김 ON/OFF", "hotkey": "Ctrl+Alt+7"},
+    {"id": "standby", "label": "⏸ 스탠바이 ON/OFF", "hotkey": "Ctrl+Alt+8"},
+)
+_STREAMDECK_IDS = {a["id"] for a in STREAMDECK_ACTIONS}
+_sd_queue = []
+_sd_lock = threading.Lock()
+_sd_token_cache = ""
+
+
+def streamdeck_token():
+    """스트림덱 주소에 붙는 열쇠. 없으면 만들어 사용자 폴더에 보관한다."""
+    global _sd_token_cache
+    env = os.environ.get("PLAYRECODER_STREAMDECK_TOKEN", "").strip()
+    if env:
+        return env
+    if _sd_token_cache:
+        return _sd_token_cache
+    f = DATA_DIR / "streamdeck_token.txt"
+    try:
+        tok = f.read_text(encoding="utf-8").strip()
+    except Exception:
+        tok = ""
+    if len(tok) < 16:
+        tok = secrets.token_urlsafe(18)
+        try:
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            f.write_text(tok, encoding="utf-8")
+            try:
+                os.chmod(f, 0o600)
+            except OSError:
+                pass
+        except Exception:
+            pass
+    _sd_token_cache = tok
+    register_secret(tok)
+    return tok
+
+
+def streamdeck_info():
+    tok = streamdeck_token()
+    return {"ok": True, "actions": [
+        {**a, "url": f"http://127.0.0.1:{PORT}/api/streamdeck/{a['id']}?key={tok}"}
+        for a in STREAMDECK_ACTIONS]}
+
+
+def streamdeck_poll():
+    """화면 창이 가져갈 대기 명령. 가져간 것은 비운다 (한 번만 실행)."""
+    with _sd_lock:
+        pending = list(_sd_queue)
+        _sd_queue.clear()
+    return {"ok": True, "actions": pending}
+
+
+def streamdeck_command(action, key):
+    """스트림덱 버튼 하나를 실행한다.
+
+    송출 중이면 서버가 바로 실행한다 (화면이 닫혀 있어도 PGM은 동작).
+    송출이 꺼진 로컬 재생과, 선택 항목을 아는 화면이 필요한 스탠바이는
+    화면 창 대기열에 넣어 화면 버튼과 똑같이 실행한다.
+    """
+    action = str(action or "").strip().lower()
+    if action not in _STREAMDECK_IDS:
+        return {"ok": False, "status": 404, "message": "알 수 없는 스트림덱 명령입니다."}
+    if not secrets.compare_digest(str(key or ""), streamdeck_token()):
+        return {"ok": False, "status": 403, "message": "스트림덱 열쇠가 맞지 않습니다. "
+                                        "설정 탭에서 주소를 다시 복사해 주세요."}
+    label = next(a["label"] for a in STREAMDECK_ACTIONS if a["id"] == action)
+    if action != "standby" and PROGRAM_OUT.running:
+        try:
+            if action == "playpause":
+                with PROGRAM.lock:
+                    playing = PROGRAM.mode == "play"
+                ok, msg = PROGRAM.pause() if playing else PROGRAM.play()
+            elif action == "next-standby":
+                ok, msg = PROGRAM.manual_advance()
+            elif action == "take":
+                ok, msg = PROGRAM.take()
+            elif action == "stop":
+                ok, msg = PROGRAM.stop()
+            elif action == "prev":
+                ok, msg = PROGRAM.prev()
+            elif action == "next":
+                ok, msg = PROGRAM.next()
+            elif action == "manual-hold":
+                ok, msg = PROGRAM.set_manual_hold(
+                    not PROGRAM._manual_hold_enabled())
+            else:
+                ok, msg = False, "알 수 없는 스트림덱 명령입니다."
+        except Exception as e:
+            ok, msg = False, f"스트림덱 명령 실패: {e}"
+        return {"ok": ok, "message": msg, "action": action, "queued": False}
+    with _sd_lock:
+        _sd_queue.append(action)
+    return {"ok": True, "action": action, "queued": True,
+            "message": f"스트림덱: {label}"}
+
+
 def program_onair(on=True):
     """PGM(1번)·패스스루(3번) SDI 출력을 켜고 끈다. 4번은 예비(미사용).
 
@@ -5896,6 +6007,15 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
+        elif u.path == "/api/streamdeck/info":
+            self._json(streamdeck_info())
+        elif u.path == "/api/streamdeck/poll":
+            self._json(streamdeck_poll())
+        elif u.path.startswith("/api/streamdeck/"):
+            action = u.path.rsplit("/", 1)[-1]
+            key = (q.get("key") or [""])[0]
+            r = streamdeck_command(action, key)
+            self._json(r, r.get("status", 200))
         elif u.path == "/api/health":
             # 새 버전이 다시 켜졌는지 브라우저가 확인하는 곳 (업데이트 재시작 뒤 자동 새로고침)
             self._json({"ok": True, "app": "play-recoder",

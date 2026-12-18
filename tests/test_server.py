@@ -814,9 +814,9 @@ def _index_html():
     return (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
 
 
-def test_app_version_is_2_2_3():
-    assert server.APP_VERSION == "2.2.3"
-    assert 'PLAYRECODER_VERSION", "2.2.3"' in (
+def test_app_version_is_2_2_4():
+    assert server.APP_VERSION == "2.2.4"
+    assert 'PLAYRECODER_VERSION", "2.2.4"' in (
         Path(server.BASE) / "server.py").read_text(encoding="utf-8")
 
 
@@ -4616,3 +4616,62 @@ def test_v223_hold_yellow_next_green_and_space_unified():
     assert ok and prog.current == 1 and prog.mode == "standby", (prog.current, prog.mode)
     ok, _msg = prog.play()          # 스페이스 또 1번: 재생
     assert prog.mode == "play", prog.mode
+
+
+def test_v224_streamdeck_eight_buttons_token_and_queue():
+    """v2.2.4: 엘가토 스트림덱 주요 기능 8개 한 화면.
+
+    주소에는 이 PC 열쇠가 붙어 열쇠 없는 호출(외부 웹페이지 몰래 호출)은
+    막히고, 송출이 꺼져 있으면 화면 창 대기열로 가서 한 번만 실행된다.
+    """
+    html = _index_html()
+    assert 'id="streamDeckCard"' in html and 'id="sdGrid"' in html
+    assert "grid-template-columns:repeat(4,1fr)" in html
+    assert "백그라운드에서 GET 요청" in html
+    assert "runStreamDeckAction" in html and "/api/streamdeck/poll" in html
+    assert "SD_HOTKEY_ORDER" in html
+    old_env = os.environ.get("PLAYRECODER_STREAMDECK_TOKEN")
+    os.environ["PLAYRECODER_STREAMDECK_TOKEN"] = "test-streamdeck-key-1234"
+    was_proc = server.PROGRAM_OUT.proc
+    try:
+        info = server.streamdeck_info()
+        ids = [a["id"] for a in info["actions"]]
+        assert ids == ["prev", "playpause", "next", "stop",
+                       "next-standby", "take", "manual-hold", "standby"]
+        assert [a["hotkey"] for a in info["actions"]] == [
+            f"Ctrl+Alt+{i}" for i in range(1, 9)]
+        assert all(a["url"].endswith("?key=test-streamdeck-key-1234")
+                   for a in info["actions"])
+        # 열쇠가 없거나 틀리면 실행되지 않는다
+        assert not server.streamdeck_command("stop", "")["ok"]
+        assert not server.streamdeck_command("stop", "wrong")["ok"]
+        assert not server.streamdeck_command(
+            "nope", "test-streamdeck-key-1234")["ok"]
+        # 송출 꺼짐: 화면 대기열로 가고, poll이 한 번만 가져간다
+        server.PROGRAM_OUT.proc = None
+        server.streamdeck_poll()
+        r = server.streamdeck_command("playpause", "test-streamdeck-key-1234")
+        assert r["ok"] and r["queued"]
+        assert server.streamdeck_poll()["actions"] == ["playpause"]
+        assert server.streamdeck_poll()["actions"] == []
+        # 스탠바이는 선택 항목을 아는 화면이 실행한다 (송출 중에도 대기열)
+        server.PROGRAM_OUT.proc = type("P", (), {"poll": lambda self: None})()
+        r = server.streamdeck_command("standby", "test-streamdeck-key-1234")
+        assert r["ok"] and r["queued"]
+        assert server.streamdeck_poll()["actions"] == ["standby"]
+        # 송출 중: 서버가 바로 실행한다
+        called = []
+        old_stop = server.PROGRAM.stop
+        server.PROGRAM.stop = lambda: (called.append("stop"), (True, "정지"))[1]
+        try:
+            r = server.streamdeck_command("stop", "test-streamdeck-key-1234")
+        finally:
+            server.PROGRAM.stop = old_stop
+        assert r["ok"] and not r["queued"] and called == ["stop"]
+    finally:
+        server.PROGRAM_OUT.proc = was_proc
+        server.streamdeck_poll()
+        if old_env is None:
+            os.environ.pop("PLAYRECODER_STREAMDECK_TOKEN", None)
+        else:
+            os.environ["PLAYRECODER_STREAMDECK_TOKEN"] = old_env
