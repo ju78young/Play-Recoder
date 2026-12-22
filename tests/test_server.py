@@ -3842,8 +3842,9 @@ def test_v204_take_keeps_first_audio_frame_in_output():
             pass
 
     _program_reset()
+    prog = server.PROGRAM
+    old_bus, old_pvw_bus = prog.bus, prog.pvw_bus
     try:
-        prog = server.PROGRAM
         with prog.lock:
             prog.items = [{"name": "a.mp4", "path": "/nope/a.mp4", "duration": 5},
                           {"name": "b.mp4", "path": "/nope/b.mp4", "duration": 5}]
@@ -3880,6 +3881,8 @@ def test_v204_take_keeps_first_audio_frame_in_output():
             assert prog.position == 1           # 첫 프레임은 이미 TAKE 때 셈에 들어갔다
             assert prog.current == 1 and prog.mode == "play"
     finally:
+        # 시험용 버스로 바꾼 것을 되돌린다 (전역 PROGRAM_OUT·PROGRAM_FEED 가 원래 버스를 본다)
+        prog.bus, prog.pvw_bus = old_bus, old_pvw_bus
         _program_reset()
 
 
@@ -6091,7 +6094,8 @@ def test_v227_program_onair_preview_only_keeps_playback(monkeypatch):
         assert server.PROGRAM_FEED.start()[0]
         q, _init = server.PROGRAM_FEED.subscribe()
         try:
-            assert server.PROGRAM_FEED.init_ready.wait(6), "미리보기 초기화가 오지 않는다"
+            ok_init = server.PROGRAM_FEED.init_ready.wait(10)
+            assert ok_init, f"미리보기 초기화가 오지 않는다: {server.PROGRAM_FEED.status()}"
             end = time.time() + 6
             while time.time() < end and server.PROGRAM.status()["position"] < 0.3:
                 time.sleep(0.05)
@@ -6448,9 +6452,14 @@ def test_v227_frame_latency_and_output_wait_are_measured():
         assert out.start("__test__")[0]
         std = server.PROGRAM.std
         black = server._black_frame(std)
-        # 버스에 프레임을 보태면 출력이 받아 ffmpeg 로 쓴다
-        for _ in range(12):
+        # 버스에 프레임을 보태면 출력이 받아 ffmpeg 로 쓴다.
+        # ffmpeg가 소리 포트에 연결하기 전에는 소리를 못 받아 첫 프레임에서 멈출 수
+        # 있으므로(느린 시작), 최소 12장을 보내고 쓸 때까지(최대 8초) 계속 보낸다.
+        end = time.time() + 8
+        sent = 0
+        while time.time() < end and (sent < 12 or out.status()["written"] < 5):
             server.PROGRAM.bus.publish(black, server.silence(1601))
+            sent += 1
             time.sleep(0.01)
         end = time.time() + 5
         while time.time() < end and out.status()["written"] < 5:
@@ -6470,6 +6479,47 @@ def test_v227_frame_latency_and_output_wait_are_measured():
             assert key in pl and pl[key] >= 0, key
     finally:
         _program_reset()
+
+
+def test_v227_audio_writer_waits_for_ffmpeg_connection_instead_of_dropping():
+    """ffmpeg가 소리 포트에 연결하기 전(느린 시작)에 온 소리 조각을 버리지 않고 기다렸다 보낸다.
+
+    예전에는 연결 전 조각을 그냥 버려, 소리를 못 받은 ffmpeg가 영상 읽기를 멈추고
+    미리보기 초기화·출력이 오지 않았다.
+    """
+    class _Conn:
+        def __init__(self):
+            self.data = bytearray()
+
+        def settimeout(self, t):
+            pass
+
+        def sendall(self, chunk):
+            self.data.extend(chunk)
+
+    for out in (server.ProgramOut(), server.ProgramFeed()):
+        out._run = True
+        conn = _Conn()
+        worker = threading.Thread(target=out._audio_writer, daemon=True)
+        worker.start()
+        try:
+            out._audio_q.put(b"a" * 6404)
+            time.sleep(0.25)
+            assert out.audio_sent == 0 and not conn.data, "연결 전인데 조각을 보내 버렸다"
+            out._audio_conn = conn
+            end = time.time() + 3
+            while time.time() < end and out.audio_sent < 6404:
+                time.sleep(0.02)
+            assert out.audio_sent == 6404 and bytes(conn.data) == b"a" * 6404
+            out._audio_q.put(b"b" * 6404)
+            end = time.time() + 3
+            while time.time() < end and out.audio_sent < 12808:
+                time.sleep(0.02)
+            assert out.audio_sent == 12808 and bytes(conn.data) == b"a" * 6404 + b"b" * 6404
+        finally:
+            out._run = False
+            worker.join(timeout=2)
+        assert not worker.is_alive(), "연결 대기 중 멈춰도 _run=False면 빠져나와야 한다"
 
 
 def test_v227_stability_checklist_documents_manual_checks():

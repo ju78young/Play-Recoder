@@ -5238,7 +5238,17 @@ class ProgramOut:
             except queue.Empty:
                 continue                 # 새 프레임이 아직 없다 (영상도 멈춰 있음)
             if conn is None:
-                continue
+                # ffmpeg가 아직 소리 포트에 연결하지 않았다(느린 시작).
+                # 이때 조각을 버리면 ffmpeg는 소리를 못 받아 영상 읽기를 멈춘 채로
+                # 서 있게 된다. 연결될 때까지(또는 출력을 멈출 때까지) 이 조각을 들고 기다린다.
+                while self._run:
+                    with self.lock:
+                        conn = self._audio_conn
+                    if conn is not None:
+                        break
+                    time.sleep(0.02)
+                if conn is None:
+                    return
             try:
                 conn.sendall(chunk)
             except socket.timeout:
@@ -5749,7 +5759,17 @@ class ProgramFeed:
             except queue.Empty:
                 continue
             if conn is None:
-                continue
+                # ffmpeg가 아직 소리 포트에 연결하지 않았다(느린 시작).
+                # 이때 조각을 버리면 ffmpeg는 소리를 못 받아 영상 읽기를 멈춘 채로
+                # 서 있게 된다(미리보기 초기화가 오지 않음). 연결될 때까지 기다린다.
+                while self._run:
+                    with self.lock:
+                        conn = self._audio_conn
+                    if conn is not None:
+                        break
+                    time.sleep(0.02)
+                if conn is None:
+                    return
             try:
                 conn.sendall(chunk)
             except socket.timeout:
@@ -6131,7 +6151,16 @@ class MonitorOut:
             except queue.Empty:
                 continue
             if conn is None:
-                continue
+                # ffmpeg가 아직 소리 포트에 연결하지 않았다(느린 시작).
+                # 조각을 버리면 ffmpeg가 소리를 못 받아 영상 읽기를 멈춘다.
+                while self._run:
+                    with self.lock:
+                        conn = self._audio_conn
+                    if conn is not None:
+                        break
+                    time.sleep(0.02)
+                if conn is None:
+                    return
             try:
                 conn.sendall(chunk)
             except Exception:
