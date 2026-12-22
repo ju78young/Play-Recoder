@@ -350,4 +350,5 @@ ffmpeg.exe와 rclone.exe를 exe 옆에 같이 배포하면 됩니다.
 - `tests/test_server.py` — 자동 시험
 - `Play-Recoder-mac.spec`, `scripts/build_macos.sh`, `.github/workflows/build-macos.yml`, `drafts/build-macos.yml` — macOS 빌드
 - `docs/MACOS_SETUP.md` — 맥 설치·UltraStudio 4K Mini/1포트 장치 안내
+- `docs/STABILITY_CHECKLIST_V227.md` — v2.2.7 안정성 수정 자동 검증 결과와 Windows·macOS 실기 수동 검증 체크리스트
 - 실행 중 생기는 것: `settings.json`, `playlists/`, `uploads/`, `recordings/` (맥 .app 은 `~/Library/Application Support/Play-Recoder`)

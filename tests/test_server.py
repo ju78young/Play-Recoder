@@ -4321,6 +4321,10 @@ if __name__ == "__main__":
     failed = []
     for _name, _fn in sorted(globals().items()):
         if _name.startswith("test_") and isinstance(_fn, types.FunctionType):
+            # pytest fixture(monkeypatch 등)를 받는 시험은 직접 실행에서는 건넌다
+            _req = _fn.__code__.co_argcount - len(_fn.__defaults__ or ())
+            if _req > 0:
+                continue
             try:
                 _fn()
             except Exception as _e:      # noqa: BLE001
@@ -6316,3 +6320,172 @@ def test_v227_rapid_keys_and_mode_switches_keep_single_engine():
         _program_reset()
         server.SETTINGS_FILE = old_settings
         server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_v227_sdi_output_state_distinguishes_hardware_and_preview(monkeypatch):
+    """SDI 출력 상태: 실제 장비 출력과 화면 미리보기(테스트 출력)·브라우저 미리보기 피드를 구분한다."""
+    _program_reset()
+    old_settings = server.SETTINGS_FILE
+    folder = _tmpdir()
+    try:
+        server.SETTINGS_FILE = Path(folder) / "settings.json"
+        server.save_settings({"port_pgm_out": "", "port_pvw_out": "",
+                              "port_passthrough_out": "", "port_play_out": "",
+                              "port_monitor_out": ""})
+        monkeypatch.setattr(server, "decklink_input_supported", lambda: False)
+        monkeypatch.setattr(server, "decklink_output_available", lambda: False)
+        monkeypatch.setattr(server, "decklink_devices_detail",
+                            lambda force=False: ([], "decklink 없음"))
+        assert server.program_onair(True)[0]
+        st = server.PROGRAM.status()
+        assert st["onair"] and not st["onair_hardware"] and st["preview_only"]
+        out = st["output"]
+        assert out["mode"] == "preview" and out["preview"] and not out["hardware"]
+        assert "reconnecting" in out and "restarts" in out and "latency" in out
+        # 브라우저 화면 미리보기(PGM 피드)는 SDI 장비와 별개 상태다
+        assert "preview" in st and "pgm_feed" in st["preview"]
+        assert not st["preview"]["pgm_feed"]["running"]
+        assert server.PROGRAM_FEED.start()[0]
+        assert server.PROGRAM.status()["preview"]["pgm_feed"]["running"]
+        assert not server.PROGRAM.status()["onair_hardware"]   # 피드가 떠도 SDI 장비는 아님
+        server.PROGRAM_FEED.stop()
+        # 장치 이름이 실제 DeckLink 이면 hardware 로 구분된다
+        with server.PROGRAM_OUT.lock:
+            server.PROGRAM_OUT.device = "DeckLink Duo 2 (1)"
+        st2 = server.PROGRAM.status()
+        assert st2["output"]["mode"] == "hardware" and st2["output"]["hardware"]
+        assert not st2["output"]["preview"] and st2["onair_hardware"]
+        server.program_onair(False)
+    finally:
+        _program_reset()
+        server.SETTINGS_FILE = old_settings
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_v227_sdi_watchdog_recovers_after_disconnect_and_retries_with_backoff(monkeypatch):
+    """SDI 출력이 끊기면 계속 재시도(점점 긴 간격)하고, 장치가 돌아오면 상태를 복구한다."""
+    class FakeOut:
+        def __init__(self, label):
+            self.label = label
+            self.device = "DeckLink Duo 2 (1)"
+            self.running = False
+            self.was_running = False
+            self.reconnecting = False
+            self.restarts = 0
+            self.started_at = 0.0
+            self._starting = False
+            self.starts = 0
+            self.start_times = []
+            self.fail_left = 0
+
+        def start(self, dev=None, std=None):
+            self.starts += 1
+            self.start_times.append(time.monotonic())
+            if self.fail_left > 0:
+                self.fail_left -= 1
+                self.running = False
+                return False, "장치를 찾지 못했습니다"
+            self.running = True
+            self.started_at = time.time()
+            return True, "켰습니다"
+
+    class FakeProg:
+        def __init__(self):
+            self.alerts = []
+
+        def _set_alert(self, text):
+            self.alerts.append(text)
+
+    pgm, pvw = FakeOut("PGM"), FakeOut("PVW")
+    fp = FakeProg()
+    monkeypatch.setattr(server, "PROGRAM_OUT", pgm)
+    monkeypatch.setattr(server, "PVW_OUT", pvw)
+    monkeypatch.setattr(server, "PROGRAM", fp)
+    outs = server.ProgramOutputs()
+    try:
+        # 처음엔 정상 연결 → 2) 연결 해제: 3번 실패 뒤 4번째에 장치가 돌아온다
+        pgm.running = True
+        pgm.started_at = time.time()
+        pgm.was_running = True
+        pgm.fail_left = 3
+        outs.ensure_watchdog()
+        time.sleep(0.5)
+        pgm.running = False                    # 케이블 뺌
+        end = time.time() + 9
+        while time.time() < end and not (pgm.running and pgm.restarts >= 1):
+            time.sleep(0.05)
+        assert pgm.running, "재연결되지 않았다"
+        assert pgm.restarts == 1 and not pgm.reconnecting
+        assert pgm.starts == 4, pgm.starts      # 실패 3번 + 성공 1번 (5번 만에 포기하지 않음)
+        # 재시도 간격이 점점 길어진다 (0.5 → 1 → 2 → 4 …)
+        gaps = [pgm.start_times[i + 1] - pgm.start_times[i]
+                for i in range(len(pgm.start_times) - 1)]
+        assert gaps[0] < gaps[1] < gaps[2], gaps
+        assert any("끊겼" in a for a in fp.alerts)
+        assert any("다시 켰" in a or "다시 연결" in a for a in fp.alerts)
+        # PVW 출력도 같은 감시로 복구된다
+        pvw.running = True
+        pvw.started_at = time.time()
+        pvw.was_running = True
+        time.sleep(0.5)
+        pvw.running = False
+        end = time.time() + 4
+        while time.time() < end and not pvw.running:
+            time.sleep(0.05)
+        assert pvw.running and pvw.restarts == 1
+        assert any("PVW" in a and ("다시 켰" in a or "다시 연결" in a) for a in fp.alerts)
+    finally:
+        pgm.was_running = False
+        pvw.was_running = False
+        time.sleep(0.4)
+
+
+def test_v227_frame_latency_and_output_wait_are_measured():
+    """프레임 처리 지연과 출력 대기 시간을 상태로 측정할 수 있고, 출력은 그대로 나간다."""
+    _program_reset()
+    try:
+        out = server.PROGRAM_OUT
+        assert out.start("__test__")[0]
+        std = server.PROGRAM.std
+        black = server._black_frame(std)
+        # 버스에 프레임을 보태면 출력이 받아 ffmpeg 로 쓴다
+        for _ in range(12):
+            server.PROGRAM.bus.publish(black, server.silence(1601))
+            time.sleep(0.01)
+        end = time.time() + 5
+        while time.time() < end and out.status()["written"] < 5:
+            time.sleep(0.02)
+        st = out.status()
+        assert st["written"] >= 5, st
+        lat = st["latency"]
+        assert lat["samples"] > 0
+        assert lat["wait_avg_ms"] >= 0 and lat["write_avg_ms"] >= 0
+        assert lat["latency_max_ms"] >= lat["latency_avg_ms"] >= 0
+        # 프로그램 상태에도 처리 지연과 출력 대기 시간이 함께 보인다
+        ps = server.PROGRAM.status()
+        pl = ps["latency"]
+        assert ps["frames_out"] > 0 and pl["samples"] > 0
+        for key in ("frame_process_ms", "frame_process_avg_ms", "frame_process_max_ms",
+                    "output_wait_ms", "output_latency_ms"):
+            assert key in pl and pl[key] >= 0, key
+    finally:
+        _program_reset()
+
+
+def test_v227_stability_checklist_documents_manual_checks():
+    """Windows·macOS 실기 수동 검증 항목과 자동 검증 못 한 항목이 문서에 있다."""
+    root = Path(server.BASE)
+    doc_path = root / "docs" / "STABILITY_CHECKLIST_V227.md"
+    assert doc_path.is_file()
+    doc = doc_path.read_text(encoding="utf-8")
+    for part in ("자동 테스트로 확인한 것", "Windows 실기 수동 검증",
+                 "macOS 실기 수동 검증", "자동으로 검증하지 못한 항목",
+                 "업데이트 중 방송 작업 보호", "업데이트 상태 경합",
+                 "macOS 업데이트 복구", "업데이트 파일 선택",
+                 "DeckLink 환경 확인", "재생/뉴스 모드", "SDI 출력",
+                 "실제 DeckLink/UltraStudio 하드웨어"):
+        assert part in doc, part
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    assert "docs/STABILITY_CHECKLIST_V227.md" in readme
+    # 소스·문서에 실기 검증 구분 문구
+    assert "- [ ]" in doc
