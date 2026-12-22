@@ -9375,7 +9375,8 @@ class Updater:
         else:
             self.work_root = self.base
         self.lock = threading.Lock()
-        self.state = "idle"  # idle/checking/available/downloading/ready/error
+        self.state = "idle"  # idle/checking/available/downloading/ready/error/restarting
+        self._gen = 0        # 세대 번호: 옛 비동기 확인·다운로드 결과를 버리는 토큰
         self.latest = ""
         self.release_url = UPDATE_PAGE_URL
         self.asset = None
@@ -9435,22 +9436,42 @@ class Updater:
             for k, v in kw.items():
                 setattr(self, k, v)
 
+    def _set_if(self, gen, **kw):
+        """gen 이 지금 세대일 때만 상태를 바꾼다 (늦게 온 옛 결과가 덮어쓰지 않게)."""
+        with self.lock:
+            if gen is not None and gen != self._gen:
+                return False
+            for k, v in kw.items():
+                setattr(self, k, v)
+            return True
+
+    def is_current(self, gen):
+        with self.lock:
+            return gen is None or gen == self._gen
+
     # -- 확인 --
     def ensure_checked(self):
-        if self.state in ("checking", "downloading", "ready"):
+        with self.lock:
+            st = self.state
+        if st in ("checking", "downloading", "ready", "restarting"):
             return
         if time.time() - self.checked_at >= UPDATE_CHECK_INTERVAL:
             self.check_async()
 
     def check_async(self, force=False):
+        """새 버전 확인을 시작한다. 확인·다운로드·준비 중에는 겹쳐서 시작하지 않는다."""
         with self.lock:
-            if self.state in ("checking", "downloading"):
-                return
+            if self.state in ("checking", "downloading", "ready", "restarting"):
+                return False
             if not force and time.time() - self.checked_at < UPDATE_CHECK_INTERVAL:
-                return
+                return False
+            self._gen += 1
+            gen = self._gen
             self.state = "checking"
             self.error = ""
-        threading.Thread(target=self._check, daemon=True).start()
+            self.message = f"v{self.current} 최신 버전 확인 중…"
+        threading.Thread(target=self._check, args=(gen,), daemon=True).start()
+        return True
 
     def _open(self, url, timeout=20):
         # 실제 릴리즈는 https만. 시험용 로컬 주소(환경변수 지정)만 http 허용
@@ -9464,7 +9485,7 @@ class Updater:
             "Accept": "application/vnd.github+json"})
         return urllib.request.urlopen(req, timeout=timeout)
 
-    def _check(self):
+    def _check(self, gen=None):
         try:
             with self._open(self.api_url) as r:
                 data = json.loads(r.read().decode("utf-8"))
@@ -9474,38 +9495,52 @@ class Updater:
             asset = pick_update_asset(data.get("assets"), self.platform,
                                       getattr(self, "machine", None))
             avail = version_newer(tag, self.current)
-            self._set(
-                latest=tag,
-                release_url=data.get("html_url") or UPDATE_PAGE_URL,
-                asset=asset, checked_at=time.time(), error="",
-                state="available" if avail else "idle",
-                message=(f"새 버전 v{tag}가 나왔어요." if avail
-                         else "최신 버전입니다."))
+            with self.lock:
+                if gen is not None and (gen != self._gen or self.state != "checking"):
+                    return                      # 더 최근 작업이 있다 → 이 결과는 버린다
+                self.latest = tag
+                self.release_url = data.get("html_url") or UPDATE_PAGE_URL
+                self.asset = asset
+                self.checked_at = time.time()
+                self.error = ""
+                self.state = "available" if avail else "idle"
+                self.message = (f"새 버전 v{tag}가 나왔어요." if avail
+                                else "최신 버전입니다.")
         except Exception as e:
             # 오프라인이어도 프로그램은 그대로 쓴다. 알림만 안 뜬다.
-            self._set(state="error", checked_at=time.time(),
-                      error=f"업데이트 확인 실패: {e}",
-                      message="업데이트를 확인하지 못했습니다. 인터넷 연결을 확인해 주세요.")
+            with self.lock:
+                if gen is not None and (gen != self._gen or self.state != "checking"):
+                    return
+                self.state = "error"
+                self.checked_at = time.time()
+                self.error = f"업데이트 확인 실패: {e}"
+                self.message = "업데이트를 확인하지 못했습니다. 인터넷 연결을 확인해 주세요."
 
     # -- 다운로드·준비 --
     def apply_async(self):
         with self.lock:
+            if self.state == "checking":
+                return False, "업데이트를 확인하는 중입니다. 잠시 뒤 다시 눌러 주세요."
             if self.state == "downloading":
                 return False, "이미 업데이트를 받고 있습니다."
+            if self.state == "restarting":
+                return False, "업데이트를 설치하는 중입니다."
             if self.state == "ready":
                 return True, "업데이트 준비가 끝났습니다. 재시작하면 교체됩니다."
             if not (self.latest and version_newer(self.latest, self.current)):
                 return False, "새 버전이 없습니다. 먼저 업데이트 확인을 눌러 주세요."
             if not self.asset:
                 return False, "업데이트 파일을 찾지 못했습니다. 잠시 뒤 다시 눌러 주세요."
+            self._gen += 1
+            gen = self._gen
             self.state = "downloading"
             self.progress = 0
             self.error = ""
             self.message = f"v{self.latest} 받는 중…"
-        threading.Thread(target=self._download, daemon=True).start()
+        threading.Thread(target=self._download, args=(gen,), daemon=True).start()
         return True, self.message
 
-    def _download_file(self, url, dest, total_hint=0):
+    def _download_file(self, url, dest, total_hint=0, gen=None):
         """파일을 받아 해시·크기를 확인한다."""
         total = int(total_hint or 0)
         digest = hashlib.sha256()
@@ -9516,19 +9551,21 @@ class Updater:
                 chunk = r.read(262144)
                 if not chunk:
                     break
+                if not self.is_current(gen):
+                    raise ValueError("업데이트 작업이 취소되었습니다.")
                 f.write(chunk)
                 digest.update(chunk)
                 got += len(chunk)
                 if total:
-                    self._set(progress=min(99, int(got / total * 100)))
-        want = str(self.asset.get("digest") or "")
+                    self._set_if(gen, progress=min(99, int(got / total * 100)))
+        want = str((self.asset or {}).get("digest") or "")
         if want.startswith("sha256:") and digest.hexdigest() != want[7:]:
             raise ValueError("받은 파일이 릴리즈와 다릅니다(해시 불일치). 다시 시도해 주세요.")
         if total and got != total:
             raise ValueError("다운로드가 중간에 끊겼습니다. 다시 시도해 주세요.")
         return dest
 
-    def _download(self):
+    def _download(self, gen=None):
         try:
             # OS·아키텍처가 다른 파일을 받지 않는다 (선택 단계와 별개로 한 번 더 확인)
             if not update_asset_matches_platform(
@@ -9540,25 +9577,32 @@ class Updater:
             shutil.rmtree(work, ignore_errors=True)
             extracted.mkdir(parents=True)
             if self.platform == "darwin" and self.frozen:
-                self._download_macos(work)
+                self._download_macos(work, gen=gen)
                 return
             zip_path = work / "update.zip"
-            self._download_file(self.asset["browser_download_url"], zip_path,
-                                self.asset.get("size") or 0)
+            if gen is None:
+                self._download_file(self.asset["browser_download_url"], zip_path,
+                                    self.asset.get("size") or 0)
+            else:
+                self._download_file(self.asset["browser_download_url"], zip_path,
+                                    self.asset.get("size") or 0, gen=gen)
             src = self._extract(zip_path, extracted)
             self._sanitize(src)
             if not any((src / name).exists() for name in
                        ("Play-Recoder.exe", "PlayRecoder.exe", "server.py")):
                 raise ValueError("받은 업데이트 파일이 올바르지 않습니다. 다시 시도해 주세요.")
+            if not self.is_current(gen):
+                return
             script = self._write_updater_script(work, src)
-            self._set(state="ready", progress=100, src_dir=src, script=script,
-                      message=(f"v{self.latest} 다운로드 완료. "
-                               "재시작하면 새 버전으로 교체됩니다."))
+            self._set_if(gen, state="ready", progress=100, src_dir=src,
+                         script=script,
+                         message=(f"v{self.latest} 다운로드 완료. "
+                                  "재시작하면 새 버전으로 교체됩니다."))
         except Exception as e:
-            self._set(state="error", error=str(e),
-                      message=f"업데이트 실패: {e}")
+            self._set_if(gen, state="error", progress=0, error=str(e),
+                         message=f"업데이트 실패: {e}")
 
-    def _download_macos(self, work):
+    def _download_macos(self, work, gen=None):
         """맥 .app: .zip(.app 꾸러미) 또는 .dmg 를 받아 두고 재시작 때 꾸러미를 교체한다.
 
         zip 은 Python zipfile 로 풀지 않는다(심볼릭 링크·실행 권한이 사라짐).
@@ -9569,8 +9613,12 @@ class Updater:
         name = str((self.asset or {}).get("name") or "").lower()
         is_dmg = name.endswith(".dmg")
         archive = work / ("update.dmg" if is_dmg else "update.zip")
-        self._download_file(self.asset["browser_download_url"], archive,
-                            self.asset.get("size") or 0)
+        if gen is None:
+            self._download_file(self.asset["browser_download_url"], archive,
+                                self.asset.get("size") or 0)
+        else:
+            self._download_file(self.asset["browser_download_url"], archive,
+                                self.asset.get("size") or 0, gen=gen)
         if is_dmg:
             if not is_dmg_file(archive):
                 raise ValueError("받은 파일이 올바른 .dmg 가 아닙니다. 다시 시도해 주세요.")
@@ -9581,11 +9629,13 @@ class Updater:
             names = [i.filename.replace("\\", "/") for i in infos]
             if not any(".app/Contents/MacOS/" in n for n in names):
                 raise ValueError("받은 zip 안에 Play-Recoder.app 이 없습니다. 다시 시도해 주세요.")
-        self._set(archive=str(archive))
+        if not self.is_current(gen):
+            return
+        self._set_if(gen, archive=str(archive))
         script = self._write_updater_script(work, archive, os_name="darwin")
-        self._set(state="ready", progress=100, script=script,
-                  message=(f"v{self.latest} 다운로드 완료. "
-                           "재시작하면 앱(.app)을 새 버전으로 교체합니다."))
+        self._set_if(gen, state="ready", progress=100, script=script,
+                     message=(f"v{self.latest} 다운로드 완료. "
+                              "재시작하면 앱(.app)을 새 버전으로 교체합니다."))
 
     def _extract(self, zip_path, dest):
         with zipfile.ZipFile(zip_path) as z:
@@ -9850,6 +9900,7 @@ Log "relaunch started=$started"
             if self.state != "ready" or not self.script:
                 return False, "먼저 업데이트를 받아 주세요."
             script = self.script
+            self._gen += 1              # 뒤늦게 끝난 확인·다운로드 결과를 무효화한다
             self.state = "restarting"
             self.message = "재시작하면서 새 버전으로 교체합니다…"
         ok, err = self._launch_updater(script)

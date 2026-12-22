@@ -5625,3 +5625,191 @@ def test_macos_build_files_workflow_and_docs():
     assert "docs/MACOS_SETUP.md" in readme and "docs/DECKLINK_SETUP.md" in readme
     setup = (root / "docs" / "DECKLINK_SETUP.md").read_text(encoding="utf-8")
     assert "MACOS_SETUP.md" in setup and "UltraStudio 4K Mini" in setup
+
+
+def _make_win_update_zip():
+    import io
+    import zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("server.py", "# new version\n")
+        z.writestr("static/index.html", "<html>new</html>")
+    return buf.getvalue()
+
+
+def test_v227_updater_check_and_download_do_not_overlap():
+    """업데이트 확인·다운로드는 겹쳐 시작하지 않는다 (중복 요청 차단)."""
+    import hashlib
+    payload = _make_win_update_zip()
+    with tempfile.TemporaryDirectory() as d:
+        up = server.Updater(base=Path(d), current="2.2.7", platform="win32",
+                            machine="x86_64", frozen=False)
+        started = threading.Event()
+        release = threading.Event()
+        calls = []
+
+        class SlowResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                started.set()
+                release.wait(5)
+                return json.dumps({
+                    "tag_name": "v2.2.8", "html_url": "https://x/r",
+                    "assets": [{"name": "Play-Recoder-windows.zip",
+                                "size": len(payload),
+                                "digest": "sha256:" + hashlib.sha256(payload).hexdigest(),
+                                "browser_download_url": "https://x/w"}],
+                }).encode()
+
+        up._open = lambda url, timeout=20: (calls.append(url) or SlowResp())
+        assert up.check_async(force=True) is True
+        assert started.wait(3), "확인이 시작되지 않았다"
+        assert up.status()["state"] == "checking"
+        # 확인 중 중복 확인 요청은 무시된다 (요청이 한 번만 나간다)
+        assert up.check_async(force=True) is False
+        assert len(calls) == 1
+        # 확인 중에는 다운로드를 시작하지 않는다
+        ok, msg = up.apply_async()
+        assert not ok and "확인하는 중" in msg
+        assert up.status()["state"] == "checking"
+        release.set()
+        end = time.time() + 5
+        while time.time() < end and up.status()["state"] == "checking":
+            time.sleep(0.02)
+        st = up.status()
+        assert st["state"] == "available" and st["latest"] == "2.2.8", st
+
+        # 다운로드 중에는 중복 다운로드와 확인을 모두 막는다
+        dl_started = threading.Event()
+        dl_release = threading.Event()
+
+        def slow_dl(url, dest, total_hint=0, gen=None):
+            dl_started.set()
+            dl_release.wait(5)
+            Path(dest).write_bytes(payload)
+            return dest
+
+        up._download_file = slow_dl
+        ok, _ = up.apply_async()
+        assert ok
+        assert dl_started.wait(3)
+        assert up.status()["state"] == "downloading"
+        ok2, msg2 = up.apply_async()
+        assert not ok2 and "이미" in msg2
+        assert up.check_async(force=True) is False
+        assert up.status()["state"] == "downloading"
+        dl_release.set()
+        end = time.time() + 8
+        while time.time() < end and up.status()["state"] == "downloading":
+            time.sleep(0.02)
+        st = up.status()
+        assert st["state"] == "ready" and st["progress"] == 100, st
+
+
+def test_v227_updater_stale_results_do_not_overwrite_current_state():
+    """늦게 도착한 옛 확인·다운로드 결과는 최신 상태를 덮어쓰지 않는다 (세대 번호)."""
+    import hashlib
+    payload = _make_win_update_zip()
+    with tempfile.TemporaryDirectory() as d:
+        # 1) 옛 세대의 확인 결과가 뒤늦게 와도 'downloading' 상태를 건드리지 않는다
+        up = server.Updater(base=Path(d), current="2.2.7", platform="win32",
+                            machine="x86_64", frozen=False)
+
+        class Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return json.dumps({"tag_name": "v9.9.9", "assets": []}).encode()
+
+        up._open = lambda url, timeout=20: Resp()
+        with up.lock:
+            old_gen = up._gen
+            up._gen += 1                 # 새 작업이 시작됐다
+            up.state = "downloading"
+            up.progress = 30
+            up.latest = "2.2.8"
+        up._check(old_gen)
+        st = up.status()
+        assert st["state"] == "downloading" and st["progress"] == 30
+        assert st["latest"] == "2.2.8", "옛 확인 결과가 최신 상태를 덮어썼다"
+
+        # 2) 다운로드 도중 세대가 바뀌면(취소) 옛 스레드가 ready/error 로 바꾸지 않는다
+        up2 = server.Updater(base=Path(d) / "b", current="2.2.7",
+                             platform="win32", machine="x86_64", frozen=False)
+        (Path(d) / "b").mkdir()
+        up2.latest = "2.2.8"
+        up2.asset = {"name": "Play-Recoder-windows.zip",
+                     "browser_download_url": "https://x/w",
+                     "size": len(payload),
+                     "digest": "sha256:" + hashlib.sha256(payload).hexdigest()}
+        started = threading.Event()
+        release = threading.Event()
+
+        def slow_dl(url, dest, total_hint=0, gen=None):
+            started.set()
+            release.wait(5)
+            if not up2.is_current(gen):
+                raise ValueError("업데이트 작업이 취소되었습니다.")
+            Path(dest).write_bytes(payload)
+            return dest
+
+        up2._download_file = slow_dl
+        assert up2.apply_async()[0]
+        assert started.wait(3)
+        with up2.lock:
+            up2._gen += 1                # 새 작업(또는 취소)이 세대를 올림
+            up2.state = "error"
+            up2.error = "취소됨"
+        release.set()
+        time.sleep(0.4)
+        st = up2.status()
+        assert st["state"] == "error" and st["error"] == "취소됨", st
+
+
+def test_v227_updater_download_failure_can_retry():
+    """다운로드 실패는 error 로 남고, 다시 누르면 재시도할 수 있다."""
+    import hashlib
+    payload = _make_win_update_zip()
+    with tempfile.TemporaryDirectory() as d:
+        up = server.Updater(base=Path(d), current="2.2.7", platform="win32",
+                            machine="x86_64", frozen=False)
+        up.latest = "2.2.8"
+        up.asset = {"name": "Play-Recoder-windows.zip",
+                    "browser_download_url": "https://x/w",
+                    "size": len(payload),
+                    "digest": "sha256:" + hashlib.sha256(payload).hexdigest()}
+
+        def broken_dl(url, dest, total_hint=0, gen=None):
+            raise OSError("네트워크가 끊겼습니다")
+
+        up._download_file = broken_dl
+        assert up.apply_async()[0]
+        end = time.time() + 5
+        while time.time() < end and up.status()["state"] == "downloading":
+            time.sleep(0.02)
+        st = up.status()
+        assert st["state"] == "error" and "네트워크" in st["error"], st
+        assert "업데이트 실패" in st["message"]
+        assert st["progress"] == 0
+        # 실패 뒤 같은 버전으로 다시 시도할 수 있다
+        def good_dl(url, dest, total_hint=0, gen=None):
+            Path(dest).write_bytes(payload)
+            return dest
+
+        up._download_file = good_dl
+        ok, _ = up.apply_async()
+        assert ok
+        end = time.time() + 8
+        while time.time() < end and up.status()["state"] == "downloading":
+            time.sleep(0.02)
+        st = up.status()
+        assert st["state"] == "ready" and st["progress"] == 100, st
