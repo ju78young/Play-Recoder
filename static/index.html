@@ -2093,6 +2093,11 @@
         <div class="note" id="ffmpegPathMsg"></div>
         <button class="wide" id="btnDeviceCheck">장치 점검 하기</button>
         <div id="deviceReport" class="devreport"></div>
+        <h3 style="margin:14px 0 6px;font-size:16px">DeckLink 환경 (현재 ffmpeg 경로 · 장치 인식 상태)</h3>
+        <div class="row" style="flex-wrap:wrap">
+          <button id="btnDecklinkEnvRefresh" style="background:#475569">🔄 DeckLink 다시 확인</button>
+        </div>
+        <div id="decklinkEnv" class="devreport"></div>
       </div>
       <div class="card">
         <h2>💾 녹화 저장 (장치 · 폴더 · 용량)</h2>
@@ -4582,10 +4587,14 @@ function renderProgState(st){
   progStatusAt = performance.now();
   const bar = $("onairBar");
   if (bar) bar.classList.toggle("on", !!st.onair);
-  $("oaState").textContent = st.onair ? "● PGM 송출 중" : "● 송출 꺼짐";
+  $("oaState").textContent = st.onair
+    ? (st.onair_hardware ? "● PGM 송출 중" : "● 미리보기 전용 (SDI 장치 없음)")
+    : "● 송출 꺼짐";
   $("oaTime").textContent = fmtProgTime(st.position) + " / " + fmtProgTime(st.duration);
   $("oaState").title = st.onair
-    ? ("PGM SDI 송출 중" + (st.standard_label ? " · " + st.standard_label : ""))
+    ? (st.onair_hardware
+        ? ("PGM SDI 송출 중" + (st.standard_label ? " · " + st.standard_label : ""))
+        : "SDI 장비 출력 없이 화면 미리보기(PGM)로 동작 중입니다 (일반 재생·미리보기는 유지)")
     : "PGM SDI 송출이 꺼져 있습니다";
   $("btnProgOn").textContent = st.onair ? "송출 끄기" : "송출 켜기";
   /* ffmpeg가 없으면 디코더·출력이 못 뜬다 → 화면에 크게 알린다 */
@@ -4619,7 +4628,7 @@ function renderSwitcher(st){
   const outs = st.outputs || {};
   const pgmOut = outs.pgm || st.output || {};
   const pvwOut = outs.pvw || {};
-  const devName = d => (!d || d === "__test__") ? "테스트 출력" : d;
+  const devName = d => (!d || d === "__test__") ? "화면 미리보기 (SDI 장치 없음)" : d;
   if ($("pgmOut")) $("pgmOut").textContent = pgmOut.running
     ? ("3번 · " + devName(pgmOut.device)) : "3번 출력 (꺼짐)";
   if ($("pvwOut")) $("pvwOut").textContent = pvwOut.running
@@ -5074,6 +5083,43 @@ async function runDeviceCheck(force){
   } catch(e) { renderDeviceReport(null); }
 }
 if ($("btnDeviceCheck")) $("btnDeviceCheck").onclick = () => runDeviceCheck(true);
+/* v2.2.7 안정성: 설정 화면에 현재 ffmpeg 경로와 DeckLink 장치 인식 상태를 항상 보여 준다 */
+function renderDecklinkEnv(d){
+  const box = $("decklinkEnv");
+  if (!box) return;
+  if (!d || d.error){ box.innerHTML = '<div class="warnbox">DeckLink 환경을 확인하지 못했습니다.</div>'; return; }
+  const f = d.ffmpeg || {};
+  let h = "";
+  h += devRow("ffmpeg 경로", (f.found === false ? '<span class="bad">찾지 못함</span> '
+        : (f.custom ? ' <b>(직접 지정)</b>' : ' (앱 기본)'))
+      + '<br>' + escHtml(f.path || "")
+      + (f.version ? '<br>' + escHtml(f.version) : ""));
+  h += devRow("DeckLink 입출력",
+      (d.input ? '<span class="ok">입력 지원</span>' : '<span class="bad">입력 없음</span>')
+      + ' · ' + (d.output ? '<span class="ok">출력 지원</span>' : '<span class="bad">출력 없음</span>'));
+  h += devRow("장치 인식", (d.devices && d.devices.length)
+      ? escHtml(d.devices.length + "개 · " + d.devices.join(", "))
+      : '<span class="bad">인식된 장치 없음</span>');
+  h += devRow("SDI 장비 출력", d.hardware_output
+      ? '<span class="ok">가능</span>'
+      : '<span class="bad">불가 — 화면 미리보기 전용</span>');
+  h += devRow("드라이버", d.driver === true ? '<span class="ok">Desktop Video 설치됨</span>'
+      : d.driver === false ? '<span class="bad">설치 안 됨</span>' : "확인 불가 (윈도우·맥에서 확인)");
+  if (d.note) h += '<div class="note">' + escHtml(d.note) + '</div>';
+  h += '<div class="' + (d.state === "ready" ? "okbox" : "warnbox") + '">'
+      + escHtml(d.message || "") + '</div>';
+  box.innerHTML = h;
+}
+async function pollDecklinkEnv(force){
+  const box = $("decklinkEnv");
+  if (box && force) box.innerHTML = '<div class="note">확인 중…</div>';
+  try {
+    const r = await fetch("/api/decklink/status" + (force ? "?refresh=1" : ""));
+    renderDecklinkEnv(await r.json());
+  } catch(e) { renderDecklinkEnv(null); }
+}
+if ($("btnDecklinkEnvRefresh")) $("btnDecklinkEnvRefresh").onclick = () => pollDecklinkEnv(true);
+pollDecklinkEnv(false);
 if ($("btnFfmpegPath")) $("btnFfmpegPath").onclick = async () => {
   const r = await fetch("/api/settings", { method:"POST",
     headers:{"Content-Type":"application/json"},

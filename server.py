@@ -361,16 +361,19 @@ FFPROBE = find_ffmpeg("ffprobe")
 def refresh_ffmpeg():
     """ffmpeg 경로를 다시 찾고, 그 경로로 조사한 캐시(장치·NDI·GPU)를 비운다."""
     global FFMPEG, FFPROBE, _decklink_out_cache, _ndi_cache, _gpu_cache
+    global _decklink_in_cache
     # FFmpeg 경로가 바뀌면 이전 바이너리에서 선택한 미리보기 인코더도 다시 조사한다.
     global _PREVIEW_ENCODER_CHOICE
     _PREVIEW_ENCODER_CHOICE = None
     FFMPEG = find_ffmpeg("ffmpeg")
     FFPROBE = find_ffmpeg("ffprobe")
     _decklink_out_cache = None
+    _decklink_in_cache = None
     _ndi_cache = None
     _gpu_cache = None
     try:
         _DECKLINK_DETAIL_CACHE.update(at=0.0, ffmpeg="", detail=None, note="")
+        _DECKLINK_ENV.update(at=0.0, ffmpeg="", data=None)
     except Exception:
         pass
     return FFMPEG, FFPROBE
@@ -707,15 +710,21 @@ def ffmpeg_version_text():
         return f"확인 실패: {e}"
 
 
+_decklink_in_cache = None
+
+
 def decklink_input_supported():
-    """ffmpeg 빌드에 decklink 입력(-devices)이 있는지."""
-    try:
-        r = subprocess.run([FFMPEG, "-hide_banner", "-devices"],
-                           capture_output=True, text=True, timeout=20)
-        text = (r.stdout or "") + (r.stderr or "")
-        return bool(re.search(r"^\s*\S+\s+decklink\s", text, re.M))
-    except Exception:
-        return False
+    """ffmpeg 빌드에 decklink 입력(-devices)이 있는지 (경로당 한 번만 확인해 캐시)."""
+    global _decklink_in_cache
+    if _decklink_in_cache is None:
+        try:
+            r = subprocess.run([FFMPEG, "-hide_banner", "-devices"],
+                               capture_output=True, text=True, timeout=20)
+            text = (r.stdout or "") + (r.stderr or "")
+            _decklink_in_cache = bool(re.search(r"^\s*\S+\s+decklink\s", text, re.M))
+        except Exception:
+            _decklink_in_cache = False
+    return _decklink_in_cache
 
 
 def desktop_video_installed(platform=None, roots=None):
@@ -920,6 +929,65 @@ def list_decklink_devices():
     return [d["name"] for d in detail], note
 
 
+_DECKLINK_ENV = {"at": 0.0, "ffmpeg": "", "data": None}
+_DECKLINK_ENV_TTL = 15.0
+
+
+def decklink_environment(force=False):
+    """현재 FFmpeg 경로와 DeckLink 입출력 지원·장치 인식 상태 (설정 화면 표시용).
+
+    FFmpeg가 decklink를 지원하지 않거나 장치가 없으면 SDI 장비 출력이
+    가능한 것처럼 보이지 않도록 state·preview_only 로 명확히 나눈다.
+    장치가 없어도 일반 재생·화면 미리보기는 그대로 동작한다.
+    """
+    now = time.time()
+    cache = _DECKLINK_ENV
+    if (not force and cache["data"] is not None and cache["ffmpeg"] == FFMPEG
+            and now - cache["at"] < _DECKLINK_ENV_TTL):
+        return dict(cache["data"])
+    detail, note = decklink_devices_detail(force=force)
+    in_ok = bool(decklink_input_supported())
+    out_ok = bool(decklink_output_available())
+    devices = [d["name"] for d in detail]
+    outputs = [d["name"] for d in detail if d.get("output")]
+    inputs = [d["name"] for d in detail if d.get("input")]
+    driver = desktop_video_installed()
+    ff_ok = ffmpeg_status()
+    supported = bool(in_ok or out_ok)
+    hardware_output = bool(out_ok and outputs)
+    if not ff_ok["ok"]:
+        state = "no_ffmpeg"
+        message = "ffmpeg를 찾지 못했습니다. 일반 재생과 미리보기도 동작하지 않습니다."
+    elif not supported:
+        state = "unsupported"
+        message = ("이 ffmpeg에는 DeckLink 입출력이 없습니다. SDI 송출·녹화 없이 "
+                   "일반 재생과 화면 미리보기만 동작합니다.")
+    elif not devices:
+        state = "no_device"
+        message = ("DeckLink 입출력은 지원하지만 장치가 인식되지 않습니다. "
+                   "장치·드라이버(Desktop Video)를 확인하세요. 일반 재생과 "
+                   "화면 미리보기는 그대로 동작합니다.")
+    elif not hardware_output:
+        state = "input_only"
+        message = "DeckLink 출력 장치가 없어 SDI 송출 없이 화면 미리보기로 동작합니다."
+    else:
+        state = "ready"
+        message = "DeckLink SDI 출력 준비됨."
+    data = {
+        "ffmpeg": {"path": FFMPEG, "probe": FFPROBE, "found": ff_ok["ok"],
+                   "version": ffmpeg_version_text(),
+                   "custom": bool(custom_ffmpeg_path())},
+        "input": in_ok, "output": out_ok, "supported": supported,
+        "hardware_output": hardware_output, "preview_only": not hardware_output,
+        "devices": devices, "inputs": inputs, "outputs": outputs,
+        "device_info": detail, "note": note, "driver": driver,
+        "state": state, "message": message,
+        "checked_at": now, "platform": sys.platform,
+    }
+    cache.update(at=now, ffmpeg=FFMPEG, data=data)
+    return dict(data)
+
+
 def decklink_auto_roles(detail=None):
     """1포트 UltraStudio 계열처럼 장치가 하나뿐일 때 역할별 자동 배정.
 
@@ -1053,6 +1121,7 @@ def device_report(force=False):
                      "driver": driver, "device_info": detail,
                      "auto_roles": auto_roles,
                      "full_duplex": bool(auto_roles.get("full_duplex"))},
+        "environment": decklink_environment(force=force),
         "ndi": {"supported": False,
                 "note": ("NDI(libndi_newtek)는 FFmpeg 4.2(2019년)에서 완전히 "
                          "제거되어 어떤 최신 빌드에도 없습니다. NDI 입력이 "
@@ -3289,6 +3358,7 @@ class ProgramPlayer:
             elif item:
                 total = self.item_frames(item) * std["den"] / std["num"]
                 remain = max(0.0, total - self.position * std["den"] / std["num"])
+            out_st = PROGRAM_OUT.status()
             return {
                 "mode": self.mode,
                 "play_mode": play_mode,
@@ -3306,12 +3376,14 @@ class ProgramPlayer:
                                                 DEFAULT_STANDARD),
                 "standard_label": std.get("label", ""),
                 "onair": PROGRAM_OUT.running,
+                "onair_hardware": bool(PROGRAM_OUT.running and out_st.get("hardware")),
+                "preview_only": bool(PROGRAM_OUT.running and not out_st.get("hardware")),
                 "alert": dict(self.alert) if self.alert else {},
                 "frames_out": self.frames_out,
                 "dropped": self.dropped,
                 "preview_clients": self._preview_clients,
-                "output": PROGRAM_OUT.status(),
-                "outputs": {"pgm": PROGRAM_OUT.status(),
+                "output": out_st,
+                "outputs": {"pgm": out_st,
                             "pvw": PVW_OUT.status()},
                 "monitor": MONITOR.status(),
                 "total_items": len(self.items),
@@ -5101,8 +5173,15 @@ class ProgramOut:
 
     def status(self):
         with self.lock:
+            dev = self.device or ""
+            # 실제 SDI 장비 출력 / 화면 미리보기용 테스트(널) 출력 / 파일 기록 구분
+            mode = ("preview" if dev in ("", "__test__")
+                    else ("file" if dev.startswith("file:") else "hardware"))
             return {"running": self.proc is not None and self.proc.poll() is None,
                     "device": self.device,
+                    "mode": mode,
+                    "hardware": mode == "hardware",
+                    "preview": mode == "preview",
                     "written": self.written,
                     "dropped": self.dropped,
                     "pair_overflow": int(getattr(self, "_pair_state", {})
@@ -6368,28 +6447,60 @@ def program_onair(on=True):
         PROGRAM_OUTPUTS.ensure_watchdog()
         settings = load_settings()
         pgm_dev = role_device(settings, "pgm_out") or settings.get("port_play_out", "")
-        # 입력 전용 장비(UltraStudio Mini Recorder 등)만 있으면 SDI 출력 없이
+        # 입력 전용 장비(UltraStudio Mini Recorder 등)만 있거나, ffmpeg에 DeckLink 출력이
+        # 없거나, 장치가 인식되지 않으면 SDI 장비 출력이 가능한 것처럼 표시하지 않고
         # 테스트(널) 출력으로 화면 미리보기·재생을 그대로 쓴다.
-        output_missing = False
-        if not pgm_dev:
-            _detail, _note = decklink_devices_detail()
-            output_missing = bool(_detail) and not any(d.get("output") for d in _detail)
+        detail, _note = decklink_devices_detail()
+        out_supported = decklink_output_available()
+        out_names = [d["name"] for d in detail if d.get("output")]
+        preview_note = ""
+        if pgm_dev == "__test__":
+            pass                             # 시험용 테스트 출력은 그대로 쓴다
+        elif not pgm_dev:
+            if detail and not out_names:
+                preview_note = ("출력 장치가 없어 SDI 송출 없이 화면 미리보기(PGM)로 "
+                                "동작합니다.")
+            elif not out_supported:
+                preview_note = ("이 ffmpeg에는 DeckLink 출력이 없어 SDI 송출 없이 "
+                                "화면 미리보기(PGM)로 동작합니다.")
+            elif not detail:
+                preview_note = ("DeckLink 장치가 인식되지 않아 SDI 송출 없이 "
+                                "화면 미리보기(PGM)로 동작합니다.")
+        elif not out_supported:
+            preview_note = ("이 ffmpeg에는 DeckLink 출력이 없어 SDI 송출 없이 "
+                            "화면 미리보기(PGM)로 동작합니다.")
+            pgm_dev = ""
+        elif pgm_dev not in out_names:
+            preview_note = (f"설정한 DeckLink 출력 장치({pgm_dev})를 찾지 못해 SDI 송출 없이 "
+                            "화면 미리보기(PGM)로 동작합니다.")
+            pgm_dev = ""
         ok, msg = PROGRAM_OUT.start(pgm_dev)
+        if not ok and pgm_dev:
+            # 장치가 바빠/빠져 시작하지 못해도 일반 재생과 화면 미리보기는 살린다
+            fail_msg = msg
+            ok2, msg2 = PROGRAM_OUT.start("")
+            if ok2:
+                ok, msg = ok2, msg2
+                preview_note = (f"SDI 출력을 시작하지 못해({fail_msg}) "
+                                "SDI 송출 없이 화면 미리보기(PGM)로 동작합니다.")
         if ok:
             PROGRAM_OUT.was_running = True
             PROGRAM.start_clock()
-            if output_missing:
-                msg += (" · 출력 장치가 없어 SDI 송출 없이 화면 미리보기(PGM)로 "
-                        "동작합니다.")
+            if preview_note:
+                msg += " · " + preview_note
             pass_dev = role_device(settings, "passthrough_out")
             pass_in = role_device(settings, "rec_in")
             pvw_dev = role_device(settings, "pvw_out")
             if pvw_dev:
-                pvw_ok, pvw_msg = PVW_OUT.start(pvw_dev)
-                PVW_OUT.was_running = pvw_ok
-                msg += f" · {role_port(settings, 'pvw_out')}번 PVW 출력도 켰습니다." if pvw_ok else \
-                    " · PVW 출력은 시작하지 못했습니다: " + pvw_msg
-            if pass_dev and pass_in:
+                if pvw_dev != "__test__" and (not out_supported
+                                             or (detail and pvw_dev not in out_names)):
+                    pvw_dev = ""
+                if pvw_dev:
+                    pvw_ok, pvw_msg = PVW_OUT.start(pvw_dev)
+                    PVW_OUT.was_running = pvw_ok
+                    msg += f" · {role_port(settings, 'pvw_out')}번 PVW 출력도 켰습니다." if pvw_ok else \
+                        " · PVW 출력은 시작하지 못했습니다: " + pvw_msg
+            if pass_dev and pass_in and (out_supported or "__test__" in (pass_dev, pass_in)):
                 pass_ok, pass_msg = PASSTHROUGH_OUT.start(pass_in, pass_dev)
                 PASSTHROUGH_OUT.was_running = pass_ok
                 msg += " · " + pass_msg if pass_ok else \
@@ -6610,8 +6721,16 @@ class Handler(BaseHTTPRequestHandler):
             with ThreadPoolExecutor(max_workers=8) as ex:
                 files = [info for info in ex.map(probe, targets) if info]
             self._json({"files": files})
+        elif u.path == "/api/decklink/status":
+            force = q.get("refresh", ["0"])[0] in ("1", "true", "yes")
+            self._json(decklink_environment(force=force))
         elif u.path == "/api/decklink/devices":
             refresh = q.get("refresh", ["0"])[0] in ("1", "true", "yes")
+            if refresh:
+                try:
+                    decklink_environment(force=True)
+                except Exception:
+                    pass
             detail, note = decklink_devices_detail(force=refresh)
             devices = [d["name"] for d in detail]
             auto = decklink_auto_roles(detail)
@@ -7664,6 +7783,13 @@ def program_auto_onair():
     try:
         if not load_settings().get("auto_output", True):
             return
+        try:
+            env = decklink_environment()       # 시작 시 FFmpeg·DeckLink 지원·장치 확인
+            log_event("decklink", f"시작 점검: state={env.get('state')} "
+                                  f"ffmpeg={env.get('ffmpeg', {}).get('path', '')} "
+                                  f"장치={len(env.get('devices') or [])}개")
+        except Exception as e:
+            log_event("decklink", f"시작 점검 실패: {e}")
         ok, msg = program_onair(True)
         log_event("program", "자동 송출 시작: " + ("성공" if ok else "실패 — " + msg))
     except Exception as e:

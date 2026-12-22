@@ -2345,7 +2345,7 @@ def test_v201_mode_buttons_switch_and_no_mode_column():
     assert "dvh - 620px" not in html
     assert ("body.modePlay #pagePlay .left>.card>.previewwrap{flex:0 0 auto;min-height:0}"
             in html)
-    assert 'st.onair ? "● PGM 송출 중" : "● 송출 꺼짐"' in html
+    assert 'st.onair_hardware ? "● PGM 송출 중" : "● 미리보기 전용 (SDI 장치 없음)"' in html
     assert "● 스탠바이 중" not in html
     assert 'id="ffmpegWarn"' in html
 
@@ -6013,3 +6013,104 @@ def test_v227_mac_recover_interrupted_update():
         up_win = server.Updater(base=Path(d), current="2.2.7", platform="win32",
                                 machine="x86_64", frozen=False)
         assert up_win.recover_interrupted_update() == ""
+
+
+def test_v227_decklink_environment_states(monkeypatch):
+    """설정 화면용 DeckLink 환경: ffmpeg 경로·지원 여부·장치 인식 상태를 정확히 나눈다."""
+    monkeypatch.setattr(server, "_DECKLINK_ENV", {"at": 0.0, "ffmpeg": "", "data": None})
+    monkeypatch.setattr(server, "ffmpeg_version_text", lambda: "ffmpeg test")
+    monkeypatch.setattr(server, "desktop_video_installed", lambda: True)
+    monkeypatch.setattr(server, "custom_ffmpeg_path", lambda: "/opt/ffmpeg-decklink")
+    monkeypatch.setattr(server, "ffmpeg_status",
+                        lambda: {"ok": True, "path": server.FFMPEG,
+                                 "probe": server.FFPROBE, "message": ""})
+
+    def env_for(in_ok, out_ok, detail):
+        monkeypatch.setattr(server, "decklink_input_supported", lambda: in_ok)
+        monkeypatch.setattr(server, "decklink_output_available", lambda: out_ok)
+        monkeypatch.setattr(server, "decklink_devices_detail",
+                            lambda force=False: ([dict(x) for x in detail], "안내"))
+        return server.decklink_environment(force=True), server.decklink_environment()
+
+    env, cached = env_for(False, False, [])
+    assert env["state"] == "unsupported" and env["preview_only"]
+    assert not env["hardware_output"] and not env["supported"]
+    assert env["ffmpeg"]["path"] == server.FFMPEG and env["ffmpeg"]["custom"]
+    assert "미리보기" in env["message"]
+    assert cached["state"] == "unsupported"       # 두 번째 조회는 캐시
+
+    env, _ = env_for(True, True, [])
+    assert env["state"] == "no_device" and not env["hardware_output"]
+    assert "인식되지 않" in env["message"]
+
+    rec = server._decklink_detail_item("UltraStudio Mini Recorder", True, False)
+    env, _ = env_for(True, True, [rec])
+    assert env["state"] == "input_only" and env["preview_only"]
+    assert env["devices"] == ["UltraStudio Mini Recorder"] and env["outputs"] == []
+
+    mon = server._decklink_detail_item("UltraStudio Mini Monitor", False, True)
+    env, _ = env_for(True, True, [mon])
+    assert env["state"] == "ready" and env["hardware_output"]
+    assert not env["preview_only"] and env["outputs"] == ["UltraStudio Mini Monitor"]
+
+    # ffmpeg 자체를 못 찾는 경우
+    monkeypatch.setattr(server, "ffmpeg_status",
+                        lambda: {"ok": False, "path": "", "probe": "", "message": "없음"})
+    env, _ = env_for(False, False, [])
+    assert env["state"] == "no_ffmpeg"
+
+
+def test_v227_program_onair_preview_only_keeps_playback(monkeypatch):
+    """DeckLink ffmpeg가 없거나 장치가 없어도 미리보기 전용으로 표시하고 재생·미리보기는 유지한다."""
+    _program_reset()
+    old_settings = server.SETTINGS_FILE
+    folder = _tmpdir()
+    try:
+        server.SETTINGS_FILE = Path(folder) / "settings.json"
+        server.save_settings({"port_pgm_out": "", "port_pvw_out": "",
+                              "port_passthrough_out": "", "port_play_out": "",
+                              "port_monitor_out": ""})
+        monkeypatch.setattr(server, "decklink_input_supported", lambda: False)
+        monkeypatch.setattr(server, "decklink_output_available", lambda: False)
+        monkeypatch.setattr(
+            server, "decklink_devices_detail",
+            lambda force=False: ([], "이 ffmpeg에 decklink 입력이 없습니다."))
+        ok, msg = server.program_onair(True)
+        assert ok and "미리보기" in msg and "이 ffmpeg에는 DeckLink 출력이 없어" in msg, msg
+        st = server.PROGRAM.status()
+        assert st["onair"] and not st["onair_hardware"] and st["preview_only"]
+        assert st["output"]["mode"] == "preview" and not st["output"]["hardware"]
+        # 장비가 없어도 일반 재생과 화면 미리보기(PGM 피드)는 그대로 동작한다
+        a = _make_clip(folder, "a.mp4", 3)
+        server.PROGRAM.load([{"path": a, "name": "a.mp4"}])
+        assert server.PROGRAM.play()[0]
+        assert server.PROGRAM_FEED.start()[0]
+        q, _init = server.PROGRAM_FEED.subscribe()
+        try:
+            assert server.PROGRAM_FEED.init_ready.wait(6), "미리보기 초기화가 오지 않는다"
+            end = time.time() + 6
+            while time.time() < end and server.PROGRAM.status()["position"] < 0.3:
+                time.sleep(0.05)
+            assert server.PROGRAM.status()["position"] >= 0.3
+            assert server.PROGRAM.status()["frames_out"] > 5
+        finally:
+            server.PROGRAM_FEED.unsubscribe(q)
+        server.PROGRAM.stop()
+        server.program_onair(False)
+
+        # 설정에 적힌 장치가 인식되지 않아도 실패 대신 미리보기로 동작한다
+        server.save_settings({"port_pgm_out": "Ghost DeckLink",
+                              "decklink_ports": [{"port": 1, "role": "pgm_out",
+                                                  "device": "Ghost DeckLink"}]})
+        mon = server._decklink_detail_item("UltraStudio Mini Monitor", False, True)
+        monkeypatch.setattr(server, "decklink_output_available", lambda: True)
+        monkeypatch.setattr(server, "decklink_devices_detail",
+                            lambda force=False: ([dict(mon)], ""))
+        ok, msg = server.program_onair(True)
+        assert ok and "찾지 못해" in msg and "미리보기" in msg, msg
+        assert server.PROGRAM_OUT.status()["mode"] == "preview"
+        server.program_onair(False)
+    finally:
+        _program_reset()
+        server.SETTINGS_FILE = old_settings
+        server.shutil.rmtree(folder, ignore_errors=True)
