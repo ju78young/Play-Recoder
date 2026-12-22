@@ -7708,6 +7708,11 @@ def main():
         APP_DATA.mkdir(parents=True, exist_ok=True)
     except Exception:
         pass
+    # 중단된 맥 업데이트(.app.old)가 있으면 되살리거나 정리한다
+    try:
+        UPDATER.recover_interrupted_update()
+    except Exception:
+        pass
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     url = f"http://127.0.0.1:{PORT}/"
     if "--no-shortcut" not in sys.argv:
@@ -9295,6 +9300,17 @@ def _validate_zip_infos(infos):
             raise ValueError("zip 안에 잘못된 경로가 있습니다.")
 
 
+def _mac_app_bundle_ok(bundle):
+    """macOS .app 꾸러미가 실행 가능한 상태인지 (Info.plist + 실행 파일)."""
+    try:
+        b = Path(bundle)
+        exe = b / "Contents" / "MacOS" / "Play-Recoder"
+        return bool(b.is_dir() and (b / "Contents" / "Info.plist").is_file()
+                    and exe.is_file() and os.access(exe, os.X_OK))
+    except OSError:
+        return False
+
+
 def is_dmg_file(path):
     """UDIF .dmg 인지 확인한다 (마지막 512바이트 꼬리표가 koly)."""
     try:
@@ -9558,6 +9574,40 @@ class Updater:
             return p / "Play-Recoder.app"
         return None
 
+    def recover_interrupted_update(self):
+        """지난 업데이트가 중간에 끊긴 흔적(.app.old / .app.new)을 정리·복구한다.
+
+        - 교체 도중 꺼져 지금 .app 이 없거나 깨졌고 .app.old 가 있으면 옛 앱을 되살린다.
+        - 지금 .app 이 정상이면 보관하던 .old 를 지운다.
+        사용자 설정·플레이리스트(~/Library/Application Support/Play-Recoder)는 건드리지 않는다.
+        """
+        app = self.app_bundle_path()
+        if not app:
+            return ""
+        app = Path(app)
+        old = app.with_name(app.name + ".old")
+        new_tmp = app.with_name(app.name + ".new")
+        msg = ""
+        try:
+            if new_tmp.exists():
+                shutil.rmtree(new_tmp, ignore_errors=True)
+            if old.is_dir() and not _mac_app_bundle_ok(app):
+                if app.exists():
+                    shutil.rmtree(app, ignore_errors=True)
+                shutil.move(str(old), str(app))
+                msg = f"중단된 업데이트를 되돌렸습니다: {app.name}"
+            elif old.is_dir():
+                shutil.rmtree(old, ignore_errors=True)
+                msg = "이전 버전 보관분을 정리했습니다."
+        except Exception as e:
+            msg = f"업데이트 복구 오류: {e}"
+        if msg:
+            try:
+                log_event("update", msg)
+            except Exception:
+                pass
+        return msg
+
     def _set(self, **kw):
         with self.lock:
             for k, v in kw.items():
@@ -9817,42 +9867,90 @@ class Updater:
         return [sys.executable, str(self.base / "server.py"), "--no-browser"]
 
     def _mac_app_updater_script(self, work, archive, result):
-        """macOS .app 교체용 sh 스크립트 내용."""
+        """macOS .app 교체용 sh 스크립트 내용 (안정성 개선판).
+
+        - 교체 전에 새 앱의 Info.plist·버전·실행 파일·코드 서명을 확인한다
+        - 확인·서명·복사 실패 시 기존 앱을 그대로 두고 다시 켠다
+        - 새 버전이 /api/health 로 정상 기동을 확인할 때까지 옛 앱(.old)을 보관한다
+        - 확인이 실패하면 옛 앱으로 되돌린다 (중간에 끊겨도 trap 으로 복구)
+        - 설정·플레이리스트(~/Library/Application Support)는 건드리지 않는다
+        """
         app = self.app_bundle_path()
         pid = os.getpid()
         log = work / "update.log"
-        return f"""#!/bin/sh
-# Play-Recoder macOS 앱(.app) 교체 스크립트 — v{self.latest}
-LOG={_shq(log)}
-RESULT={_shq(result)}
-ARCHIVE={_shq(archive)}
-WORK={_shq(work)}
-APP={_shq(app)}
-PID={pid}
-log() {{ echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" >> "$LOG"; }}
-log "update start (old pid $PID)"
-# 1) 옛 앱이 완전히 꺼질 때까지 최대 15초 기다린다 (그래도 살아 있으면 강제 종료)
+        latest = str(self.latest or "")
+        version = latest.lstrip("vV")
+        tpl = r"""#!/bin/sh
+# Play-Recoder macOS 앱(.app) 교체 스크립트 — v@@LATEST@@
+LOG=@@LOG@@
+RESULT=@@RESULT@@
+ARCHIVE=@@ARCHIVE@@
+WORK=@@WORK@@
+APP=@@APP@@
+PID=@@PID@@
+VERSION=@@VERSION@@
+HEALTH="http://127.0.0.1:@@PORT@@/api/health"
+OLD="$APP.old"
+STAGE="$WORK/stage"
+NEW="$STAGE/Play-Recoder.app"
+DONE=0
+log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" >> "$LOG"; }
+relaunch_old() {
+  if [ -d "$APP" ]; then
+    if ! open -n "$APP" >> "$LOG" 2>&1; then
+      nohup "$APP/Contents/MacOS/Play-Recoder" >> "$LOG" 2>&1 &
+    fi
+    log "relaunch requested"
+  fi
+}
+rollback() {
+  if [ "$DONE" != "1" ] && [ -d "$OLD" ]; then
+    log "rollback interrupted update"
+    rm -rf "$APP"
+    mv "$OLD" "$APP" >> "$LOG" 2>&1
+    if [ -d "$APP" ]; then
+      if ! open -n "$APP" >> "$LOG" 2>&1; then
+        nohup "$APP/Contents/MacOS/Play-Recoder" >> "$LOG" 2>&1 &
+      fi
+    fi
+  fi
+}
+trap rollback EXIT INT TERM
+
+log "update start (old pid $PID, v$VERSION)"
+# 1) 옛 앱이 완전히 꺼질 때까지 최대 15초 기다린다.
+#    아직 살아 있으면 방송 중인지(/api/health busy) 확인한다 — 방송 중이면 강제 종료하지 않는다
 i=0
 while kill -0 "$PID" 2>/dev/null && [ "$(ps -o stat= -p "$PID" 2>/dev/null | cut -c1)" != "Z" ] && [ $i -lt 30 ]; do
   sleep 0.5
   i=$((i+1))
 done
 if kill -0 "$PID" 2>/dev/null; then
+  BODY=$(curl -fsS --max-time 2 "$HEALTH" 2>/dev/null || true)
+  case "$BODY" in
+    *'"busy": true'*)
+      log "on air (busy) -> abort update, old app kept"
+      echo "fail busy" > "$RESULT"
+      DONE=1
+      trap - EXIT INT TERM
+      exit 0
+      ;;
+  esac
   log "old process $PID still alive -> kill -9"
   kill -9 "$PID" 2>/dev/null
   sleep 1
 fi
-STAGE="$WORK/stage"
+
+# 2) 받아 둔 .zip/.dmg 에서 새 Play-Recoder.app 을 꺼낸다
 rm -rf "$STAGE" "$WORK/unpacked" "$WORK/mnt"
 mkdir -p "$STAGE"
-# 2) 받아 둔 .zip/.dmg 에서 새 Play-Recoder.app 을 꺼낸다
 if [ -f "$ARCHIVE" ]; then
   case "$ARCHIVE" in
     *.dmg)
       mkdir -p "$WORK/mnt"
       if hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$WORK/mnt" "$ARCHIVE" >> "$LOG" 2>&1; then
         CAND=$(find "$WORK/mnt" -maxdepth 2 -name '*.app' -type d | head -1)
-        if [ -n "$CAND" ]; then ditto "$CAND" "$STAGE/Play-Recoder.app" >> "$LOG" 2>&1; fi
+        if [ -n "$CAND" ]; then ditto "$CAND" "$NEW" >> "$LOG" 2>&1; fi
         hdiutil detach "$WORK/mnt" -force >> "$LOG" 2>&1
       else
         log "hdiutil attach failed"
@@ -9861,49 +9959,109 @@ if [ -f "$ARCHIVE" ]; then
     *)
       if ditto -x -k "$ARCHIVE" "$WORK/unpacked" >> "$LOG" 2>&1 || unzip -q -o "$ARCHIVE" -d "$WORK/unpacked" >> "$LOG" 2>&1; then
         CAND=$(find "$WORK/unpacked" -maxdepth 3 -name '*.app' -type d | head -1)
-        if [ -n "$CAND" ]; then ditto "$CAND" "$STAGE/Play-Recoder.app" >> "$LOG" 2>&1; fi
+        if [ -n "$CAND" ]; then ditto "$CAND" "$NEW" >> "$LOG" 2>&1; fi
       else
         log "unpack failed"
       fi
       ;;
   esac
 fi
-NEW="$STAGE/Play-Recoder.app"
-# 3) 새 앱이 올바른지 확인하고 격리 속성 제거 + 임시 서명(ad-hoc)
-if [ -d "$NEW" ] && [ -x "$NEW/Contents/MacOS/Play-Recoder" ]; then
-  xattr -dr com.apple.quarantine "$NEW" >> "$LOG" 2>&1
-  codesign --force --deep --sign - "$NEW" >> "$LOG" 2>&1
-  OLD="$APP.old"
-  rm -rf "$OLD" "$APP.new"
-  # 4) 꾸러미를 통째로 교체한다 (실패하면 옛 앱을 되돌린다)
-  if mv "$APP" "$OLD" >> "$LOG" 2>&1; then
-    if ditto "$NEW" "$APP" >> "$LOG" 2>&1 || cp -R "$NEW" "$APP" >> "$LOG" 2>&1; then
-      rm -rf "$OLD"
-      echo "ok v{self.latest}" > "$RESULT"
-      log "replaced $APP"
-    else
-      log "copy new app failed -> restore old"
-      rm -rf "$APP"
-      mv "$OLD" "$APP" >> "$LOG" 2>&1
-      echo "fail copy" > "$RESULT"
-    fi
+
+fail_keep_old() {
+  log "update aborted: $1 (old app kept)"
+  echo "fail $1" > "$RESULT"
+  rm -rf "$STAGE" "$WORK/unpacked" "$WORK/mnt"
+  DONE=1
+  trap - EXIT INT TERM
+  relaunch_old
+  exit 0
+}
+
+# 3) 교체 전에 새 앱의 무결성(Info.plist·버전·실행 파일·코드 서명)을 확인한다
+[ -d "$NEW" ] || fail_keep_old "invalid"
+[ -f "$NEW/Contents/Info.plist" ] || fail_keep_old "invalid plist"
+[ -x "$NEW/Contents/MacOS/Play-Recoder" ] || fail_keep_old "invalid executable"
+BUNDLED=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$NEW/Contents/Info.plist" 2>/dev/null | tr -d '\r\n')
+if [ "$BUNDLED" != "$VERSION" ]; then
+  log "new bundle version '$BUNDLED' != '$VERSION'"
+  fail_keep_old "invalid version"
+fi
+xattr -dr com.apple.quarantine "$NEW" >> "$LOG" 2>&1
+if ! codesign --force --deep --sign - "$NEW" >> "$LOG" 2>&1; then
+  fail_keep_old "sign"
+fi
+if ! codesign --verify --deep --strict "$NEW" >> "$LOG" 2>&1; then
+  fail_keep_old "sign verify"
+fi
+
+# 4) 꾸러미를 통째로 교체한다. 옛 앱은 새 버전 정상 기동을 확인할 때까지 .old 로 보관한다
+rm -rf "$OLD" "$APP.new"
+if mv "$APP" "$OLD" >> "$LOG" 2>&1; then
+  if ditto "$NEW" "$APP" >> "$LOG" 2>&1 || cp -R "$NEW" "$APP" >> "$LOG" 2>&1; then
+    echo "pending v$VERSION" > "$RESULT"
+    log "replaced $APP (old kept at $OLD)"
   else
-    log "move old app failed (permission?)"
-    echo "fail permission" > "$RESULT"
+    log "copy new app failed -> restore old"
+    rm -rf "$APP"
+    mv "$OLD" "$APP" >> "$LOG" 2>&1
+    echo "fail copy" > "$RESULT"
+    DONE=1
+    trap - EXIT INT TERM
+    relaunch_old
+    exit 0
   fi
 else
-  log "new app bundle missing or invalid"
-  echo "fail invalid" > "$RESULT"
+  log "move old app failed (permission?)"
+  echo "fail permission" > "$RESULT"
+  DONE=1
+  trap - EXIT INT TERM
+  relaunch_old
+  exit 0
 fi
-# 5) 새 버전(또는 되살린 옛 버전)을 다시 켠다
-if [ -d "$APP" ]; then
-  if ! open -n "$APP" >> "$LOG" 2>&1; then
-    nohup "$APP/Contents/MacOS/Play-Recoder" >> "$LOG" 2>&1 &
-  fi
-  log "relaunch requested"
+
+# 5) 새 버전을 켜고 /api/health 로 정상 기동을 확인한다 (최대 45초).
+#    확인되면 옛 버전(.old)을 지우고, 실패하면 옛 버전으로 되돌린다
+if ! open -n "$APP" >> "$LOG" 2>&1; then
+  nohup "$APP/Contents/MacOS/Play-Recoder" >> "$LOG" 2>&1 &
 fi
-rm -rf "$STAGE" "$WORK/unpacked"
+log "relaunch requested"
+BOOT_OK=0
+i=0
+while [ $i -lt 45 ]; do
+  sleep 1
+  i=$((i+1))
+  H=$(curl -fsS --max-time 2 "$HEALTH" 2>/dev/null || true)
+  if printf '%s' "$H" | grep -q "\"version\": \"$VERSION\""; then BOOT_OK=1; break; fi
+done
+if [ "$BOOT_OK" = "1" ]; then
+  rm -rf "$OLD"
+  echo "ok v$VERSION" > "$RESULT"
+  log "new version healthy (v$VERSION) — old removed"
+else
+  log "new version failed to start -> rollback to old"
+  pkill -f "$APP/Contents/MacOS/Play-Recoder" 2>/dev/null || true
+  rm -rf "$APP"
+  if [ -d "$OLD" ]; then mv "$OLD" "$APP" >> "$LOG" 2>&1; fi
+  echo "fail boot" > "$RESULT"
+  DONE=1
+  trap - EXIT INT TERM
+  relaunch_old
+  exit 0
+fi
+DONE=1
+trap - EXIT INT TERM
+rm -rf "$STAGE" "$WORK/unpacked" "$WORK/mnt"
+log "update done"
 """
+        return (tpl.replace("@@LOG@@", _shq(log))
+                   .replace("@@RESULT@@", _shq(result))
+                   .replace("@@ARCHIVE@@", _shq(archive))
+                   .replace("@@WORK@@", _shq(work))
+                   .replace("@@APP@@", _shq(app))
+                   .replace("@@PID@@", str(pid))
+                   .replace("@@VERSION@@", _shq(version))
+                   .replace("@@LATEST@@", latest)
+                   .replace("@@PORT@@", str(PORT)))
 
     def _write_updater_script(self, work, src, os_name=None):
         pid = os.getpid()

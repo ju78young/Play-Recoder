@@ -5540,7 +5540,8 @@ def test_mac_updater_asset_pick_and_app_script(monkeypatch):
         for part in ("ditto -x -k", "hdiutil attach", "hdiutil detach",
                      "codesign --force --deep --sign -", "xattr -dr com.apple.quarantine",
                      "kill -9", "open -n", str((Path(d) / "Play-Recoder.app").resolve()),
-                     'mv "$APP" "$OLD"', ".update-result.txt", "ok v2.3.0"):
+                     'mv "$APP" "$OLD"', ".update-result.txt",
+                     "VERSION='2.3.0'", '"ok v$VERSION"'):
             assert part in text, part
 
 
@@ -5919,3 +5920,96 @@ def test_v227_shutdown_rechecks_busy_and_keeps_app_on_air():
         server.stop_all_media, server._EXIT = old_stop, old_exit
         server.UPDATER._launch_updater = old_launch
         _program_reset()
+
+
+def _mk_mac_bundle(parent, name="Play-Recoder.app", ok=True):
+    b = Path(parent) / name
+    (b / "Contents" / "MacOS").mkdir(parents=True, exist_ok=True)
+    (b / "Contents" / "Info.plist").write_text("plist", encoding="utf-8")
+    exe = b / "Contents" / "MacOS" / "Play-Recoder"
+    if ok:
+        exe.write_text("#!/bin/sh\n", encoding="utf-8")
+        exe.chmod(0o755)
+    else:
+        if exe.exists():
+            exe.unlink()
+    return b
+
+
+def test_v227_mac_updater_script_verifies_and_keeps_old_until_healthy():
+    """맥 교체 스크립트: 새 앱 무결성·서명 확인, 실패 시 옛 앱 유지, 정상 기동 확인 뒤에만 .old 삭제."""
+    import subprocess as _sp
+    with tempfile.TemporaryDirectory() as d:
+        base = Path(d) / "Play-Recoder.app" / "Contents" / "MacOS"
+        base.mkdir(parents=True)
+        up = server.Updater(base=base, current="2.2.7", platform="darwin",
+                            frozen=True, machine="arm64")
+        up.latest = "2.3.0"
+        work = Path(d) / ".update"; work.mkdir()
+        archive = work / "update.zip"; archive.write_bytes(b"zip")
+        script = up._write_updater_script(work, archive, os_name="darwin")
+        text = script.read_text(encoding="utf-8")
+        # 교체 전 새 앱 무결성 검사
+        for part in ("[ -d \"$NEW\" ]", "Contents/Info.plist",
+                     "Contents/MacOS/Play-Recoder", "CFBundleShortVersionString",
+                     "codesign --verify --deep --strict", "fail_keep_old",
+                     "invalid version", "fail_keep_old \"sign\"", "fail_keep_old \"sign verify\""):
+            assert part in text, part
+        # 서명·복사 실패 시 옛 앱 유지 (fail_keep_old 은 APP 을 건드리지 않는다)
+        block = text[text.index("fail_keep_old() {"):text.index("# 3) 교체 전에")]
+        assert 'mv "$APP" "$OLD"' not in block and "rm -rf \"$APP\"" not in block
+        assert "relaunch_old" in block
+        # 새 버전 기동 확인 전까지 .old 보관 → 확인되면 삭제
+        assert 'echo "pending v$VERSION" > "$RESULT"' in text
+        assert text.index('echo "pending v$VERSION"') < text.index("BOOT_OK=0")
+        assert 'rm -rf "$OLD"' in text
+        assert "api/health" in text
+        assert 'grep -q "\\"version\\": \\"$VERSION\\""' in text
+        # 기동 실패 → 옛 버전 복원·재실행
+        assert '"fail boot"' in text and text.index('"fail boot"') > text.index("BOOT_OK")
+        assert "pkill -f" in text and "trap rollback EXIT INT TERM" in text
+        # 방송 중(busy)이면 강제 종료하지 않는다: busy 확인이 kill -9 보다 앞
+        assert '"busy": true' in text and '"fail busy"' in text
+        assert text.index('"busy": true') < text.index("kill -9")
+        # 사용자 설정·플레이리스트는 건드리지 않는다
+        for part in ("Application Support", "settings.json", "playlists"):
+            assert part not in text, part
+        # 셸 문법 검사 (macOS의 ditto·codesign 등은 없어도 sh -n 으로 구문은 확인)
+        r = _sp.run(["sh", "-n", str(script)], capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+
+
+def test_v227_mac_recover_interrupted_update():
+    """배포 도중 꺼진 뒤: 깨진/없는 .app 이면 .app.old 로 되살리고, 정상이면 .old 정리."""
+    with tempfile.TemporaryDirectory() as d:
+        # 1) 현재 .app 이 없고 .old 만 있다 → 옛 앱 복원
+        app = _mk_mac_bundle(d)
+        old = Path(str(app) + ".old")
+        old.parent.mkdir(parents=True, exist_ok=True)
+        server.shutil.move(str(app), str(old))
+        base = Path(d) / "Play-Recoder.app" / "Contents" / "MacOS"
+        up = server.Updater(base=base, current="2.2.7", platform="darwin",
+                            frozen=True, machine="arm64")
+        msg = up.recover_interrupted_update()
+        assert "되돌렸" in msg
+        assert server._mac_app_bundle_ok(app) and not old.exists()
+        # 2) 현재 .app 정상 + .old 남음 → .old 정리, .app.new 도 정리
+        old.mkdir()
+        (old / "x").write_text("old")
+        new_tmp = Path(str(app) + ".new"); new_tmp.mkdir(); (new_tmp / "y").write_text("new")
+        msg = up.recover_interrupted_update()
+        assert "정리" in msg
+        assert not old.exists() and not new_tmp.exists()
+        assert server._mac_app_bundle_ok(app)
+        # 3) .app 이 깨진 상태(실행 파일 없음) + .old 정상 → 옛 앱 복원
+        _mk_mac_bundle(d, ok=True)
+        server.shutil.move(str(app), str(old))
+        _mk_mac_bundle(d, ok=False)           # 실행 파일 없는 깨진 새 앱
+        assert not server._mac_app_bundle_ok(app)
+        msg = up.recover_interrupted_update()
+        assert "되돌렸" in msg
+        assert server._mac_app_bundle_ok(app) and not old.exists()
+        # 4) 윈도우/리눅스에서는 아무 것도 하지 않는다
+        up_win = server.Updater(base=Path(d), current="2.2.7", platform="win32",
+                                machine="x86_64", frozen=False)
+        assert up_win.recover_interrupted_update() == ""
