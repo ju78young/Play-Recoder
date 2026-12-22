@@ -3930,7 +3930,7 @@ def test_v204_goto_keeps_prepared_pvw_and_promotes_it():
 def test_v204_mode_switch_returns_without_waiting_for_decoder_stop():
     """모드 전환은 ffmpeg 정지를 기다리지 않고 바로 응답한다 (디코더 정리는 뒤로)."""
     src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
-    stop = _section(src, "    def stop(self):\n        self._next_epoch()",
+    stop = _section(src, "    def stop(self):\n        self._next_cmd_epoch()",
                     "    def standby(self, index=None):")
     assert "background=True" in stop
     stopper = _section(src, "    def _stop_decoders(self,", "    @staticmethod")
@@ -6110,6 +6110,208 @@ def test_v227_program_onair_preview_only_keeps_playback(monkeypatch):
         assert ok and "찾지 못해" in msg and "미리보기" in msg, msg
         assert server.PROGRAM_OUT.status()["mode"] == "preview"
         server.program_onair(False)
+    finally:
+        _program_reset()
+        server.SETTINGS_FILE = old_settings
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
+class _BlockingDec:
+    """start() 가 이벤트를 기다리는 가짜 디코더 (비동기 경합 시험용)."""
+    error = ""
+    eof = False
+
+    def __init__(self, started, release):
+        self._started = started
+        self._release = release
+        self.stopped = False
+        self.played = False
+
+    def start(self):
+        self._started.set()
+        self._release.wait(5)
+        return True, ""
+
+    def take_frame(self, timeout=0.02):
+        self.played = True
+        return b"frame"
+
+    def take_audio(self, samples, timeout=0.025):
+        return server.silence(samples)
+
+    def stop(self):
+        self.stopped = True
+
+
+def test_v227_stale_pvw_workers_are_discarded_after_stop_and_mode_switch(monkeypatch):
+    """정지·모드 전환 뒤에는 오래된 PVW 준비(비동기) 결과가 붙지 않는다."""
+    _program_reset()
+    old_settings = server.SETTINGS_FILE
+    folder = _tmpdir()
+    try:
+        server.SETTINGS_FILE = Path(folder) / "settings.json"
+        server.save_settings({"port_pgm_out": "__test__", "port_pvw_out": "__test__"})
+        _v2_setup(folder, names=(("a.mp4", 4), ("b.mp4", 3)))
+        started = threading.Event()
+        release = threading.Event()
+        fakes = []
+
+        def fake_build(index, position, slot, item=None, std=None):
+            d = _BlockingDec(started, release)
+            fakes.append(d)
+            return (item or {"name": "x"}), d
+
+        monkeypatch.setattr(server.PROGRAM, "_build_decoder", fake_build)
+
+        # 1) PVW 준비 도중 정지 → 그 작업이 결과를 붙이지 않고 디코더를 정리한다
+        ok, _msg = server.PROGRAM.cue_pvw(1)
+        assert ok and started.wait(2)
+        server.PROGRAM.stop()
+        release.set()
+        end = time.time() + 3
+        while time.time() < end and not (fakes and fakes[0].stopped):
+            time.sleep(0.02)
+        assert fakes and fakes[0].stopped, "정지 뒤 오래된 PVW 작업이 정리되지 않았다"
+        assert not fakes[0].played
+        assert all(v is not fakes[0] for v in server.PROGRAM.decoders.values())
+        assert server.PROGRAM.status()["mode"] == "stop"
+
+        # 2) PVW 준비 도중 모드 전환 → 옛 세대 작업은 버려진다
+        _program_reset()
+        started.clear(); release.clear(); fakes.clear()
+        monkeypatch.setattr(server.PROGRAM, "_build_decoder", fake_build)
+        server.PROGRAM.items = [{"id": p, "path": p, "name": Path(p).name,
+                                 "duration": 4, "trimStart": 0, "trimEnd": None,
+                                 "endAction": "hold", "loop": False, "excluded": False}
+                                for p in _v2_setup(folder, names=(("a.mp4", 4),
+                                                                  ("b.mp4", 3)))]
+        ok, _msg = server.PROGRAM.cue_pvw(1)
+        assert ok and started.wait(2)
+        epoch_before = server.PROGRAM._epoch
+        ok, _msg = server.PROGRAM.set_play_mode("simple")
+        assert ok
+        assert server.PROGRAM._epoch > epoch_before
+        release.set()
+        end = time.time() + 3
+        while time.time() < end and not fakes[0].stopped:
+            time.sleep(0.02)
+        assert fakes[0].stopped and not fakes[0].played
+        st = server.PROGRAM.status()
+        assert st["mode"] == "stop" and st["play_mode"] == "simple"
+        assert all(v is not fakes[0] for v in server.PROGRAM.decoders.values())
+    finally:
+        _program_reset()
+        server.SETTINGS_FILE = old_settings
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_v227_stale_async_cue_is_dropped_after_stop(monkeypatch):
+    """큐에 쌓여 있던 PVW 예약이 정지 뒤 실행돼도 PVW를 새로 세우지 않는다."""
+    _program_reset()
+    old_settings = server.SETTINGS_FILE
+    folder = _tmpdir()
+    try:
+        server.SETTINGS_FILE = Path(folder) / "settings.json"
+        server.save_settings({"port_pgm_out": "__test__", "port_pvw_out": "__test__"})
+        _v2_setup(folder, names=(("a.mp4", 4), ("b.mp4", 3)))
+        started = threading.Event()
+        release = threading.Event()
+        epochs = []
+        orig_cue = server.PROGRAM.cue_pvw
+
+        def slow_cue(index=None, epoch=None):
+            epochs.append(epoch)
+            if len(epochs) == 1:
+                started.set()
+                release.wait(3)
+                return orig_cue(index, epoch=epoch)
+            return False, "skip"
+
+        monkeypatch.setattr(server.PROGRAM, "cue_pvw", slow_cue)
+        server.PROGRAM._cue_pvw_async(force=True)
+        assert started.wait(2), "PVW 예약 스레드가 시작되지 않았다"
+        server.PROGRAM.stop()                 # 세대를 올려 예약을 무효화
+        release.set()
+        time.sleep(0.4)
+        st = server.PROGRAM.status()
+        assert st["mode"] == "stop"
+        assert st["pvw_index"] == -1 and not st["pvw_ready"]
+
+        # 모드 전환도 새 세대로 다시 예약한다 (이전 세대 예약은 버림)
+        started.clear(); release.clear()
+        epochs.clear()
+        server.PROGRAM._cue_pvw_async(force=True)
+        assert started.wait(2)
+        old_epoch = epochs[0]
+        server.PROGRAM.set_play_mode("news")
+        release.set()
+        time.sleep(0.3)
+        assert server.PROGRAM._epoch != old_epoch
+        assert server.PROGRAM.status()["play_mode"] == "news"
+        assert server.PROGRAM.status()["pvw_index"] == -1
+    finally:
+        _program_reset()
+        server.SETTINGS_FILE = old_settings
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_v227_rapid_keys_and_mode_switches_keep_single_engine():
+    """연속 키 입력·빠른 모드 전환에도 재생은 하나로 유지되고 소리는 PGM만 낸다."""
+    _program_reset()
+    old_settings = server.SETTINGS_FILE
+    folder = _tmpdir()
+    try:
+        server.SETTINGS_FILE = Path(folder) / "settings.json"
+        server.save_settings({"port_pgm_out": "__test__", "port_pvw_out": "__test__"})
+        _v2_setup(folder, names=(("a.mp4", 5), ("b.mp4", 4)))
+        assert server.program_onair(True)[0]
+        assert server.PROGRAM.play()[0]
+        end = time.time() + 6
+        while time.time() < end and server.PROGRAM.status()["position"] < 0.2:
+            time.sleep(0.05)
+        errs = []
+
+        def mode_keys():
+            try:
+                for i in range(6):
+                    server.PROGRAM.set_play_mode("simple" if i % 2 else "news")
+            except Exception as e:          # noqa: BLE001
+                errs.append(e)
+
+        def play_keys():
+            try:
+                for _ in range(5):
+                    server.PROGRAM.pause()
+                    server.PROGRAM.play()
+            except Exception as e:          # noqa: BLE001
+                errs.append(e)
+
+        ths = [threading.Thread(target=mode_keys) for _ in range(3)]
+        ths.append(threading.Thread(target=play_keys))
+        for t in ths:
+            t.start()
+        for t in ths:
+            t.join(20)
+        assert not errs, errs
+        assert server.PROGRAM.status()["engine"] == "single"
+        # 마지막 입력: 재생 상태로 두고 진행이 계속되는지 확인
+        assert server.PROGRAM.play()[0]
+        time.sleep(0.6)
+        st = server.PROGRAM.status()
+        assert st["mode"] == "play", st["mode"]
+        # PVW 준비가 정리되어 TAKE도 정상 동작한다
+        end = time.time() + 12
+        while time.time() < end and not server.PROGRAM.status()["pvw_ready"]:
+            time.sleep(0.05)
+        st = server.PROGRAM.status()
+        assert st["pvw_ready"] and not st["pvw_pending"], st
+        ok, msg = server.PROGRAM.take()
+        assert ok and "TAKE" in msg, msg
+        assert server.PROGRAM.status()["mode"] == "play"
+        # PVW 출력 소리는 언제나 무음 → 두 모드가 동시에 소리를 내지 않는다
+        _seq, _frame, pvw_audio = server.PROGRAM.pvw_bus.peek()
+        assert pvw_audio == server.silence(len(pvw_audio) // 4)
+        assert server.PROGRAM.status()["engine"] == "single"
     finally:
         _program_reset()
         server.SETTINGS_FILE = old_settings

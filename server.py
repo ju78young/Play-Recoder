@@ -3235,6 +3235,7 @@ class ProgramPlayer:
         # play_mode는 옛 화면·설정 호환용으로만 남긴다 (값은 쓰지 않는다).
         self.play_mode = "news"
         self._epoch = 0            # 세대 토큰: 비동기 큐잉 결과 폐기 판정
+        self._cmd_token = 0        # 사용자 조작(재생·정지·이동 등) 세대 토큰
         self._frame_idx = 0        # 지금 클립에서 내보낸 프레임 수
         self._sent_samples = 0     # 지금 클립에서 내보낸 오디오 샘플 누적
         self.position = 0       # 현재 클립 시작 기준 프레임
@@ -3444,6 +3445,17 @@ class ProgramPlayer:
             self._epoch += 1
             return self._epoch
 
+    def _next_cmd_epoch(self):
+        """사용자 조작(재생·정지·모드 이동 등)마다 조작 세대와 비동기 세대를 올린다.
+
+        PVW 예약(cue_pvw)이 올리는 비동기 세대와 구분해야, PVW 준비가
+        조작 세대를 올려 진행 중인 재생 시작을 잘못 취소하지 않는다.
+        """
+        with self.lock:
+            self._cmd_token += 1
+            self._epoch += 1
+            return self._cmd_token
+
     def _flush_transition_locked(self):
         """클립 시작·전환 시 누적 카운터를 초기화한다 (버퍼 flush와 한 세트)."""
         self._frame_idx = 0
@@ -3452,10 +3464,25 @@ class ProgramPlayer:
     def set_play_mode(self, mode):
         """옛 재생/뉴스 모드 전환 API 호환용. v2.1은 단일 엔진이라
         모드를 바꾸지 않고 재생도 끊지 않는다. 미리보기 보기 방식
-        (PVW+PGM / PGM만)은 화면 쪽 설정이다."""
+        (PVW+PGM / PGM만)은 화면 쪽 설정이다.
+
+        모드를 바꿀 때는 이전 모드에서 진행 중이던 비동기 준비(PVW·프리로드)를
+        정리하고 새 세대로 다시 준비한다 (두 모드가 동시에 재생·소리내지 않는다).
+        """
         mode = (mode or "").strip().lower()
         if mode not in ("news", "simple"):
             return False, "모드는 news 또는 simple입니다."
+        with self.lock:
+            self.play_mode = mode
+            self._epoch += 1         # 이전 모드의 비동기 PVW/프리로드 결과 폐기
+            self.pvw_token += 1
+            if self.pvw_pending:
+                self.pvw_pending = False
+                self.pvw_index = -1
+                self.pvw_ready = False
+                self.pvw_hold = None
+            self._preload_token += 1
+            self.preload_idx = -1
         self._cue_pvw_async()
         return True, ("단일 엔진: 항목별 Hold/연속으로 운용합니다. "
                       "PVW·TAKE는 항상 쓸 수 있습니다.")
@@ -3476,14 +3503,17 @@ class ProgramPlayer:
                     return first
             return nxt
 
-    def cue_pvw(self, index=None):
+    def cue_pvw(self, index=None, epoch=None):
         """PVW 엔진에 다음 항목을 열어 첫 프레임에서 세워 둔다(재생은 안 함).
 
         - PVW 소리는 무음이다 (PGM에서만 소리를 낸다).
         - PGM과 같은 화면을 PVW에 세우지 않는다(같은 화면 동시 출력 금지).
         - 준비는 작업 스레드에서 한다(ffprobe+ffmpeg 시작에 100ms 이상 걸린다).
+        - epoch: 예약 당시의 세대. 그 사이 정지·모드 전환 등이 있으면 버린다.
         """
         with self.lock:
+            if epoch is not None and epoch != self._epoch:
+                return False, "이전 작업이 취소되어 PVW를 세우지 않았습니다."
             if not self.items:
                 self._clear_pvw_locked()
                 return False, "PVW에 세울 항목이 없습니다."
@@ -3532,6 +3562,28 @@ class ProgramPlayer:
 
     def _pvw_worker(self, index, slot, token, std, item, epoch=None):
         """PVW 항목의 디코더를 열고 첫 프레임을 받아 둔다 (세로 막지 않게)."""
+        def _stale():
+            return (token != self.pvw_token or self.pvw_index != index
+                    or (epoch is not None and epoch != self._epoch))
+
+        def _discard_if_stale(stop_dec=True):
+            """무효화된 작업 정리. 이 작업이 맡고 있던 '준비 중' 표시가 남았으면
+            지우고 새 세대로 다시 예약한다 (정지·모드 전환 뒤에도 PVW 스탠바이 유지)."""
+            if stop_dec and dec is not None:
+                try:
+                    dec.stop()
+                except Exception:
+                    pass
+            with self.lock:
+                restart = (token == self.pvw_token and self.pvw_index == index
+                           and self.pvw_pending)
+                if restart:
+                    self.pvw_pending = False
+                    self.pvw_ready = False
+                    self.pvw_error = ""
+            if restart:
+                self._cue_pvw_async()
+
         try:
             _it, dec = self._build_decoder(index, 0, slot, item=item, std=std)
             if dec is None:
@@ -3541,16 +3593,25 @@ class ProgramPlayer:
             ok, dec, err = False, None, str(e)
         if not ok:
             with self.lock:
-                if token == self.pvw_token:
+                stale = _stale()
+                if not stale:
                     self.pvw_ready = False
                     self.pvw_pending = False
                     self.pvw_error = err or "PVW 준비 실패"
-            self._set_alert(f"{item.get('name', '')} PVW 준비 실패: {err}")
+            if stale:
+                _discard_if_stale(stop_dec=False)
+            else:
+                self._set_alert(f"{item.get('name', '')} PVW 준비 실패: {err}")
+            return
+        # 기다리는 사이 정지·모드 전환·다른 조작이 있으면 이 결과는 버린다
+        with self.lock:
+            pre_stale = _stale()
+        if pre_stale:
+            _discard_if_stale(stop_dec=True)
             return
         first = dec.take_frame(4.0)
         with self.lock:
-            stale = (token != self.pvw_token or self.pvw_index != index
-                     or (epoch is not None and epoch != self._epoch))
+            stale = _stale()
             old = None
             if not stale:
                 old = self.decoders.get(slot)
@@ -3564,7 +3625,7 @@ class ProgramPlayer:
                     self.pvw_error = ("첫 화면을 읽지 못했습니다"
                                       + (f": {dec.error[:120]}" if dec.error else ""))
         if stale:
-            dec.stop()
+            _discard_if_stale(stop_dec=True)
             return
         if old is not None and old is not dec:
             old.stop()
@@ -3576,14 +3637,20 @@ class ProgramPlayer:
                 self._set_alert(f"하이퍼덱 1 큐잉 실패: {e}")
 
     def _cue_pvw_async(self, index=None, force=False):
-        def run():
-            try:
-                self.cue_pvw(index)
-            except Exception as e:
-                self._set_alert(f"PVW 준비 오류: {e}")
         # 송출 중에만 PVW를 미리 열어 둔다 (꺼져 있으면 디코더만 생긴다)
         if not force and not PROGRAM_OUT.running:
             return
+        with self.lock:
+            epoch = self._epoch
+        def run():
+            # 큐에 있는 사이 정지·모드 전환·다른 조작으로 세대가 바뀌었으면 버린다
+            with self.lock:
+                if self._epoch != epoch:
+                    return
+            try:
+                self.cue_pvw(index, epoch=epoch)
+            except Exception as e:
+                self._set_alert(f"PVW 준비 오류: {e}")
         threading.Thread(target=run, daemon=True, name="pvw-cue-bg").start()
 
     def _pvw_pack(self, std, samples):
@@ -3628,7 +3695,7 @@ class ProgramPlayer:
             if not (self.pvw_ready and self.pvw_hold is not None
                     and 0 <= self.pvw_index < len(self.items)):
                 return False, "다음 항목 준비 중입니다. PVW가 준비되면 다시 눌러 주세요."
-        self._next_epoch()
+        self._next_cmd_epoch()
         self._switch_to_pvw()
         with self.lock:
             name = (self.current_item() or {}).get("name", "")
@@ -3815,7 +3882,7 @@ class ProgramPlayer:
                       f"({delta:+.0f}초).")
 
     def seek_rel(self, delta):
-        self._next_epoch()
+        self._next_cmd_epoch()
         """±10초 감기: 지금 위치에서 더하고 뺀다 (처음으로 돌아가지 않는다)."""
         try:
             delta = float(delta)
@@ -4154,9 +4221,12 @@ class ProgramPlayer:
             ok, dec, err = False, None, str(e)
         if not ok:
             with self.lock:
-                if token == self._preload_token and self.preload_idx == index:
+                current = (token == self._preload_token and self.preload_idx == index
+                           and (epoch is None or epoch == self._epoch))
+                if current:
                     self.preload_idx = -1
-            self._set_alert(f"{item.get('name', '')} 미리 준비 실패: {err}")
+            if current:
+                self._set_alert(f"{item.get('name', '')} 미리 준비 실패: {err}")
             return
         with self.lock:
             stale = (token != self._preload_token or self.preload_idx != index
@@ -4332,7 +4402,7 @@ class ProgramPlayer:
                        and self._playable(self.hold_pending))
         if waiting:
             return self.manual_advance()
-        self._next_epoch()
+        gen = self._next_cmd_epoch()
         with self.lock:
             self.hold_pending = -1
             if self.mode == "play":
@@ -4370,9 +4440,15 @@ class ProgramPlayer:
                 self._state_seq += 1
                 item = self.items[idx]
             dec = self.decoders.get(self.active)
+            slot_now = self.active
             idx_name = item.get("name", "")
+        opened = None
+        # 디코더를 열기 전에 이미 다른 조작이 먼저 처리됐으면 열지 않는다
+        with self.lock:
+            if gen != self._cmd_token:
+                return False, "다른 조작이 먼저 처리되어 재생을 시작하지 않았습니다."
         if dec is None or not same:
-            opened = self._open_decoder(idx, resume_at, self.active)
+            opened = self._open_decoder(idx, resume_at, slot_now)
             if opened is None:
                 # 디코더를 열지 못했다(ffmpeg 없음·파일 못 읽음 등): 재생 상태를
                 # 되돌리고 이유를 화면에 보여 준다 (버튼만 반응 없는 일이 없게).
@@ -4392,13 +4468,22 @@ class ProgramPlayer:
         # 정도만 비우고 소리를 전부 비우면 소리가 화면보다 그만큼
         # 빨라진다 (실측 -0.47초). flush는 클립이 바뀔 때만 쓴다.
         with self.lock:
-            self._flush_transition_locked()
+            superseded = (gen != self._cmd_token)
+            if superseded and opened is not None and self.decoders.get(slot_now) is opened:
+                self.decoders[slot_now] = None
+            elif not superseded:
+                self._flush_transition_locked()
+        if superseded:
+            # 여는 사이 정지·다른 조작이 먼저 처리됐다 → 이 재생을 시작하지 않는다
+            if opened is not None:
+                self._stop_async(opened)
+            return False, "다른 조작이 먼저 처리되어 재생을 시작하지 않았습니다."
         self.start_clock()
         self._cue_pvw_async()
         return True, f"재생: {item['name']}"
 
     def pause(self):
-        self._next_epoch()
+        self._next_cmd_epoch()
         with self.lock:
             if self.mode != "play":
                 return False, "재생 중이 아닙니다."
@@ -4408,7 +4493,7 @@ class ProgramPlayer:
         return True, f"일시정지: {(item or {}).get('name', '')} (소리는 무음)"
 
     def stop(self):
-        self._next_epoch()
+        self._next_cmd_epoch()
         with self.lock:
             self.hold_pending = -1
             self.mode = "stop"
@@ -4419,12 +4504,23 @@ class ProgramPlayer:
         # PVW 대기 항목은 살려 둔다: PGM을 멈춰도 4번 출력의 스탠바이 화면은 유지
         # (디코더 프로세스를 끄는 일은 뒤로 미룬다 → 모드 전환 응답이 바로 돌아온다)
         self._stop_decoders(keep_pvw=True, background=True)
+        # 준비 중이던 PVW 작업은 새 세대로 다시 세운다 (오래된 작업이 뒤늦게 붙지 않게)
+        with self.lock:
+            redo_pvw = bool(self.pvw_pending)
+            if redo_pvw:
+                self.pvw_token += 1
+                self.pvw_pending = False
+                self.pvw_ready = False
+                self.pvw_hold = None
+                self.pvw_error = ""
         self.bus.publish(PROGRAM_BLACK.setdefault(id(self.std), _black_frame(self.std)),
                          silence(program_samples(self.std, max(1, self._tick_n))))
+        if redo_pvw:
+            self._cue_pvw_async()
         return True, "정지했습니다 (PGM 블랙 + 무음 · PVW 스탠바이 유지)."
 
     def standby(self, index=None):
-        self._next_epoch()
+        gen = self._next_cmd_epoch()
         with self.lock:
             idx = self.current if index is None else int(index)
             if not self._playable(idx):
@@ -4438,12 +4534,20 @@ class ProgramPlayer:
             self._state_seq += 1
             self.hold = None
             item = self.items[idx]
+            slot_now = self.active
         self._stop_decoders()
-        dec = self._open_decoder(idx, 0, self.active)
+        dec = self._open_decoder(idx, 0, slot_now)
         first = dec.take_frame(1.5) if dec else None
-        if first is not None:
-            with self.lock:
+        with self.lock:
+            superseded = (gen != self._cmd_token)
+            if superseded and dec is not None and self.decoders.get(slot_now) is dec:
+                self.decoders[slot_now] = None
+            elif not superseded and first is not None:
                 self.hold = first
+        if superseded:
+            if dec is not None:
+                self._stop_async(dec)
+            return False, "다른 조작이 먼저 처리되어 스탠바이를 취소했습니다."
         if dec is not None and first is not None:
             # 꺼낸 첫 프레임 1장 몫의 소리만 버린다 (나머지는 영상과 짝이 맞는다)
             dec.take_audio(program_samples(self.std, 1), timeout=0)
@@ -4457,7 +4561,7 @@ class ProgramPlayer:
         항목 선택(current)은 그대로 둬서 다시 스탠바이를 켜거나
         재생을 누르면 그 항목부터 시작할 수 있다. PVW 대기는 유지한다.
         """
-        self._next_epoch()
+        self._next_cmd_epoch()
         with self.lock:
             if self.mode != "standby":
                 return False, "스탠바이 상태가 아닙니다."
@@ -4499,7 +4603,7 @@ class ProgramPlayer:
         return self._goto(nxt, play=True)
 
     def _goto(self, index, play=True):
-        self._next_epoch()
+        self._next_cmd_epoch()
         with self.lock:
             nxt = self.next_playable(index)
             pre = bool(play and self.preload_idx == index
@@ -4532,7 +4636,7 @@ class ProgramPlayer:
           - 가는 항목이 PVW에 준비돼 있으면 그 디코더를 그대로 PGM으로 올리고(TAKE와 같은
             방식), - 아니면 PVW·프리로드는 살려 둔 채 지금 엔진만 바꾼다.
         """
-        self._next_epoch()
+        gen = self._next_cmd_epoch()
         with self.lock:
             if not (0 <= index < len(self.items)):
                 return False, "항목을 찾을 수 없습니다."
@@ -4554,6 +4658,7 @@ class ProgramPlayer:
             self.mode = "play" if play else "standby"
             self._state_seq += 1
             name = item["name"]
+            slot_now = self.active
         if promote:
             pack = self._switch_to_pvw()
             if pack is not None:
@@ -4563,13 +4668,21 @@ class ProgramPlayer:
                 self._cue_pvw_async()
                 return True, f"{index + 1}번 {name} (PVW에서 바로 올렸습니다)"
         self._stop_decoders(keep_pvw=keep_pvw, keep_preload=keep_pre)
-        self._open_decoder(index, frame, self.active)
+        opened = self._open_decoder(index, frame, slot_now)
+        with self.lock:
+            superseded = (gen != self._cmd_token)
+            if superseded and opened is not None and self.decoders.get(slot_now) is opened:
+                self.decoders[slot_now] = None
+        if superseded:
+            if opened is not None:
+                self._stop_async(opened)
+            return False, "다른 조작이 먼저 처리되어 이동을 취소했습니다."
         self.start_clock()
         self._cue_pvw_async()
         return True, f"{index + 1}번 {name}" + ("" if play else " 준비")
 
     def seek(self, seconds):
-        self._next_epoch()
+        self._next_cmd_epoch()
         with self.lock:
             item = self.current_item()
             if item is None:
