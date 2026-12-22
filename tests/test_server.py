@@ -5813,3 +5813,109 @@ def test_v227_updater_download_failure_can_retry():
             time.sleep(0.02)
         st = up.status()
         assert st["state"] == "ready" and st["progress"] == 100, st
+
+
+def test_v227_update_busy_reason_covers_broadcast_states():
+    """녹화·송출·SDI 출력·재생(뉴스 모드) 중에는 업데이트를 막는다."""
+    _program_reset()
+    try:
+        assert server.update_busy_reason() == ""
+        # 재생/스탠바이 상태
+        for mode in ("play", "standby", "pause", "end-hold"):
+            with server.PROGRAM.lock:
+                server.PROGRAM.mode = mode
+            reason = server.update_busy_reason()
+            assert "재생" in reason, (mode, reason)
+        with server.PROGRAM.lock:
+            server.PROGRAM.mode = "stop"
+        # SDI PGM 출력 중
+        server.PROGRAM_OUT.was_running = True
+        assert "PGM" in server.update_busy_reason()
+        server.PROGRAM_OUT.was_running = False
+        # 녹화 중
+        rec = server.RECORDERS[1]
+        orig = rec.status
+        rec.status = lambda: {**orig(), "recording": True}
+        try:
+            assert "녹화" in server.update_busy_reason()
+        finally:
+            rec.status = orig
+        assert server.update_busy_reason() == ""
+    finally:
+        _program_reset()
+
+
+def test_v227_updater_blocks_apply_and_restart_when_busy():
+    """방송 작업 중에는 업데이트 준비(apply)와 재시작(restart)을 시작하지 않는다."""
+    with tempfile.TemporaryDirectory() as d:
+        busy = {"msg": "녹화 중에는 업데이트할 수 없습니다."}
+        up = server.Updater(base=Path(d), current="2.2.7", platform="win32",
+                            machine="x86_64", frozen=False,
+                            busy_check=lambda: busy["msg"])
+        up.latest = "2.2.8"
+        up.asset = {"name": "Play-Recoder-windows.zip",
+                    "browser_download_url": "https://x/w"}
+        ok, msg = up.apply_async()
+        assert not ok and "녹화" in msg
+        assert up.status()["state"] != "downloading"
+        # 재시작도 같은 확인을 다시 한다
+        up.state = "ready"
+        up.script = Path(d) / "apply-update.sh"
+        ok, msg = up.restart()
+        assert not ok and "녹화" in msg
+        assert up.status()["state"] == "ready"
+
+
+def test_v227_update_guard_blocks_new_broadcast_while_updating():
+    """업데이트를 받거나 설치하는 중에는 새 방송 작업을 시작하지 않는다."""
+    old = server.UPDATER.state
+    try:
+        server.UPDATER.state = "idle"
+        assert server.update_guard_reason() == ""
+        for st in ("downloading", "ready", "restarting"):
+            server.UPDATER.state = st
+            reason = server.update_guard_reason()
+            assert "업데이트" in reason, reason
+        src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+        # 녹화·송출·출력·프로그램 조작 시작 경로에 가드가 걸려 있다
+        assert src.count("blocked = update_guard_reason()") >= 4
+        assert "with _UPDATE_WORK_LOCK:" in src
+    finally:
+        server.UPDATER.state = old
+
+
+def test_v227_shutdown_rechecks_busy_and_keeps_app_on_air():
+    """재시작 직전에 다시 확인한다 — 방송 중이면 강제 종료·교체하지 않는다."""
+    _program_reset()
+    old_state, old_script = server.UPDATER.state, server.UPDATER.script
+    old_stop, old_exit = server.stop_all_media, server._EXIT
+    old_launch = server.UPDATER._launch_updater
+    calls = []
+    try:
+        server.UPDATER.state = "restarting"
+        server.UPDATER.script = Path("/tmp/apply-update.sh")
+        server.stop_all_media = lambda *a, **k: calls.append("media")
+        server._EXIT = lambda code: calls.append(("exit", code))
+        with server.PROGRAM.lock:
+            server.PROGRAM.mode = "play"       # 방송(재생) 중
+        server.schedule_server_shutdown(delay=0)
+        time.sleep(0.5)
+        assert calls == [], calls
+        st = server.UPDATER.status()
+        assert st["state"] == "ready"           # 재시작 취소, 준비 상태 유지
+        assert "재생" in (st["message"] or "")
+        # 방송이 꺼지면 미디어 정리 → 업데이터 실행 → 종료 순서로 진행한다
+        with server.PROGRAM.lock:
+            server.PROGRAM.mode = "stop"
+        server.UPDATER.state = "restarting"
+        server.UPDATER._launch_updater = lambda script: (calls.append("launch") or (True, ""))
+        server.schedule_server_shutdown(delay=0)
+        end = time.time() + 5
+        while time.time() < end and not any(c == ("exit", 0) for c in calls):
+            time.sleep(0.02)
+        assert calls == ["media", "launch", ("exit", 0)], calls
+    finally:
+        server.UPDATER.state, server.UPDATER.script = old_state, old_script
+        server.stop_all_media, server._EXIT = old_stop, old_exit
+        server.UPDATER._launch_updater = old_launch
+        _program_reset()

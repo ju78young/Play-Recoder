@@ -6438,6 +6438,18 @@ class Handler(BaseHTTPRequestHandler):
         """프로그램 재생 조작 API (브라우저는 조작기, 상태는 서버가 갖는다)."""
         d = self._body_json()
         action = path.rsplit("/", 1)[-1]
+        with _UPDATE_WORK_LOCK:
+            blocked = update_guard_reason()
+            starts = (action in ("play", "take", "next", "prev", "goto",
+                                 "seek", "seekrel", "standby", "skip")
+                      or (action == "output" and bool(d.get("on", True))))
+            if blocked and starts:
+                self._json({"ok": False, "message": blocked,
+                            "program": PROGRAM.status()})
+                return
+            self._program_post_locked(path, d, action)
+
+    def _program_post_locked(self, path, d, action):
         try:
             if action == "load":
                 n = PROGRAM.load(d.get("items") or [], d.get("current"))
@@ -6573,8 +6585,10 @@ class Handler(BaseHTTPRequestHandler):
             self._json(r, r.get("status", 200))
         elif u.path == "/api/health":
             # 새 버전이 다시 켜졌는지 브라우저가 확인하는 곳 (업데이트 재시작 뒤 자동 새로고침)
+            busy = update_busy_reason()
             self._json({"ok": True, "app": "play-recoder",
-                        "version": APP_VERSION, "pid": os.getpid()})
+                        "version": APP_VERSION, "pid": os.getpid(),
+                        "busy": bool(busy), "busy_reason": busy})
         elif u.path == "/api/ui/status":
             self._json({"ok": True, "active": ui_session_active()})
         elif u.path == "/api/probe":
@@ -7021,13 +7035,19 @@ class Handler(BaseHTTPRequestHandler):
                 if not device:
                     d1, d2 = default_decklink_inputs()
                     device = d1 if ch == 1 else d2
-            ok, msg = rec.start(device, d.get("codec", "h264"),
-                                d.get("folder", ""), d.get("name", ""),
-                                d.get("resolution", st["resolution"]),
-                                d.get("gpu", st["gpu"]),
-                                d.get("source_kind", "decklink"),
-                                d.get("source_url", ""),
-                                monitor_device=st.get("port_monitor_out", ""))
+            ok, msg = False, ""
+            with _UPDATE_WORK_LOCK:
+                blocked = update_guard_reason()
+                if blocked:
+                    self._json({"ok": False, "message": blocked, "channel": ch})
+                    return
+                ok, msg = rec.start(device, d.get("codec", "h264"),
+                                    d.get("folder", ""), d.get("name", ""),
+                                    d.get("resolution", st["resolution"]),
+                                    d.get("gpu", st["gpu"]),
+                                    d.get("source_kind", "decklink"),
+                                    d.get("source_url", ""),
+                                    monitor_device=st.get("port_monitor_out", ""))
             mon_ok, mon_msg = (False, "")
             hd_ok, hd_msg = (True, "")
             together = d.get("hyperdeck_together")
@@ -7085,9 +7105,15 @@ class Handler(BaseHTTPRequestHandler):
             d = self._body_json()
             st = load_settings()
             ch = d.get("channel", 1)
-            ok, msg = STREAMER.start(
-                ch, d.get("stream_key", ""), bool(d.get("save_key")),
-                d.get("bitrate_kbps", 6000), d.get("gpu", st["gpu"]))
+            with _UPDATE_WORK_LOCK:
+                blocked = update_guard_reason()
+                if blocked:
+                    self._json({"ok": False, "message": blocked,
+                                "stream": STREAMER.status()})
+                    return
+                ok, msg = STREAMER.start(
+                    ch, d.get("stream_key", ""), bool(d.get("save_key")),
+                    d.get("bitrate_kbps", 6000), d.get("gpu", st["gpu"]))
             if ok:
                 save_settings({"stream_channel": ch,
                                "stream_bitrate": STREAMER.bitrate_kbps})
@@ -7191,30 +7217,41 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "message": "채널은 1 또는 2입니다.",
                             "monitor": MONITOR.status()})
                 return
-            save_settings({"monitor_channel": ch})
-            OUTPUTTER.stop("monitor")
-            ok, msg = MONITOR.start(
-                ch, load_settings().get("port_monitor_out", ""))
+            with _UPDATE_WORK_LOCK:
+                blocked = update_guard_reason()
+                if blocked:
+                    self._json({"ok": False, "message": blocked,
+                                "monitor": MONITOR.status()})
+                    return
+                save_settings({"monitor_channel": ch})
+                OUTPUTTER.stop("monitor")
+                ok, msg = MONITOR.start(
+                    ch, load_settings().get("port_monitor_out", ""))
             self._json({"ok": ok, "message": msg,
                         "monitor": MONITOR.status()})
         elif u.path == "/api/output/start":
             d = self._body_json()
             settings = load_settings()
             kind = d.get("kind", "play")
-            if kind == "monitor":
-                # 녹화 중이면 모니터 출력이 이미 나가고 있다 (같은 포트 중복 방지)
-                mon = MONITOR.status()
-                if mon["running"]:
-                    self._json({"ok": True, "message":
-                                f"{mon['source']} 신호가 모니터 출력 "
-                                f"({mon['device']})으로 나가고 있습니다. "
-                                "소스 전환은 재생 탭에서 하세요."})
+            with _UPDATE_WORK_LOCK:
+                blocked = update_guard_reason()
+                if blocked:
+                    self._json({"ok": False, "message": blocked})
                     return
-                ok, msg = MONITOR.start(None, settings["port_monitor_out"])
-                self._json({"ok": ok, "message": msg})
-                return
-            # 1번 포트(재생 출력)는 ProgramOut이 단독으로 맡는다
-            ok, msg = program_onair(True)
+                if kind == "monitor":
+                    # 녹화 중이면 모니터 출력이 이미 나가고 있다 (같은 포트 중복 방지)
+                    mon = MONITOR.status()
+                    if mon["running"]:
+                        self._json({"ok": True, "message":
+                                    f"{mon['source']} 신호가 모니터 출력 "
+                                    f"({mon['device']})으로 나가고 있습니다. "
+                                    "소스 전환은 재생 탭에서 하세요."})
+                        return
+                    ok, msg = MONITOR.start(None, settings["port_monitor_out"])
+                    self._json({"ok": ok, "message": msg})
+                    return
+                # 1번 포트(재생 출력)는 ProgramOut이 단독으로 맡는다
+                ok, msg = program_onair(True)
             self._json({"ok": ok, "message": msg})
         elif u.path == "/api/output/stop":
             d = self._body_json()
@@ -7303,19 +7340,21 @@ class Handler(BaseHTTPRequestHandler):
             self._json({**UPDATER.status(), "ok": True})
         elif u.path == "/api/update/apply":
             self._body_json()
-            busy = update_busy_reason()
-            if busy:
-                self._json({**UPDATER.status(), "ok": False, "message": busy})
-                return
-            ok, msg = UPDATER.apply_async()
+            with _UPDATE_WORK_LOCK:
+                busy = update_busy_reason()
+                if busy:
+                    self._json({**UPDATER.status(), "ok": False, "message": busy})
+                    return
+                ok, msg = UPDATER.apply_async()
             self._json({**UPDATER.status(), "ok": ok, "message": msg})
         elif u.path == "/api/update/restart":
             self._body_json()
-            busy = update_busy_reason()
-            if busy:
-                self._json({**UPDATER.status(), "ok": False, "message": busy})
-                return
-            ok, msg = UPDATER.restart()
+            with _UPDATE_WORK_LOCK:
+                busy = update_busy_reason()
+                if busy:
+                    self._json({**UPDATER.status(), "ok": False, "message": busy})
+                    return
+                ok, msg = UPDATER.restart()
             self._json({**UPDATER.status(), "ok": ok, "message": msg})
             if ok:
                 schedule_server_shutdown()
@@ -7425,10 +7464,45 @@ def schedule_server_shutdown(delay=0.3):
     """
     def _stop():
         time.sleep(max(0.0, delay))
+        # 실제 재시작 직전에 방송 작업 상태를 다시 확인한다 (방송 중이면 강제 종료하지 않는다)
+        try:
+            restarting = (getattr(UPDATER, "state", "") == "restarting")
+        except Exception:
+            restarting = False
+        if restarting:
+            reason = update_busy_reason()
+            if reason:
+                try:
+                    UPDATER.abort_restart(reason)
+                except Exception:
+                    pass
+                try:
+                    log_event("update", "재시작 취소 — " + reason)
+                except Exception:
+                    pass
+                return
         try:
             stop_all_media()
         except Exception:
             pass
+        if restarting:
+            # 미디어를 정리한 뒤에 업데이터 스크립트를 띄운다
+            try:
+                script = getattr(UPDATER, "script", None)
+                ok, err = (UPDATER._launch_updater(script) if script
+                           else (False, "업데이터 스크립트가 없습니다."))
+            except Exception as e:
+                ok, err = False, str(e)
+            if not ok:
+                try:
+                    UPDATER.abort_restart(f"재시작을 시작하지 못했습니다: {err}")
+                except Exception:
+                    pass
+                try:
+                    log_event("update", f"재시작 실행 실패: {err}")
+                except Exception:
+                    pass
+                return
         try:
             if SERVER is not None:
                 threading.Thread(target=SERVER.shutdown, daemon=True).start()
@@ -9345,18 +9419,71 @@ def update_asset_matches_platform(asset, platform=None, machine=None):
                 == asset.get("browser_download_url"))
 
 
+# 업데이트 적용/재시작과 방송 작업(녹화·송출·재생) 시작이 동시에 일어나지 않게
+# 두 확인을 한 잠금으로 묶는다.
+_UPDATE_WORK_LOCK = threading.RLock()
+
+
 def update_busy_reason():
-    """녹화·송출 중에는 업데이트를 막는다."""
+    """녹화·송출·SDI 출력·재생(뉴스 모드 포함) 중에는 업데이트를 막는다.
+
+    업데이트 준비(apply)와 실제 재시작 직전에 모두 이 함수로 다시 확인한다.
+    """
     if any(r.status()["recording"] for r in RECORDERS.values()):
         return "녹화 중에는 업데이트할 수 없습니다. 녹화를 멈춘 뒤 다시 눌러 주세요."
     if STREAMER.status().get("streaming"):
         return "유튜브 송출 중에는 업데이트할 수 없습니다. 송출을 멈춘 뒤 다시 눌러 주세요."
+    for out in (PROGRAM_OUT, PVW_OUT):
+        try:
+            if out.running or getattr(out, "was_running", False):
+                return (f"SDI {out.label} 출력 중에는 업데이트할 수 없습니다. "
+                        "송출을 끈 뒤 다시 눌러 주세요.")
+        except Exception:
+            pass
+    try:
+        if PASSTHROUGH_OUT.running:
+            return ("SDI 패스스루 출력 중에는 업데이트할 수 없습니다. "
+                    "송출을 끈 뒤 다시 눌러 주세요.")
+        if MONITOR.status().get("running"):
+            return ("SDI 모니터 출력 중에는 업데이트할 수 없습니다. "
+                    "출력을 멈춘 뒤 다시 눌러 주세요.")
+        for info in (OUTPUTTER.status() or {}).values():
+            if isinstance(info, dict) and info.get("running"):
+                return "출력 중에는 업데이트할 수 없습니다. 출력을 멈춘 뒤 다시 눌러 주세요."
+    except Exception:
+        pass
+    try:
+        with PROGRAM.lock:
+            mode = PROGRAM.mode
+        if mode != "stop":
+            return ("재생(뉴스 모드 포함) 중에는 업데이트할 수 없습니다. "
+                    "재생을 정지한 뒤 다시 눌러 주세요.")
+    except Exception:
+        pass
+    return ""
+
+
+def update_guard_reason():
+    """업데이트를 받거나 설치하는 중에는 새 방송 작업을 시작하지 않게 막는다."""
+    try:
+        state = UPDATER.status().get("state")
+    except Exception:
+        state = ""
+    if state == "downloading":
+        return ("업데이트를 받는 중에는 녹화·송출·재생을 새로 시작할 수 없습니다. "
+                "다운로드가 끝나면 다시 시도해 주세요.")
+    if state == "ready":
+        return ("업데이트 준비가 끝났습니다. 먼저 재시작해 새 버전으로 바꾼 뒤 "
+                "방송 작업을 시작해 주세요.")
+    if state == "restarting":
+        return "업데이트를 설치하고 다시 켜는 중입니다. 잠시 뒤 다시 시도해 주세요."
     return ""
 
 
 class Updater:
     def __init__(self, base=None, current=None, api_url=None, platform=None,
-                 frozen=None, work_root=None, machine=None):
+                 frozen=None, work_root=None, machine=None, busy_check=None):
+        self._busy_check = busy_check
         self.base = Path(base) if base else BASE
         self.current = current or APP_VERSION
         self.api_url = api_url or UPDATE_API_URL
@@ -9449,6 +9576,12 @@ class Updater:
         with self.lock:
             return gen is None or gen == self._gen
 
+    def _busy(self):
+        """지금 방송·녹화 작업이 있는지 (시험에서는 busy_check 로 바꿔 끼운다)."""
+        if self._busy_check is not None:
+            return self._busy_check() or ""
+        return update_busy_reason()
+
     # -- 확인 --
     def ensure_checked(self):
         with self.lock:
@@ -9531,6 +9664,9 @@ class Updater:
                 return False, "새 버전이 없습니다. 먼저 업데이트 확인을 눌러 주세요."
             if not self.asset:
                 return False, "업데이트 파일을 찾지 못했습니다. 잠시 뒤 다시 눌러 주세요."
+            busy = self._busy()
+            if busy:
+                return False, busy
             self._gen += 1
             gen = self._gen
             self.state = "downloading"
@@ -9822,11 +9958,22 @@ while ((Get-Process -Id {pid} -ErrorAction SilentlyContinue) -and $tries -lt 30)
   $tries++
 }}
 if (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{
+  # 방송 중(녹화·송출·SDI 출력·재생)이면 강제 종료하지 않고 업데이트를 취소한다
+  $busy = $false
+  try {{
+    $h = Invoke-RestMethod -Uri 'http://127.0.0.1:{PORT}/api/health' -TimeoutSec 2
+    if ($h.busy) {{ $busy = $true }}
+  }} catch {{}}
+  if ($busy) {{
+    Log 'on air -> abort update (old app kept)'
+    "fail busy" | Out-File -Encoding utf8 $result
+    exit 0
+  }}
   Log "old process {pid} still alive -> Stop-Process"
   Stop-Process -Id {pid} -Force -ErrorAction SilentlyContinue
   Start-Sleep -Seconds 1
 }}
-# PyInstaller onefile은 부트로더 프로세스가 exe를 늦게까지 잠근다
+# PyInstaller onefile은 부트로더 프로세스가 exe를 늦게까지 잠그므로 정리한다
 Get-Process -Name 'Play-Recoder' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 # 2) 잠긴 exe/ffmpeg는 이름을 .old로 바꿔 둔다 (잠금이 늦게 풀리므로 재시도)
 foreach ($n in @('Play-Recoder.exe', 'PlayRecoder.exe', 'ffmpeg.exe', 'ffprobe.exe')) {{
@@ -9899,15 +10046,26 @@ Log "relaunch started=$started"
         with self.lock:
             if self.state != "ready" or not self.script:
                 return False, "먼저 업데이트를 받아 주세요."
+            busy = self._busy()          # 재시작 직전에 방송 작업 상태를 다시 확인
+            if busy:
+                return False, busy
             script = self.script
             self._gen += 1              # 뒤늦게 끝난 확인·다운로드 결과를 무효화한다
             self.state = "restarting"
             self.message = "재시작하면서 새 버전으로 교체합니다…"
-        ok, err = self._launch_updater(script)
-        if not ok:
-            self._set(state="ready", error=err)
-            return False, f"재시작을 시작하지 못했습니다: {err}"
+        # 실제 스크립트 실행은 schedule_server_shutdown 이 방송 작업이 없는지
+        # 마지막으로 확인하고 미디어를 정리한 뒤에 한다.
         return True, self.message
+
+    def abort_restart(self, reason=""):
+        """재시작을 취소하고 준비(ready) 상태로 돌린다 (방송 작업이 있을 때)."""
+        with self.lock:
+            if self.state != "restarting":
+                return False
+            self.state = "ready"
+            self.error = reason or ""
+            self.message = reason or "업데이트 재시작을 취소했습니다."
+            return True
 
     def _launch_updater(self, script):
         """교체 스크립트를 별도 프로세스로 띄운다.
