@@ -13,6 +13,7 @@ import ftplib
 import hashlib
 import json
 import os
+import platform as platform_mod
 import queue
 import re
 import socket
@@ -9235,33 +9236,113 @@ def _shq(value):
     return "'" + str(value).replace("'", "'\"'\"'") + "'"
 
 
-def pick_update_asset(assets, platform=None):
-    """릴리즈 첨부 중 이 플랫폼의 업데이트 파일을 고른다.
+def _update_target_os(platform=None):
+    """sys.platform 값을 업데이트 파일의 운영체제 이름(darwin/win32/기타)으로 바꾼다."""
+    plat = str(platform or sys.platform).lower()
+    if plat in ("darwin", "macos", "osx"):
+        return "darwin"
+    if plat.startswith("win") or plat == "nt":
+        return "win32"
+    return plat
 
-    맥: Play-Recoder-…macOS….zip (.app 꾸러미) → .dmg 순.
-    윈도우·기타: 예전처럼 Play-Recoder-windows.zip → 첫 zip.
+
+def _norm_machine_arch(machine=None):
+    """CPU 아키텍처 이름을 arm64 / x64 / x86 으로 맞춘다."""
+    if machine is None:
+        try:
+            machine = platform_mod.machine()
+        except Exception:
+            machine = ""
+    m = str(machine or "").strip().lower()
+    if m in ("arm64", "arm64e", "aarch64", "armv8", "armv8l"):
+        return "arm64"
+    if m in ("x86_64", "amd64", "x64", "em64t"):
+        return "x64"
+    if m in ("i386", "i686", "x86", "ia32"):
+        return "x86"
+    return m
+
+
+def _asset_target_os(name):
+    """파일 이름만 보고 운영체제를 구분한다 (다른 OS 파일은 고르지 않는다)."""
+    low = str(name or "").lower()
+    if low.endswith(".dmg") or low.endswith(".pkg"):
+        return "darwin"
+    if re.search(r"(?<![a-z0-9])(macos|mac|darwin|osx)(?![a-z0-9])", low) \
+            or "-mac-" in low or "_mac_" in low:
+        return "darwin"
+    if low.endswith(".exe") or low.endswith(".msi"):
+        return "win32"
+    if re.search(r"(?<![a-z0-9])(windows|win|win64|win32)(?![a-z0-9])", low):
+        return "win32"
+    if re.search(r"(?<![a-z0-9])(linux|ubuntu|appimage)(?![a-z0-9])", low):
+        return "linux"
+    return ""
+
+
+def _asset_machine_arch(name):
+    """파일 이름에 적힌 CPU 아키텍처를 읽는다. 표시가 없으면 빈 문자열."""
+    low = str(name or "").lower()
+    if re.search(r"(?<![a-z0-9])(arm64|aarch64|apple-silicon)(?![a-z0-9])", low):
+        return "arm64"
+    if re.search(r"(?<![a-z0-9])(x86_64|x64|amd64)(?![a-z0-9])", low):
+        return "x64"
+    if re.search(r"(?<![a-z0-9])(i386|i686|x86|win32)(?![a-z0-9])", low):
+        return "x86"
+    if "universal" in low:
+        return "universal"
+    return ""
+
+
+def pick_update_asset(assets, platform=None, machine=None):
+    """릴리즈 첨부 중 '이 운영체제·CPU 아키텍처에 맞는' 업데이트 파일만 고른다.
+
+    - 윈도우: 이름이 windows 계열이고 .zip 인 파일만. 아키텍처 표시가 없으면
+      공식 x64 빌드(Play-Recoder-windows.zip)일 때만 고른다.
+    - macOS(Apple Silicon arm64 / Intel x64): 이름에 OS 와 같은 아키텍처가
+      적힌 .zip(.app 꾸러미) → .dmg 순.
+    - 맞는 파일이 없으면 다른 zip 을 임의로 고르지 않고 None 을 돌려준다.
     """
     items = [a for a in (assets or []) if a.get("browser_download_url")]
-    plat = platform or sys.platform
-    if plat == "darwin":
-        def low(a):
-            return str(a.get("name", "")).lower()
-        mac = [a for a in items
-               if any(k in low(a) for k in ("macos", "darwin", "osx", "mac-"))
-               or low(a).endswith(".dmg")]
-        zips = [a for a in mac if low(a).endswith(".zip")]
-        for a in zips:
-            if "macos" in low(a):
-                return a
+    target = _update_target_os(platform)
+    arch = _norm_machine_arch(machine)
+
+    def low(a):
+        return str(a.get("name", "")).lower()
+
+    def arch_ok(a):
+        a_arch = _asset_machine_arch(a.get("name"))
+        if a_arch:
+            return a_arch == "universal" or (arch and a_arch == arch)
+        # 이름에 아키텍처가 없는 파일은 윈도우의 공식 x64 빌드만 허용한다
+        return target == "win32" and arch == "x64"
+
+    same_os = [a for a in items
+               if _asset_target_os(a.get("name")) == target and arch_ok(a)]
+    if target == "darwin":
+        zips = [a for a in same_os if low(a).endswith(".zip")]
+        zips.sort(key=lambda a: 0 if "macos" in low(a) else 1)
         if zips:
             return zips[0]
-        dmgs = [a for a in mac if low(a).endswith(".dmg")]
+        dmgs = [a for a in same_os if low(a).endswith(".dmg")]
+        dmgs.sort(key=lambda a: 0 if "macos" in low(a) else 1)
         return dmgs[0] if dmgs else None
-    zips = [a for a in items if str(a.get("name", "")).lower().endswith(".zip")]
-    for a in zips:
-        if a["name"].lower() == "play-recoder-windows.zip":
-            return a
-    return zips[0] if zips else None
+    if target == "win32":
+        zips = [a for a in same_os if low(a).endswith(".zip")]
+        for a in zips:
+            if low(a) == "play-recoder-windows.zip":
+                return a
+        return zips[0] if zips else None
+    return None
+
+
+def update_asset_matches_platform(asset, platform=None, machine=None):
+    """받아 둔 파일 이름이 이 PC 의 OS·아키텍처에 맞는지 한 번 더 확인한다."""
+    if not asset:
+        return False
+    chosen = pick_update_asset([asset], platform, machine)
+    return bool(chosen and chosen.get("browser_download_url")
+                == asset.get("browser_download_url"))
 
 
 def update_busy_reason():
@@ -9275,11 +9356,15 @@ def update_busy_reason():
 
 class Updater:
     def __init__(self, base=None, current=None, api_url=None, platform=None,
-                 frozen=None, work_root=None):
+                 frozen=None, work_root=None, machine=None):
         self.base = Path(base) if base else BASE
         self.current = current or APP_VERSION
         self.api_url = api_url or UPDATE_API_URL
         self.platform = platform or sys.platform
+        try:
+            self.machine = machine or platform_mod.machine()
+        except Exception:
+            self.machine = machine or ""
         self.frozen = (bool(getattr(sys, "frozen", False))
                        if frozen is None else bool(frozen))
         # 맥 .app 은 꾸러미 안에 쓸 수 없어 작업 폴더를 사용자 폴더에 둔다
@@ -9386,7 +9471,8 @@ class Updater:
             tag = str(data.get("tag_name") or "").lstrip("vV")
             if not parse_version(tag):
                 raise ValueError("릴리즈 버전을 읽을 수 없습니다.")
-            asset = pick_update_asset(data.get("assets"), self.platform)
+            asset = pick_update_asset(data.get("assets"), self.platform,
+                                      getattr(self, "machine", None))
             avail = version_newer(tag, self.current)
             self._set(
                 latest=tag,
@@ -9444,6 +9530,11 @@ class Updater:
 
     def _download(self):
         try:
+            # OS·아키텍처가 다른 파일을 받지 않는다 (선택 단계와 별개로 한 번 더 확인)
+            if not update_asset_matches_platform(
+                    self.asset, self.platform, getattr(self, "machine", None)):
+                raise ValueError("이 PC(운영체제·CPU 아키텍처)에 맞는 업데이트 파일이 "
+                                 "아닙니다. 릴리즈 파일을 확인해 주세요.")
             work = self.work_root / ".update"
             extracted = work / "extracted"
             shutil.rmtree(work, ignore_errors=True)

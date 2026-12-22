@@ -209,9 +209,36 @@ def test_update_version_compare_and_asset_pick():
         {"name": "Play-Recoder-windows.zip",
          "browser_download_url": "https://x/w"},
     ]
-    assert server.pick_update_asset(assets)["name"] == "Play-Recoder-windows.zip"
-    assert server.pick_update_asset(assets[:1]) is None
-    assert server.pick_update_asset([]) is None
+    assert server.pick_update_asset(assets, "win32", "AMD64")["name"] == \
+        "Play-Recoder-windows.zip"
+    assert server.pick_update_asset(assets[:1], "win32", "AMD64") is None
+    assert server.pick_update_asset([], "win32", "AMD64") is None
+    # 다른 OS·아키텍처 파일은 고르지 않는다 (임의의 zip 폴백 없음)
+    assert server.pick_update_asset(assets, "darwin", "arm64") is None
+    assert server.pick_update_asset(assets, "linux", "x86_64") is None
+    assert server.pick_update_asset(assets, "win32", "arm64") is None
+    mac_assets = [
+        {"name": "Play-Recoder-2.3.0-macOS-arm64.dmg",
+         "browser_download_url": "https://x/d"},
+        {"name": "Play-Recoder-macos-arm64.zip",
+         "browser_download_url": "https://x/z"},
+        {"name": "Play-Recoder-windows.zip",
+         "browser_download_url": "https://x/w"},
+        {"name": "Play-Recoder-2.3.0-source.zip",
+         "browser_download_url": "https://x/s"},
+    ]
+    assert server.pick_update_asset(mac_assets, "darwin", "arm64")["name"] == \
+        "Play-Recoder-macos-arm64.zip"
+    assert server.pick_update_asset(mac_assets[1:], "darwin", "arm64")["name"] == \
+        "Play-Recoder-macos-arm64.zip"
+    assert server.pick_update_asset(mac_assets[:1], "darwin", "arm64")["name"] == \
+        "Play-Recoder-2.3.0-macOS-arm64.dmg"
+    assert server.pick_update_asset(mac_assets[:1], "darwin", "x86_64") is None
+    assert server.pick_update_asset(mac_assets[2:], "darwin", "arm64") is None
+    # 윈도우: windows 이름이 아닌 zip, 리눅스용은 고르지 않는다
+    assert server.pick_update_asset(
+        [{"name": "Play-Recoder-linux-x64.zip",
+          "browser_download_url": "https://x/l"}], "win32", "x86_64") is None
 
 
 def test_updater_download_extract_preserves_user_files():
@@ -272,7 +299,8 @@ def test_updater_download_extract_preserves_user_files():
             base = Path(d)
             (base / "settings.json").write_text('{"mine": true}')
             up = server.Updater(base=base, current="1.6.0",
-                                api_url=f"http://127.0.0.1:{port}/latest")
+                                api_url=f"http://127.0.0.1:{port}/latest",
+                                platform="win32", machine="x86_64")
             up._check()
             st = up.status()
             assert st["update_available"] and st["latest"] == "9.9.9", st
@@ -5488,18 +5516,19 @@ def test_mac_updater_asset_pick_and_app_script(monkeypatch):
          "browser_download_url": "https://x/d"},
         {"name": "Play-Recoder-macos-arm64.zip", "browser_download_url": "https://x/z"},
     ]
-    assert server.pick_update_asset(assets, "darwin")["name"] == "Play-Recoder-macos-arm64.zip"
-    assert server.pick_update_asset(assets[:3], "darwin")["name"] == \
+    assert server.pick_update_asset(assets, "darwin", "arm64")["name"] == "Play-Recoder-macos-arm64.zip"
+    assert server.pick_update_asset(assets[:3], "darwin", "arm64")["name"] == \
         "Play-Recoder-2.3.0-macOS-arm64.dmg"
-    assert server.pick_update_asset([assets[0]], "darwin") is None
-    assert server.pick_update_asset(assets, "win32")["name"] == "Play-Recoder-windows.zip"
+    assert server.pick_update_asset([assets[0]], "darwin", "arm64") is None
+    assert server.pick_update_asset(assets, "win32", "x86_64")["name"] == "Play-Recoder-windows.zip"
     with tempfile.TemporaryDirectory() as d:
         bad = Path(d) / "bad.dmg"; bad.write_bytes(b"x" * 600)
         good = Path(d) / "good.dmg"; good.write_bytes(b"\0" * 600 + b"koly" + b"\0" * 508)
         assert not server.is_dmg_file(bad) and server.is_dmg_file(good)
         base = Path(d) / "Play-Recoder.app" / "Contents" / "MacOS"
         base.mkdir(parents=True)
-        up = server.Updater(base=base, current="2.2.6", platform="darwin", frozen=True)
+        up = server.Updater(base=base, current="2.2.6", platform="darwin", frozen=True,
+                            machine="arm64")
         assert up.app_bundle_path() == (Path(d) / "Play-Recoder.app").resolve()
         assert up.work_root == base
         up.latest = "2.3.0"
@@ -5524,7 +5553,8 @@ def test_mac_updater_download_zip_dmg_validation():
         base.mkdir(parents=True)
 
         def make_up(name, payload):
-            up = server.Updater(base=base, current="2.2.6", platform="darwin", frozen=True)
+            up = server.Updater(base=base, current="2.2.6", platform="darwin",
+                                frozen=True, machine="arm64")
             up.latest = "2.3.0"
             up.asset = {"name": name, "browser_download_url": "https://x/a",
                         "size": len(payload),
