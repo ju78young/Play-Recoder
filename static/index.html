@@ -4629,10 +4629,16 @@ function renderSwitcher(st){
   const pgmOut = outs.pgm || st.output || {};
   const pvwOut = outs.pvw || {};
   const devName = d => (!d || d === "__test__") ? "화면 미리보기 (SDI 장치 없음)" : d;
-  if ($("pgmOut")) $("pgmOut").textContent = pgmOut.running
-    ? ("3번 · " + devName(pgmOut.device)) : "3번 출력 (꺼짐)";
-  if ($("pvwOut")) $("pvwOut").textContent = pvwOut.running
-    ? ("4번 · " + devName(pvwOut.device)) : "4번 출력 (꺼짐)";
+  /* SDI 출력 ON/OFF 중 화면 미리보기 상태와 실제 장비(SDI) 상태를 구분해서 보인다 */
+  const outText = (label, o, off) => {
+    if (!o || !o.running) return off;
+    if (o.reconnecting) return label + " · 재연결 중…";
+    if (o.hardware) return label + " · " + (o.device || "SDI 장치");
+    if (o.mode === "file") return label + " · 파일 기록";
+    return label + " · 화면 미리보기 (SDI 장치 없음)";
+  };
+  if ($("pgmOut")) $("pgmOut").textContent = outText("3번", pgmOut, "3번 출력 (꺼짐)");
+  if ($("pvwOut")) $("pvwOut").textContent = outText("4번", pvwOut, "4번 출력 (꺼짐)");
   if ($("pgmOut")) $("pgmOut").title = pgmOut.error || "";
   if ($("pvwOut")) $("pvwOut").title = pvwOut.error || "";
   const pgmIdx = Number.isInteger(st.pgm_index) ? st.pgm_index : st.current;

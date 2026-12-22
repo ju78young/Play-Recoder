@@ -3284,6 +3284,8 @@ class ProgramPlayer:
         self._tick_n = 0
         self._start_time = 0.0
         self._preview_clients = 0
+        # 프레임 처리 지연 계측(한 틱 만들기 시작→PGM 버스 게시까지, ms)
+        self._proc_lat = {"last_ms": 0.0, "avg_ms": 0.0, "max_ms": 0.0, "samples": 0}
 
     # --- 상태 -------------------------------------------------------------
     def current_item(self):
@@ -3383,6 +3385,15 @@ class ProgramPlayer:
                 "frames_out": self.frames_out,
                 "dropped": self.dropped,
                 "preview_clients": self._preview_clients,
+                "latency": {"frame_process_ms": self._proc_lat["last_ms"],
+                            "frame_process_avg_ms": self._proc_lat["avg_ms"],
+                            "frame_process_max_ms": self._proc_lat["max_ms"],
+                            "samples": self._proc_lat["samples"],
+                            "output_wait_ms": out_st.get("latency", {}).get("wait_avg_ms", 0.0),
+                            "output_latency_ms": out_st.get("latency", {}).get("latency_avg_ms", 0.0)},
+                "preview": {"clients": self._preview_clients,
+                            "pgm_feed": PROGRAM_FEED.status(),
+                            "pvw_feed": PVW_FEED.status()},
                 "output": out_st,
                 "outputs": {"pgm": out_st,
                             "pvw": PVW_OUT.status()},
@@ -3968,6 +3979,7 @@ class ProgramPlayer:
 
     # --- 한 프레임 만들기 --------------------------------------------------
     def _tick(self, n):
+        t_tick0 = time.monotonic()
         with self.lock:
             std = self.std
             mode = self.mode
@@ -4078,6 +4090,15 @@ class ProgramPlayer:
             self.bus.publish(frame, audio)
             with self.lock:
                 self.frames_out += 1
+                _ms = (time.monotonic() - t_tick0) * 1000.0
+                _pl = self._proc_lat
+                _n = _pl["samples"] + 1
+                _pl["samples"] = _n
+                _a = 0.1 if _n > 10 else 1.0 / _n
+                _pl["last_ms"] = round(_ms, 2)
+                _pl["avg_ms"] = round(_pl["avg_ms"] + (_ms - _pl["avg_ms"]) * _a, 2)
+                if _ms > _pl["max_ms"]:
+                    _pl["max_ms"] = round(_ms, 2)
                 self._last_audio = audio[:4096]
                 try:
                     self.pgm_peak = audio_peak(audio)
@@ -5060,6 +5081,11 @@ class ProgramOut:
         self._run = False
         self._starting = False
         self.feed_thread = None
+        # 재연결 상태와 프레임 지연 계측 (v2.2.7 안정성: 상태 복구·성능 측정)
+        self.reconnecting = False
+        self.restarts = 0
+        self._lat = {"last_ms": 0.0, "wait_avg_ms": 0.0, "write_avg_ms": 0.0,
+                     "latency_avg_ms": 0.0, "latency_max_ms": 0.0, "samples": 0}
 
     # --- 명령 -------------------------------------------------------------
     def build_cmd(self, device):
@@ -5131,6 +5157,8 @@ class ProgramOut:
             self.audio_sent = 0
             self.dropped = 0
             self.started_at = time.time()
+            self._lat = {"last_ms": 0.0, "wait_avg_ms": 0.0, "write_avg_ms": 0.0,
+                         "latency_avg_ms": 0.0, "latency_max_ms": 0.0, "samples": 0}
             self._run = True
         log_event("program", f"{self.label} 출력 시작: device={self.device} "
                              f"std={self.std.get('label')}")
@@ -5248,11 +5276,27 @@ class ProgramOut:
             # 밀리면 영상·소리를 쌍으로 버린다 (따로 버리면 립싱크가 밀린다)
             if not hasattr(self, "_pair_state"):
                 self._pair_state = {}
+            # 프레임에 보낸 시각을 붙여 출력 대기 시간을 잰다 (프레임 내용은 그대로)
+            stamped = (frame, time.monotonic()) if frame is not None else None
             dropped = put_paired(self._frame_q, self._audio_q,
-                                 frame, audio, self._pair_state)
+                                 stamped, audio, self._pair_state)
             if dropped:
                 with self.lock:
                     self.dropped += dropped
+
+    def _note_latency(self, wait_ms, write_ms):
+        """출력 대기(wait)와 쓰기(backpressure) 시간의 평균·최대를 갱신한다."""
+        lat = self._lat
+        n = lat["samples"] + 1
+        lat["samples"] = n
+        a = 0.1 if n > 10 else 1.0 / n
+        total = wait_ms + write_ms
+        lat["last_ms"] = round(total, 2)
+        lat["wait_avg_ms"] = round(lat["wait_avg_ms"] + (wait_ms - lat["wait_avg_ms"]) * a, 2)
+        lat["write_avg_ms"] = round(lat["write_avg_ms"] + (write_ms - lat["write_avg_ms"]) * a, 2)
+        lat["latency_avg_ms"] = round(lat["latency_avg_ms"] + (total - lat["latency_avg_ms"]) * a, 2)
+        if total > lat["latency_max_ms"]:
+            lat["latency_max_ms"] = round(total, 2)
 
     def _writer(self):
         """영상 프레임을 ffmpeg stdin으로 보낸다 (여기서 막혀도 소리는 계속 간다)."""
@@ -5262,17 +5306,23 @@ class ProgramOut:
                     return
                 proc = self.proc
             try:
-                frame = self._frame_q.get(timeout=0.3)
+                item = self._frame_q.get(timeout=0.3)
             except queue.Empty:
                 continue
-            if frame is None:
+            if item is None:
                 continue
+            frame, stamp = item if isinstance(item, tuple) else (item, 0.0)
             if proc is None or proc.poll() is not None:
                 continue
             try:
+                t0 = time.monotonic()
                 proc.stdin.write(frame)
+                t1 = time.monotonic()
                 with self.lock:
                     self.written += 1
+                    if stamp:
+                        self._note_latency((t0 - stamp) * 1000.0,
+                                           (t1 - t0) * 1000.0)
             except Exception as e:
                 with self.lock:
                     if self._run:
@@ -5295,10 +5345,13 @@ class ProgramOut:
                     "mode": mode,
                     "hardware": mode == "hardware",
                     "preview": mode == "preview",
+                    "reconnecting": bool(self.reconnecting),
+                    "restarts": int(self.restarts),
                     "written": self.written,
                     "dropped": self.dropped,
                     "pair_overflow": int(getattr(self, "_pair_state", {})
                                          .get("pair_overflow", 0)),
+                    "latency": dict(self._lat),
                     "error": self.error,
                     "elapsed": (time.time() - self.started_at)
                     if self.proc is not None else 0}
@@ -6390,32 +6443,65 @@ class ProgramOutputs:
             self._watchdog.start()
 
     def _watch_loop(self):
-        """PGM 출력이 죽으면 0.3초 안에 다시 켜고 화면에 알린다."""
-        restarts = {"PGM": 0}
+        """SDI 출력이 끊기면(장비 연결 해제 등) 스스로 다시 연결한다.
+
+        - PGM·PVW 출력을 모두 감시한다.
+        - 끊기면 화면에 한 번 알리고, 0.5초→1→2→4→최대 5초 간격으로 계속 재시도한다
+          (예전에는 0.3초 간격 5번 시도 뒤 영영 포기해, 장치를 다시 꽂아도 복구되지 않았다).
+        - 다시 켜지면 상태를 되돌리고 "다시 연결" 알림을 띄운다.
+        """
+        outs = (PROGRAM_OUT, PVW_OUT)
+        state = {out.label: {"fails": 0, "next": 0.0, "alerted": False} for out in outs}
         while True:
             time.sleep(0.3)
-            for out in (PROGRAM_OUT,):
+            now = time.monotonic()
+            for out in outs:
+                st = state[out.label]
                 try:
-                    if (not out.running and out.device and out.was_running
-                            and not getattr(out, "_starting", False)):
-                        if restarts[out.label] < 5:
-                            restarts[out.label] += 1
-                            ok, msg = out.start(out.device)
-                            if not ok:
-                                PROGRAM._set_alert(
-                                    f"{out.label} SDI 출력이 끊겨 다시 켜지 못했습니다: "
-                                    + msg)
-                            else:
-                                PROGRAM._set_alert(
-                                    f"{out.label} SDI 출력이 끊겨 다시 켰습니다 "
-                                    f"({restarts[out.label]}번째).")
-                        else:
-                            out.was_running = False
+                    want = bool(getattr(out, "device", "") and out.was_running)
+                    if not want or getattr(out, "_starting", False):
+                        if not want:
+                            st.update(fails=0, next=0.0, alerted=False)
+                            out.reconnecting = False
+                        continue
+                    if out.running:
+                        if out.reconnecting:
+                            out.reconnecting = False
+                            st.update(fails=0, next=0.0, alerted=False)
                             PROGRAM._set_alert(
-                                f"{out.label} SDI 출력이 반복해서 끊깁니다. "
-                                "장치·케이블을 확인하세요.")
+                                f"{out.label} SDI 출력이 다시 연결되었습니다 "
+                                f"(재연결 {out.restarts}번째).")
+                        else:
+                            # 10초 넘게 안정적으로 돌고 있으면 실패 횟수를 되돌린다
+                            try:
+                                stable = time.time() - out.started_at > 10
+                            except Exception:
+                                stable = False
+                            if stable:
+                                st["fails"] = 0
+                        continue
+                    # 출력 프로세스가 끊겼다
+                    if not out.reconnecting:
+                        out.reconnecting = True
+                        st["next"] = 0.0
+                    if now < st["next"]:
+                        continue
+                    if not st["alerted"]:
+                        st["alerted"] = True
+                        PROGRAM._set_alert(
+                            f"{out.label} SDI 출력 연결이 끊겼습니다. 장치·케이블을 확인하세요. "
+                            "자동으로 다시 연결합니다.")
+                    ok, msg = out.start(out.device)
+                    if ok:
+                        out.restarts += 1
+                        out.reconnecting = False
+                        st.update(fails=0, next=0.0, alerted=False)
+                        PROGRAM._set_alert(
+                            f"{out.label} SDI 출력이 끊겨 다시 켰습니다 "
+                            f"(재연결 {out.restarts}번째).")
                     else:
-                        restarts[out.label] = 0
+                        st["fails"] += 1
+                        st["next"] = now + min(5.0, 0.5 * (2 ** min(st["fails"] - 1, 4)))
                 except Exception:
                     pass
 
@@ -6622,7 +6708,9 @@ def program_onair(on=True):
         return ok, msg
     # 감시 스레드가 방금 끈 출력을 '죽었다'고 보고 다시 켜지 않게 먼저 내린다
     PROGRAM_OUT.was_running = False
+    PROGRAM_OUT.reconnecting = False
     PVW_OUT.was_running = False
+    PVW_OUT.reconnecting = False
     PVW_OUT.stop()
     PASSTHROUGH_OUT.was_running = False
     PASSTHROUGH_OUT.stop()
