@@ -6798,11 +6798,11 @@ class Handler(BaseHTTPRequestHandler):
                 n = PROGRAM.load(d.get("items") or [], d.get("current"))
                 ok, msg = True, f"재생 목록 {n}개를 서버에 올렸습니다."
             elif action == "play":
-                ok, msg = PROGRAM.play()
+                ok, msg = _program_command("play", PROGRAM.play)
             elif action == "pause":
-                ok, msg = PROGRAM.pause()
+                ok, msg = _program_command("pause", PROGRAM.pause)
             elif action == "stop":
-                ok, msg = PROGRAM.stop()
+                ok, msg = _program_command("stop", PROGRAM.stop)
             elif action == "standby":
                 ok, msg = PROGRAM.standby(d.get("index"))
             elif action == "standbyoff":
@@ -6812,7 +6812,7 @@ class Handler(BaseHTTPRequestHandler):
             elif action == "manualadvance":
                 ok, msg = PROGRAM.manual_advance()
             elif action == "take":
-                ok, msg = PROGRAM.take()
+                ok, msg = _program_command("take", PROGRAM.take)
             elif action == "playmode":
                 ok, msg = PROGRAM.set_play_mode(d.get("mode") or "")
             elif action == "pvw":
@@ -7775,7 +7775,132 @@ def broadcast_os():
             _BROADCAST_OS = _init_broadcast_os(app_version=APP_VERSION)
         except Exception as e:  # 방어용: Core 초기화 실패가 서버를 막지 않는다
             _BROADCAST_OS_ERROR = str(e)
+    if _BROADCAST_OS is not None:
+        try:
+            _attach_program_adapter(_BROADCAST_OS)
+        except Exception:
+            pass
     return _BROADCAST_OS
+
+
+# --- Broadcast OS Phase 3: 핵심 /api/program 명령 라우팅 어댑터 ---------
+# 기존 ProgramPlayer 동작(결과·메시지·응답 상태)은 한 글자도 바꾸지 않는다.
+# 가능한 명령만 StateManager → PlayoutEngine → OutputOwnership 경로를 거치고,
+# 상태가 맞지 않으면 기존 메서드를 그대로 실행하는 폴백으로 보존한다.
+_PROGRAM_OS_ROUTES = {
+    "play": "PLAY",
+    "take": "TAKE",
+    "pause": "PAUSE",
+    "stop": "STOP",
+    "resume": "RESUME",
+    "hold": "HOLD",
+}
+_PROGRAM_OS_ADAPTER = None
+
+
+class _ProgramPlayoutAdapter:
+    """PlayoutEngine ↔ 기존 PROGRAM(ProgramPlayer) 파사드 어댑터.
+
+    실제 조작은 기존 ProgramPlayer 가 하고(legacy_call), 이 어댑터는
+    confirm_output 확인과 읽기 전용 상태 관찰만 제공한다.
+    """
+    name = "ProgramPlayer"
+
+    def __init__(self, player_getter):
+        self._player_getter = player_getter
+
+    @property
+    def player(self):
+        return self._player_getter()
+
+    def confirm_on_air(self):
+        p = self.player
+        with p.lock:
+            return p.mode == "play"
+
+    def confirm_stopped(self):
+        p = self.player
+        with p.lock:
+            return p.mode == "stop"
+
+    def can_execute(self, command, context=None):
+        p = self.player
+        with p.lock:
+            if command == "PAUSE":
+                return p.mode == "play"
+            if command == "RESUME":
+                return p.mode == "pause"
+        return True
+
+    def status(self):
+        """ProgramPlayer 상태를 읽기 전용 dict 로 요약한다(가벼운 복사)."""
+        p = self.player
+        with p.lock:
+            item = p.current_item()
+            std = p.std
+            total = 0.0
+            position = 0.0
+            if item and not is_live_item(item):
+                total = p.item_frames(item) * std["den"] / std["num"]
+                position = round(p.position * std["den"] / std["num"], 3)
+            return {
+                "mode": p.mode,
+                "current": p.current,
+                "item": (item or {}).get("name", ""),
+                "position": position,
+                "duration": round(total, 3),
+                "live": is_live_item(item),
+                "pvw_index": p.pvw_index,
+                "pvw_ready": bool(p.pvw_ready),
+                "pvw_pending": bool(p.pvw_pending),
+                "pvw_error": p.pvw_error,
+                "loop": p.loop,
+            }
+
+
+def _program_playout_adapter():
+    global _PROGRAM_OS_ADAPTER
+    if _PROGRAM_OS_ADAPTER is None:
+        _PROGRAM_OS_ADAPTER = _ProgramPlayoutAdapter(lambda: PROGRAM)
+    return _PROGRAM_OS_ADAPTER
+
+
+def _attach_program_adapter(app):
+    engine = getattr(app, "playout_engine", None)
+    if engine is None:
+        return
+    adapter = _program_playout_adapter()
+    if getattr(engine, "adapter", None) is not adapter:
+        try:
+            app.set_playout_adapter(adapter)
+        except Exception:
+            set_adapter = getattr(engine, "set_adapter", None)
+            if callable(set_adapter):
+                set_adapter(adapter)
+
+
+def _program_command(action, legacy):
+    """핵심 ProgramPlayer 조작을 Broadcast OS 경로로 보내고 기존 결과를 그대로 돌려준다.
+
+    StateManager 상태표상 명령이 맞지 않거나 경로 오류가 나면 기존 동작을
+    그대로 보존한다. 예외는 기존 Handler 와 같은 문구로 돌려준다.
+    """
+    try:
+        app = broadcast_os()
+    except Exception:
+        app = None
+    engine = getattr(app, "playout_engine", None) if app is not None else None
+    command = _PROGRAM_OS_ROUTES.get(str(action or "").lower())
+    if engine is None or command is None or not hasattr(engine, "submit_command"):
+        return legacy()
+    try:
+        result = engine.submit_command(command, source="ui",
+                                       legacy_call=legacy,
+                                       allow_fallback=True)
+        legacy_res = result.get("legacy") or {}
+        return bool(legacy_res.get("ok")), legacy_res.get("message", "")
+    except Exception as e:  # 라우팅 오류가 기존 동작을 막지 않는다
+        return False, f"프로그램 명령 실패: {e}"
 
 
 def broadcast_os_status():
