@@ -2,7 +2,8 @@
 
 > 구현: `app/core/state_manager.py` (`State`, `StateManager`, `Command`)
 > 시험: `tests/unit/core/test_state_manager.py`
-> 관련: `docs/ARCHITECTURE.md` (7단계 단방향 제어 흐름), `docs/OUTPUT_POLICY.md`
+> 관련: `docs/ARCHITECTURE.md` (7단계 단방향 제어 흐름·§7 Phase 3), `docs/OUTPUT_POLICY.md`
+> Phase 3 연결: `app/playback/playout_engine.py` (`PlayoutEngine`), `app/core/scheduler.py` (`Scheduler`), `server.py` (`_program_command`)
 
 ---
 
@@ -206,4 +207,37 @@ SDI
 - `updated_at`·`history[].timestamp` 는 단조 시계, `updated_iso` 는 표시용 월클락이다.
 - 스레드 안전: 모든 상태 변경·조회는 `threading.RLock` 으로 보호된다.
 - 외부 장치 오류는 `StateManager.fail(reason)` 로 `ERROR` 전이(허용된 경우)와 `COMMAND_FAILED` 이벤트를 남긴다.
-- Phase 2 에서는 `server.py` 가 Core 를 읽기 전용으로만 조회하며, 기존 `/api/program/*` 명령을 State Manager 로 라우팅하는 작업은 Phase 3 에서 진행한다.
+- Phase 2 에서는 `server.py` 가 Core 를 읽기 전용으로만 조회했다.
+- **Phase 3 부터** `server.py` 의 핵심 `/api/program/*` 명령이 `StateManager.submit()` 경로를 거친다(§8). `/api/os/status` 의 `state` 키·형식은 그대로 유지된다.
+
+---
+
+## 8. Phase 3 명령 라우팅·Playout 연결 지점
+
+### `server.py` `/api/program/*` → Broadcast OS Core
+
+| 기존 action | State 명령 | 목표 상태 | 비고 |
+| --- | --- | --- | --- |
+| `play` | `PLAY` | `ON_AIR` | 일시정지 중이면 `PAUSED → ON_AIR`(재개). 실제 출력 확인 필수 |
+| `take` | `TAKE` | `ON_AIR` | `PREVIEW_READY` 또는 `ON_AIR` 유지(같은 상태 명령). 실제 출력 확인 필수 |
+| `pause` | `PAUSE` | `PAUSED` | 실행 전 실제 재생 상태를 미리 확인 |
+| `stop` | `STOP` | `STOPPING → IDLE` | 정지 완료 확인(`mode=stop_complete`) 필수 |
+| (`resume`·`hold`) | `RESUME`·`HOLD` | `ON_AIR`·`HOLD` | PlayoutEngine/Scheduler 경로에서 사용 가능(기존 HTTP action 에는 없음) |
+
+1. `Handler._program_post_locked` 는 기존처럼 `PROGRAM.<method>` 를 직접 부르지 않고 `_program_command(action, PROGRAM.<method>)` 를 부른다.
+2. `PlayoutEngine.submit_command(command, legacy_call=...)` 는 먼저 `_reconcile_from_adapter()` 로 기존 `ProgramPlayer` 의 실제 `mode`/`pvw_ready` 를 읽어 StateManager 상태를 비침습 동기화한다(`source="playback_sync"`).
+3. 상태표(`allowed_commands`·`ALLOWED_TRANSITIONS`)상 받을 수 없으면 기존 메서드를 그대로 실행하고 `PLAYOUT_LEGACY_FALLBACK` 이벤트만 남긴다(동작 100% 보존).
+4. 받을 수 있으면 `StateManager.submit()` → `executor` 가 `legacy_call` 을 정확히 한 번 실행하고 `(ok, message)` 를 보관한다.
+   - 성공 시 `ON_AIR` 명령은 `OutputOwnership.acquire(pgm_video/pgm_audio, consumer="playout")`, `STOP` 은 `release()` 로 PGM 소유권을 단일하게 관리한다.
+5. `confirm_output` 은 `_ProgramPlayoutAdapter.confirm_on_air()`/`confirm_stopped()` 로 **실제 ProgramPlayer 상태**와 PGM 소유권을 확인한다. 확인이 통과한 경우에만 `ON_AIR`·정지 완료(`IDLE`)로 전이한다(fail-closed).
+6. 응답의 `(ok, message)` 는 기존 `ProgramPlayer` 결과를 한 글자도 바꾸지 않는다. 기존 명령이 실패하면 결과를 그대로 돌려주고 StateManager 상태를 실제에 재정렬한다.
+
+### Scheduler·뉴스 정책
+
+- `Scheduler.tick()` 은 실행 시각이 된 예약을 `StateManager.is_current(generation=...)` 로 확인한 뒤에만 `StateManager.submit()` 으로 제출한다. 낡은 세대 예약은 `SCHEDULER_TASK_SKIPPED(reason=stale_generation)` 으로 폐기된다.
+- 뉴스 큐시트는 별도 엔진이 아니라 `PlaylistManager(kind="news_cue")` 의 항목 정책(`hold`/`auto_next`/`loop`/`news_cue`)과 `TransitionManager` 판정으로 같은 `PlayoutEngine` 위에서 처리한다. `news_cue` 항목이 끝나면 `news_standby` — 다음 항목을 PVW 에만 큐잉하고 운영자 `TAKE` 를 기다린다.
+- `StateManager`·`EventBus`·`OutputOwnership`·`Scheduler`·`PlayoutEngine` 은 같은 `EventBus` 를 공유한다(이벤트 `engine`: `core`/`playback`/`scheduler`).
+
+### 다음 단계
+
+Phase 4(오디오/영상 파이프라인 분리)에서는 `legacy_call` 어댑터였던 경계를 실제 디코더/출력 어댑터로 넓히고, 기존 오디오 샘플 누적 보정·립싱크 계산을 회귀 기준으로 고정한다.

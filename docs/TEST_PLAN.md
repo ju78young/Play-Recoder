@@ -38,7 +38,18 @@
 | --- | --- |
 | `test_os_status_bridge.py` | `app.bootstrap.init_application()` 싱글턴·`app.application.BroadcastApplication.status_snapshot()` 구조, `server.broadcast_os_status()` 응답, 실제 HTTP `GET /api/os/status`(임시 포트·Host 검증 포함) 읽기 전용 응답, 기존 `/api/health` 응답 형식이 그대로인지 확인 |
 
-### 2.3 회귀 기준선 (`tests/test_server.py`, 208개)
+### 2.3 Phase 3 신규 자동 시험
+
+| 파일 | 대상 | 주요 검증 |
+| --- | --- | --- |
+| `tests/unit/core/test_scheduler.py` | `Scheduler` | 단조 시계 예약·실행, `StateManager` 명령 제출, 낡은 세대(`stale_generation`) 폐기, 취소/전체취소·세대 증가, 일시정지/재개(남은 시간), 콜백 예외 격리, 반복 예약 새 request_id, 선택적 감시 스레드 |
+| `tests/unit/playback/test_playlist.py` | `PlaylistManager` | 기존 항목 필드 호환 정규화, `item_policy`(hold/auto_next/loop/news_cue) 유도·변경, 제외 항목 탐색·전체 반복, 선택·순서 이동·insert/remove, 뉴스 큐시트 기본값, `{"name","paths","items"}` 저장 호환 |
+| `tests/unit/playback/test_cue_manager.py` | `CueManager` | PVW 큐잉·준비·TAKE A/B 슬롯 교체, PGM 동일 항목 큐잉 차단, 낡은 토큰 폐기, 어댑터 실패 시 상태 불변, 동기화·스냅샷 |
+| `tests/unit/playback/test_transition.py` | `TransitionManager` | hold/auto_next/loop/news_cue/수동 넘김/끝 판정, 다음 항목 없음, 전체 반복, 이벤트·스냅샷 |
+| `tests/unit/playback/test_playout_engine.py` | `PlayoutEngine` | 단일 엔진 조율·공유 버스, 전체 흐름(ON_AIR·PAUSED·TAKE·STOP), `confirm_output` fail-closed, PGM 소유권 단일성, PVW 침범 차단, legacy 라우팅 결과 보존·폴백·재정렬, 항목 정책 적용, Scheduler 연동, 낡은 큐 결과 폐기, 타임라인 단조 시계 |
+| `tests/integration/test_phase3_playout_routing.py` | 통합 | 모드/정책 전환 **100회** 무충돌·중복 재생 0, PVW→TAKE 소유권 전환, 뉴스 큐시트 정책 단일 엔진, v2.2.8 `/api/program/status`·`/api/os/status` HTTP 호환, 서버 명령 라우팅·폴백 |
+
+### 2.4 회귀 기준선 (`tests/test_server.py`, 208개)
 
 Phase 1 에서 v2.2.8 기준선 **208 passed / 0 failed / 0 skipped** 를 확인했다. Phase 2 이후에도 208개 전원 통과를 유지해야 한다.
 

@@ -2,7 +2,7 @@
 
 > 목표: 기존 Play-Recoder(v2.2.8)를 새로 만드는 것이 아니라 **방송용 미니 운영체제(Broadcast OS)** 로 진화시킨다.
 > 가장 중요한 설계 원칙: **사용자 인터페이스는 하나지만, 내부 엔진은 독립적으로 실행하고, 실제 방송 출력은 중앙 시스템이 통제한다.**
-> 이 문서는 Phase 1~2 기준의 구현 상태와 최종 목표 구조를 함께 적는다.
+> 이 문서는 Phase 1~3 기준의 구현 상태와 최종 목표 구조를 함께 적는다.
 
 ---
 
@@ -124,18 +124,18 @@ Core 는 모든 엔진을 직접 실행하는 거대한 프로그램이 아니�
 
 ```text
 Play-Recoder/
-├── server.py                 # 기존 실행 진입점 유지 (Phase 2: /api/os/status 읽기 전용 브리지만 추가)
+├── server.py                 # 기존 실행 진입점 유지 (Phase 3: 핵심 /api/program 명령을 Broadcast OS 경로로 라우팅)
 ├── app/
-│   ├── bootstrap.py          # 시스템 초기화 진입점 — Phase 2 Core 인스턴스 초기화/연결
-│   ├── application.py        # 서비스 조립 컨테이너 — Core 4대 모듈 조립 + status_snapshot()
+│   ├── bootstrap.py          # 시스템 초기화 진입점 — Core + Playout 인스턴스 초기화/연결
+│   ├── application.py        # 서비스 조립 컨테이너 — Core 4대 모듈 + Phase 3 Playout/Scheduler 조립 + status_snapshot()
 │   ├── core/
 │   │   ├── state_manager.py      # [구현] 중앙 상태·명령 파이프라인
 │   │   ├── event_bus.py          # [구현] 이벤트 발행/구독·이력 링버퍼
 │   │   ├── output_ownership.py   # [구현] PGM/PVW/REC/STREAM 출력 소유권
 │   │   ├── resource_manager.py   # [구현] 자원 감시·가드·논리 예약
-│   │   ├── scheduler.py          # [Phase 3 예정] 예약·큐시트 자동 진행 (골격 주석만)
+│   │   ├── scheduler.py          # [구현] Phase 3 — 단조 시계 예약·세대 토큰·취소/일시정지·콜백 예외 격리
 │   │   └── recovery_manager.py   # [Phase 6 예정] 장애 복구 (골격 주석만)
-│   ├── playback/             # [이후 단계] playout_engine.py, playlist.py, cue_manager.py, transition.py, timeline.py
+│   ├── playback/             # [Phase 3 구현] playout_engine.py, playlist.py, cue_manager.py, transition.py, timeline.py
 │   ├── media/                # [이후 단계] ffmpeg_backend.py, video_pipeline.py, audio_pipeline.py, decoder.py
 │   ├── output/               # [이후 단계] device_manager.py, decklink_adapter.py, sdi_controller.py, passthrough.py
 │   ├── preview/              # [이후 단계] preview_manager.py, frame_queue.py, renderer.py
@@ -171,9 +171,9 @@ Play-Recoder/
 | `app/core/event_bus.py` | 없음(로그·폴링 분산) | 공통 이벤트 버스·이력 링버퍼 신설 | Phase 2 구현 |
 | `app/core/output_ownership.py` | `PROGRAM_OUT`/`PVW_OUT`/`PROGRAM_OUTPUTS`/`program_onair` | PGM 영상·오디오 단일 소유권, PVW 독립 | Phase 2 구현(논리) |
 | `app/core/resource_manager.py` | `disk_guard`, `record_capacity`, `detect_gpu` | 자원 감시·경고·가드 | Phase 2 구현(읽기·논리) |
-| `app/core/scheduler.py` | `PLAY`/뉴스 예약 없음 | 큐시트 자동 진행 | Phase 3 예정(주석) |
+| `app/core/scheduler.py` | `PLAY`/뉴스 예약 없음 | 큐시트 자동 진행 | Phase 3 구현 |
 | `app/core/recovery_manager.py` | 업데이트·SDI 복구 일부 | 통합 복구 정책 | Phase 6 예정(주석) |
-| `app/playback/*` | `ProgramPlayer`, `RawDecoder`, `ProgramBus`, 플레이리스트 API | 단일 Playout Engine 유지하며 분리 | 골격만 |
+| `app/playback/*` | `ProgramPlayer`, `RawDecoder`, `ProgramBus`, 플레이리스트 API | 단일 Playout Engine 유지하며 분리 | Phase 3 구현(호환 추출·어댑터) |
 | `app/media/*` | FFmpeg 명령·디코더·오디오 보정 | FFmpeg 어댑터·파이프라인 분리 | 골격만 |
 | `app/output/*` | `ProgramOut`, `PassthroughOut`, DeckLink 탐지 | 장치·SDI 어댑터 분리 | 골격만 |
 | `app/preview/*` | `ProgramFeed`, `FeedBroker` | drop-oldest 큐 유지·SDI 경로 격리 | 골격만 |
@@ -184,7 +184,8 @@ Play-Recoder/
 | `app/storage/*` | `load_settings`/`save_settings`, 플레이리스트 | 설정·데이터 호환 유지 | 골격만 |
 | `app/api/routes.py` | `Handler.do_GET/do_POST` | 라우트 점진 이관 | 골격만 |
 
-> Phase 2 에서 새로 구현한 Core 4대 모듈은 기존 재생·녹화·송출 경로를 바꾸지 않는다. `server.py` 는 `app.bootstrap → app.application` 으로 인스턴스를 만들고 읽기 전용 `GET /api/os/status` 만 노출한다.
+> Phase 2 에서 새로 구현한 Core 4대 모듈은 기존 재생·녹화·송출 경로를 바꾸지 않는다. `server.py` 는 `app.bootstrap → app.application` 으로 인스턴스를 만들고 `GET /api/os/status` 를 노출한다.
+> Phase 3 에서는 `Handler._program_post_locked` 의 핵심 명령(`play`·`take`·`pause`·`stop`)을 `_program_command → PlayoutEngine.submit_command → StateManager.submit` 경로로 연결했다. 기존 `ProgramPlayer` 는 어댑터(`_ProgramPlayoutAdapter`)로 결과·상태를 그대로 보존하며, 상태가 맞지 않으면 기존 동작으로 폴백한다. 자세한 내용은 §7 참조.
 
 ---
 
@@ -222,8 +223,8 @@ Play-Recoder/
 | --- | --- | --- | --- |
 | **2.2.8** | 기존 안정화 기준선 | 태그 `v2.2.8` / `backup/v2.2.8`, 회귀 208개 | ✅ 기준선 확보 |
 | **2.3.0** | Broadcast Core 도입 | StateManager·EventBus·OutputOwnership·ResourceManager, `app/` 골격, `/api/os/status`, 단위 시험 | ✅ Phase 1~2 로컬 완료(미배포) |
-| **2.4.0** | 엔진 모듈화 | Phase 3: Playout Engine·Playlist·Cue·Transition·Timeline, 뉴스 큐시트/일반 플레이리스트 통합, Scheduler | 예정 |
-| **2.5.0** | 오디오·미리보기 독립화 | Phase 4~5: Audio/Video Pipeline 분리, Preview Engine 격리(drop-oldest 유지), SDI·장치 어댑터 | 예정 |
+| **2.4.0** | 엔진 모듈화 | Phase 3: Playout Engine·Playlist·Cue·Transition·Timeline, 뉴스 큐시트/일반 플레이리스트 통합, Scheduler | ✅ Phase 3 로컬 완료(미배포) |
+| **2.5.0** | 오디오·미리보기 독립화 | Phase 4~5: Audio/Video Pipeline 분리(다음 단계), Preview Engine 격리(drop-oldest 유지), SDI·장치 어댑터 | 예정 |
 | **2.6.0** | 통합 모니터링 | Phase 6: Monitoring(log·performance·watchdog)·RecoveryManager·통합 상태 패널 | 예정 |
 | **3.0.0** | Broadcast OS 정식화 | Phase 7: 통합 검증(자동 + 실장비), 방송 현장 투입 판정 | 예정 |
 
@@ -266,20 +267,77 @@ Play-Recoder/
   "app": "play-recoder-broadcast-os",
   "version": "2.2.8",
   "phase": "phase2-core",
+  "phase3": "phase3-playout",
   "state": { "state": "IDLE", "generation": 0, "counters": {}, "history": [] },
   "ownership": { "owners": {"pgm_video": null, "pgm_audio": null, "pvw_video": null, "pvw_audio": null}, "consumers": {} },
   "resources": { "cpu_percent": 12.0, "ram_percent": 48.0, "disk": {}, "gpu": null, "warnings": [] },
+  "playout": { "engine": "single", "phase": "phase3-playout", "adapter": "ProgramPlayer", "playlist": {}, "cue": {}, "timeline": {}, "scheduler": {} },
+  "scheduler": { "generation": 0, "pending": [], "pending_count": 0, "next_due": null, "counters": {} },
   "events": []
 }
 ```
 
-Core 초기화·조회가 실패해도 기존 서버 기능에는 영향이 없고 응답만 `{"ok": false, "message": ...}` 로 돌아온다.
+- Phase 2 통합 시험 호환을 위해 `phase` 값은 `"phase2-core"` 를 유지하고, Phase 3 범위는 `phase3`·`playout.phase` 필드로 알린다.
+- Core 초기화·조회가 실패해도 기존 서버 기능에는 영향이 없고 응답만 `{"ok": false, "message": ...}` 로 돌아온다.
 
 ---
 
-## 7. 하드웨어 미검증(HARDWARE_REQUIRED) 원칙
+## 7. Phase 3 Playout 모듈화·명령 라우팅 (2026-12-24 로컬 완료)
+
+Phase 3 은 기존 단일 재생 엔진(`ProgramPlayer`)을 한 번에 재작성하지 않고, 호환 파사드를 유지한 채 책임이 명확한 모듈로 추출했다.
+
+| 모듈 | 클래스 | 핵심 책임 |
+| --- | --- | --- |
+| `app/core/scheduler.py` | `Scheduler`, `ScheduledTask` | 단조 시계(`time.monotonic()`) 예약, `StateManager.is_current(generation=)` 세대 검증 후 낡은 예약 폐기, 취소/일시정지/재개, 콜백 예외 격리, 선택적 감시 스레드(기본 꺼짐) |
+| `app/playback/playlist.py` | `PlaylistManager` | 플레이리스트·뉴스 큐시트 데이터 정규화(`trimStart/trimEnd/stopAfter/endAction/loop/excluded` 호환), 선택·순서 이동, 항목 정책 `item_policy`(`hold`/`auto_next`/`loop`/`news_cue`), 저장 형식 `{"name","paths","items"}` 호환 |
+| `app/playback/cue_manager.py` | `CueManager` | PVW 큐잉·대기 항목, A/B 슬롯 역할 교체(TAKE), 준비 토큰(낡은 비동기 결과 폐기), PGM 과 같은 항목 PVW 큐잉 차단(PGM 불침범). 실제 디코더는 어댑터 위임 |
+| `app/playback/transition.py` | `TransitionManager`, `TransitionDecision` | `hold`(첫 화면 대기)·`auto_next`(연속)·`loop`(같은 항목 반복)·`news_cue`(PVW 에만 큐잉 후 TAKE 대기)·수동 넘김(`hold_wait`)·끝(`end_hold`) 판정 |
+| `app/playback/timeline.py` | `TimelineTracker` | 구간(trim)·프레임레이트(30000/1001) 길이, 단조 시계 기반 위치·남은 시간·경과 계산, 일시정지 시 위치 유지 |
+| `app/playback/playout_engine.py` | `PlayoutEngine`, `NullPlayoutAdapter` | Core 4대 모듈 + Scheduler + Playlist/Cue/Transition/Timeline 을 조율하는 **단일 재생 엔진**. `StateManager` executor/`confirm_output` 연결, PGM 영상·오디오 `OutputOwnership` 획득/해제, 항목 끝 전환 적용, `legacy_call` 어댑터 경로 |
+| `app/application.py` | `BroadcastApplication` | Phase 3 모듈 조립, `status_snapshot()` 에 `playout`·`scheduler`·`phase3` 추가(기존 키·`phase` 값 유지) |
+
+### 명령 라우팅 연결 지점 (`server.py`)
+
+```text
+POST /api/program/{play,take,pause,stop}
+    ↓ Handler._program_post_locked
+_program_command(action, PROGRAM.<method>)
+    ↓ PlayoutEngine.submit_command(command, legacy_call=...)
+1) _reconcile_from_adapter() — 기존 PROGRAM 실제 모드/ PVW 상태를 StateManager 에 비침습 동기화
+2) StateManager.submit() — 8단계 파이프라인(상태표·세대·자원 검증)
+    ├ executor: legacy_call() 실행(정확히 1회) → (ok, msg) 그대로 보관
+    │           ON_AIR 성공 시 OutputOwnership PGM 영상·오디오 획득(소유자 playout)
+    │           STOP 성공 시 PGM 소유권 해제
+    └ confirm_output: 어댑터(_ProgramPlayoutAdapter.confirm_on_air/stopped)의 실제 상태와
+                      PGM 소유권 확인 — 통과한 경우에만 ON_AIR / 정지 완료(IDLE)
+3) 응답은 기존 ProgramPlayer 결과 (ok, message) 를 한 글자도 바꾸지 않는다
+   - 상태표상 받을 수 없거나 검증 단계에서 거부되면 legacy_call 을 직접 실행하고 폴백(동작 100% 보존)
+   - 기존 명령이 실패하면 결과 문구를 그대로 돌려주고 StateManager 상태를 실제에 재정렬
+```
+
+- Scheduler 명령도 `StateManager.submit()` 만 거친다. 직접 Playout/Output/SDI 를 호출하지 않는다.
+- 뉴스 모드는 별도 엔진을 만들지 않았다. 뉴스 큐시트는 `PlaylistManager(kind="news_cue")` + `item_policy` 데이터이고, 같은 `PlayoutEngine` 의 `TransitionManager` 가 `hold`/`auto_next`/`news_cue` 를 판정하며, `Scheduler` 가 정해진 시각의 명령을 제출한다.
+- 기존 `ProgramPlayer`(62 메서드)·`ProgramOut`·FFmpeg 디코더 스레드·A/B 디코더 내부는 건드리지 않았다.
+
+### Phase 3 시험
+
+- `tests/unit/core/test_scheduler.py` — 단조 시계·세대 폐기·취소/일시정지·콜백 예외 격리·반복 예약
+- `tests/unit/playback/test_playlist.py`, `test_cue_manager.py`, `test_transition.py`, `test_playout_engine.py` — 정규화/정책/슬롯/전환/엔진·소유권·fail-closed
+- `tests/integration/test_phase3_playout_routing.py` — 모드·정책 전환 100회 무충돌, PVW→TAKE 단일 소유권, 뉴스 항목 정책, v2.2.8 `/api/program/status` 응답 키 호환, 서버 명령 라우팅·폴백 결과 보존
+
+### 다음 단계 후보 — Phase 4: 오디오/영상 파이프라인 분리
+
+- `app/media/` 의 FFmpeg 명령·디코더·오디오 보정을 어댑터 뒤로 분리하되, 기존 `RawDecoder`/`ProgramBus`/오디오 샘플 누적 보정(29.97fps·48000Hz)의 동작을 회귀 기준으로 고정한다.
+- `PlayoutEngine` 의 어댑터 경계를 실제 디코더·출력 어댑터로 확장해 출력 확인까지 한 흐름으로 연결한다.
+- 오디오 중복 출력 0건·립싱크 기준은 소프트웨어 시험과 실장비(HARDWARE_REQUIRED) 시험을 분리해 판정한다.
+
+---
+
+## 8. 하드웨어 미검증(HARDWARE_REQUIRED) 원칙
 
 이 컨테이너 환경에는 실제 방송 장비가 없으므로 다음은 자동 테스트로 검증되지 않는다. 문서·보고에서 항상 **HARDWARE_REQUIRED** 로 분리한다.
+
+Phase 3 의 Playout 모듈·라우팅 시험은 소프트웨어 논리만 검증한다. 실제 SDI 신호·DeckLink 포트 전환·오디오 싱크·FFmpeg 출력 프레임 확인은 아래 HARDWARE_REQUIRED 에 포함된다.
 
 - Blackmagic DeckLink Duo 2 실보드 포트 배정·입출력(PGM/PVW 출력, 녹화 입력, 패스스루)
 - Blackmagic UltraStudio 4K Mini / Mini Recorder·Monitor (macOS)
