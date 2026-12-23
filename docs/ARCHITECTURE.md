@@ -2,7 +2,7 @@
 
 > 목표: 기존 Play-Recoder(v2.2.8)를 새로 만드는 것이 아니라 **방송용 미니 운영체제(Broadcast OS)** 로 진화시킨다.
 > 가장 중요한 설계 원칙: **사용자 인터페이스는 하나지만, 내부 엔진은 독립적으로 실행하고, 실제 방송 출력은 중앙 시스템이 통제한다.**
-> 이 문서는 Phase 1~3 기준의 구현 상태와 최종 목표 구조를 함께 적는다.
+> 이 문서는 Phase 1~4 기준의 구현 상태와 최종 목표 구조를 함께 적는다.
 
 ---
 
@@ -127,7 +127,7 @@ Play-Recoder/
 ├── server.py                 # 기존 실행 진입점 유지 (Phase 3: 핵심 /api/program 명령을 Broadcast OS 경로로 라우팅)
 ├── app/
 │   ├── bootstrap.py          # 시스템 초기화 진입점 — Core + Playout 인스턴스 초기화/연결
-│   ├── application.py        # 서비스 조립 컨테이너 — Core 4대 모듈 + Phase 3 Playout/Scheduler 조립 + status_snapshot()
+│   ├── application.py        # 서비스 조립 컨테이너 — Core 4대 모듈 + Phase 3 Playout/Scheduler + Phase 4 MediaPipeline 조립 + status_snapshot()
 │   ├── core/
 │   │   ├── state_manager.py      # [구현] 중앙 상태·명령 파이프라인
 │   │   ├── event_bus.py          # [구현] 이벤트 발행/구독·이력 링버퍼
@@ -136,8 +136,8 @@ Play-Recoder/
 │   │   ├── scheduler.py          # [구현] Phase 3 — 단조 시계 예약·세대 토큰·취소/일시정지·콜백 예외 격리
 │   │   └── recovery_manager.py   # [Phase 6 예정] 장애 복구 (골격 주석만)
 │   ├── playback/             # [Phase 3 구현] playout_engine.py, playlist.py, cue_manager.py, transition.py, timeline.py
-│   ├── media/                # [이후 단계] ffmpeg_backend.py, video_pipeline.py, audio_pipeline.py, decoder.py
-│   ├── output/               # [이후 단계] device_manager.py, decklink_adapter.py, sdi_controller.py, passthrough.py
+│   ├── media/                # [Phase 4 구현] ffmpeg_backend.py, decoder.py, audio_pipeline.py, video_pipeline.py, pipeline.py
+│   ├── output/               # [Phase 5 예정] device_manager.py, decklink_adapter.py, sdi_controller.py, passthrough.py
 │   ├── preview/              # [이후 단계] preview_manager.py, frame_queue.py, renderer.py
 │   ├── recording/            # [이후 단계] recording_manager.py
 │   ├── streaming/            # [이후 단계] streaming_manager.py
@@ -174,8 +174,8 @@ Play-Recoder/
 | `app/core/scheduler.py` | `PLAY`/뉴스 예약 없음 | 큐시트 자동 진행 | Phase 3 구현 |
 | `app/core/recovery_manager.py` | 업데이트·SDI 복구 일부 | 통합 복구 정책 | Phase 6 예정(주석) |
 | `app/playback/*` | `ProgramPlayer`, `RawDecoder`, `ProgramBus`, 플레이리스트 API | 단일 Playout Engine 유지하며 분리 | Phase 3 구현(호환 추출·어댑터) |
-| `app/media/*` | FFmpeg 명령·디코더·오디오 보정 | FFmpeg 어댑터·파이프라인 분리 | 골격만 |
-| `app/output/*` | `ProgramOut`, `PassthroughOut`, DeckLink 탐지 | 장치·SDI 어댑터 분리 | 골격만 |
+| `app/media/*` | FFmpeg 명령·디코더·오디오 보정 | FFmpeg 어댑터·파이프라인 분리(기존 코드 보존형) | Phase 4 구현 |
+| `app/output/*` | `ProgramOut`, `PassthroughOut`, DeckLink 탐지 | 장치·SDI 어댑터 분리 | Phase 5 예정(골격) |
 | `app/preview/*` | `ProgramFeed`, `FeedBroker` | drop-oldest 큐 유지·SDI 경로 격리 | 골격만 |
 | `app/recording/*` | `Recorder` | 녹화 관리자 | 골격만 |
 | `app/streaming/*` | `StreamManager` | 송출 관리자 | 골격만 |
@@ -224,7 +224,7 @@ Play-Recoder/
 | **2.2.8** | 기존 안정화 기준선 | 태그 `v2.2.8` / `backup/v2.2.8`, 회귀 208개 | ✅ 기준선 확보 |
 | **2.3.0** | Broadcast Core 도입 | StateManager·EventBus·OutputOwnership·ResourceManager, `app/` 골격, `/api/os/status`, 단위 시험 | ✅ Phase 1~2 로컬 완료(미배포) |
 | **2.4.0** | 엔진 모듈화 | Phase 3: Playout Engine·Playlist·Cue·Transition·Timeline, 뉴스 큐시트/일반 플레이리스트 통합, Scheduler | ✅ Phase 3 로컬 완료(미배포) |
-| **2.5.0** | 오디오·미리보기 독립화 | Phase 4~5: Audio/Video Pipeline 분리(다음 단계), Preview Engine 격리(drop-oldest 유지), SDI·장치 어댑터 | 예정 |
+| **2.5.0** | 오디오·미리보기 독립화 | Phase 4: Audio/Video Pipeline 분리(로컬 완료) → Phase 5: Output Controller / DeckLink·UltraStudio 분리(다음 단계), Preview Engine 격리(drop-oldest 유지) | Phase 4 ✅ 로컬 완료(미배포) / Phase 5 예정 |
 | **2.6.0** | 통합 모니터링 | Phase 6: Monitoring(log·performance·watchdog)·RecoveryManager·통합 상태 패널 | 예정 |
 | **3.0.0** | Broadcast OS 정식화 | Phase 7: 통합 검증(자동 + 실장비), 방송 현장 투입 판정 | 예정 |
 
@@ -268,16 +268,18 @@ Play-Recoder/
   "version": "2.2.8",
   "phase": "phase2-core",
   "phase3": "phase3-playout",
+  "phase4": "phase4-media",
   "state": { "state": "IDLE", "generation": 0, "counters": {}, "history": [] },
   "ownership": { "owners": {"pgm_video": null, "pgm_audio": null, "pvw_video": null, "pvw_audio": null}, "consumers": {} },
   "resources": { "cpu_percent": 12.0, "ram_percent": 48.0, "disk": {}, "gpu": null, "warnings": [] },
-  "playout": { "engine": "single", "phase": "phase3-playout", "adapter": "ProgramPlayer", "playlist": {}, "cue": {}, "timeline": {}, "scheduler": {} },
+  "playout": { "engine": "single", "phase": "phase3-playout", "phase4": "phase4-media", "adapter": "ProgramPlayer", "playlist": {}, "cue": {}, "timeline": {}, "scheduler": {}, "media": null },
   "scheduler": { "generation": 0, "pending": [], "pending_count": 0, "next_due": null, "counters": {} },
+  "media": { "phase": "phase4-media", "attached": false, "state": "idle", "available": false, "hardware_required": true, "video": {}, "audio": {}, "lipsync": {}, "drift": {}, "backend": {}, "legacy": { "source": "ProgramPlayer" }, "clock": "time.monotonic" },
   "events": []
 }
 ```
 
-- Phase 2 통합 시험 호환을 위해 `phase` 값은 `"phase2-core"` 를 유지하고, Phase 3 범위는 `phase3`·`playout.phase` 필드로 알린다.
+- Phase 2 통합 시험 호환을 위해 `phase` 값은 `"phase2-core"` 를 유지하고, Phase 3 범위는 `phase3`·`playout.phase`, Phase 4 범위는 `phase4`(`"phase4-media"`)·`media` 필드로 알린다.
 - Core 초기화·조회가 실패해도 기존 서버 기능에는 영향이 없고 응답만 `{"ok": false, "message": ...}` 로 돌아온다.
 
 ---
@@ -333,11 +335,94 @@ _program_command(action, PROGRAM.<method>)
 
 ---
 
-## 8. 하드웨어 미검증(HARDWARE_REQUIRED) 원칙
+## 8. Phase 4 오디오·영상 파이프라인 분리 (2026-12-24 로컬 완료)
+
+Phase 4 는 기존 `server.py` 의 `RawDecoder`·`ProgramBus`·`ProgramPlayer`·FFmpeg 디코더 스레드·A/B 디코더를 **한 줄도 바꾸지 않고** 그 동작·수치를 회귀 기준으로 고정한 뒤, 그 앞에 교체 가능한 미디어 파이프라인 어댑터 계층(`app/media/`)을 두었다.
+
+### 모듈 구성
+
+| 모듈 | 클래스·함수 | 핵심 책임 |
+| --- | --- | --- |
+| `app/media/ffmpeg_backend.py` | `FFmpegBackend`, `FFmpegUnavailableError`, `program_samples`, `audio_samples_to_send`, `program_frame_bytes`, `video_filter_chain`, `audio_filter_chain`, `build_raw_decoder_cmd`, `clip_decoder_args`, `program_standard`, `parse_frame_rate` | FFmpeg 명령·인수 빌더(기존 `RawDecoder.build_cmd`·`clip_decoder_args`·필터 사슬과 동일 값), 오디오 샘플 누적 보정 수식, 경로/가용성 확인(fail-closed) |
+| `app/media/decoder.py` | `FrameSource`·`AudioSource` 프로토콜, `LegacyDecoderAdapter`, `FailedDecoderAdapter`, `NullDecoder`, `CallableDecoderFactory`, `NullDecoderFactory`, `open_decoder` | 기존 `RawDecoder` 를 공통 인터페이스로 감싸기, 생성·시작·읽기 예외 격리(fail-closed), 소프트웨어 시뮬레이션 디코더 |
+| `app/media/audio_pipeline.py` | `AudioSampleClock`, `LipsyncTracker`, `AudioPipeline`, `silence`, `audio_peak_dbfs`, `audio_peak`, `crossfade_audio` | 프레임당 정확한 오디오 샘플 수 누적 보정, 단조 시계(`time.monotonic`) 립싱크 계측, 단일 소유권·중복 프레임 차단 |
+| `app/media/video_pipeline.py` | `VideoPipeline` | 프레임 크기 검증(`4,147,200`바이트, 1080i), hold/black 유지, 단일 소유권, sink 게시 |
+| `app/media/pipeline.py` | `MediaPipeline`, `PHASE4_PHASE`, `HARDWARE_REQUIRED_MESSAGE` | 영상·오디오·디코더를 묶는 미디어 파이프라인 어댑터. `begin`/`resume`/`pause`/`stop`/`confirm_output`/`confirm_stopped`/`step`/`snapshot`/`drift_report` |
+| `app/application.py` | `BroadcastApplication` | `media_pipeline` 조립, `status_snapshot()` 에 `phase4`·`media` 추가(기존 `phase`·`phase3` 키 유지) |
+
+### 회귀 기준으로 고정한 수치 (v2.2.8 동일)
+
+- 표준: `1080i59.94` = `1920×1080`, `30000/1001` fps, uyvy422 프레임 `4,147,200`바이트, 검정 프레임 `[128,16,128,16]` 반복
+- 오디오: `48000Hz`, 스테레오 s16le(4바이트/샘플). 29.97fps 에서 `48000/29.97 = 1601.6` 샘플/프레임 → 프레임마다 **1601·1602 샘플을 교대**해 누적 오차 ±0.5샘플 이내
+- 10분(17,982프레임) 시뮬레이션: 누적 28,799,971 샘플(이상값 28,799,971.2), 드리프트 −0.2샘플(반올림 목표 대비 0샘플). 보정 없이 1601 고정 시 약 10,777샘플(≈0.22초) 밀림
+- 명령 빌더: `build_raw_decoder_cmd`·`clip_decoder_args`·필터 사슬 출력이 `server.RawDecoder.build_cmd`·`server.clip_decoder_args`·`server.audio_filter_chain`·`video_filter` 와 문자열 단위로 같음(시험으로 고정)
+
+### 단방향 제어 흐름 연결 (PlayEngine → MediaPipeline → confirm_output)
+
+```text
+사용자 명령 → StateManager(유효성·세대·상태 검증)
+    → PlayoutEngine executor(legacy_call 또는 내부 어댑터 호출)
+        → PGM 소유권 획득(OutputOwnership pgm_video/pgm_audio)
+        → MediaPipeline.begin(item) / resume()
+              ├ VideoPipeline.prepare(owner)  → 프레임 크기 검증·sink 게시
+              ├ AudioPipeline.prepare(owner)  → 샘플 누적 보정·중복 차단
+              └ DecoderAdapter.start()        → LegacyDecoderAdapter 또는 NullDecoder
+    → confirm_output: 어댑터 실제 상태 + OutputOwnership + MediaPipeline.confirm_output()
+        (디코더 생존·영상/오디오 소유자 1명 일치·hardware_required 아님)
+    → 통과한 경우에만 ON_AIR, 아니면 상태 유지 + 미디어 세션·PGM 소유권 회수(fail-closed)
+```
+
+- `STOP` 은 executor 에서 `MediaPipeline.stop(owner)` 로 영상·오디오 소유권을 해제하고, `confirm_output(mode="stop_complete")` 이 `MediaPipeline.confirm_stopped()` 까지 확인해야 `IDLE` 로 완성된다.
+- `PAUSE`·`HOLD`·항목 끝 `hold_wait`/`end_hold` 는 파이프라인을 일시정지 상태로 두며, 일시정지 중 `confirm_output()` 은 `media_not_playing` 으로 실패한다. `PLAY`(재개)·`RESUME` 은 새 디코더를 만들지 않고 `resume()` 으로 이어간다.
+- 항목 끝 전환(`loop_same`·`auto_next`)도 새 항목의 `MediaPipeline.begin()` 을 거친다.
+- `BroadcastApplication` 기본 조립(`media_pipeline=None`)에서는 미디어 파이프라인이 **상태 노출용**(`media.attached=false`)으로만 존재하고 Phase 3 동작(미디어 관문 없음)을 그대로 보존한다. `BroadcastApplication(media_pipeline=…)` 또는 `set_media_pipeline()` 로 명시 연결한 경우에만 관문이 동작한다.
+- 기존 `server.py` 는 `broadcast_os()` 에서 `_attach_media_observer()` → `_program_media_status()` 로 기존 `PROGRAM`·FFmpeg 상태를 **읽기 전용**으로 비춰 `media.legacy` 에 싣는다(재생 동작 변경 없음).
+
+### 실패 격리(fail-closed) 규칙
+
+| 상황 | 결과 |
+| --- | --- |
+| 디코더 어댑터 미연결 / ffmpeg 없음 | `state="hardware_required"`, `begin()` 실패(`HARDWARE_REQUIRED`), `confirm_output()` → `media_hardware_required` |
+| 디코더 팩토리·`start()`·`take_frame`·`take_audio` 예외 | `FailedDecoderAdapter` / `LegacyDecoderAdapter.failed=True`, 예외를 밖으로 던지지 않음, `confirm_output()` → `media_decoder_unavailable`/`media_decoder_not_alive` |
+| 프레임 크기 불일치 | `VideoPipeline.publish` → `invalid_frame_size`, 게시하지 않음 |
+| 같은 프레임 번호 오디오 재송출 | `AudioPipeline.publish_frame` → `duplicate_frame` (오디오 중복 송출 0건) |
+| 다른 소유자의 오디오·영상 준비/송출 | `audio_owner_conflict`/`video_owner_conflict`/`not_audio_owner`/`not_video_owner` |
+| `confirm_output` 실패 | `ON_AIR` 전이 차단, 상태 유지, 미디어 세션·PGM 소유권 회수, `PLAYOUT_MEDIA_FAILED` 이벤트 |
+
+### `GET /api/os/status` Phase 4 필드 (읽기 전용)
+
+- `phase4`: `"phase4-media"`
+- `media`: `MediaPipeline.snapshot()` + `attached`(엔진 관문 연결 여부) + `phase`
+  - `state`, `available`, `hardware_required`, `hardware_note`, `error`, `owner`
+  - `backend`(FFmpeg 경로·가용성), `video`, `audio`, `decoder`
+  - `drift`: `{samples_sent, last_frame, drift_samples, rounded_drift_samples, frames, rate, num, den}`
+  - `lipsync`: `{clock:"time.monotonic", measurements, max_abs_offset_ms, max_abs_drift_samples, last, history}`
+  - `legacy`: `{source:"ProgramPlayer", mode, standard, width, height, current, item, decoders_alive:{A,B}, frames_out, dropped, audio_rate, ffmpeg, clock}` (서버 브리지 관찰값)
+- `playout.phase4`: `"phase4-media"`, `playout.media`: 엔진에 연결된 미디어 스냅샷(또는 `null`)
+- 기존 Phase 2/3 호환 키(`phase:"phase2-core"`, `phase3:"phase3-playout"`, `state`·`ownership`·`playout`·`scheduler`·`events`)는 그대로 유지한다.
+
+### Phase 4 HARDWARE_REQUIRED (자동 시험 아님)
+
+- 실제 FFmpeg 디코더 프로세스로 10분 실시간 재생 시 영상·오디오 립싱크(소프트웨어 시험은 17,982프레임 수치 시뮬레이션)
+- DeckLink Duo 2 / UltraStudio 4K Mini SDI PGM·PVW 출력 프레임·오디오 싱크
+- 두 디코더 슬롯(A/B) 동시 디코딩 시 CPU·스레드·메모리 한계와 TAKE 순간 무블랙 전환
+- 2시간 연속 송출 시 메모리·스레드·FFmpeg 프로세스 증가 추이
+
+### 다음 단계 제안 — Phase 5: Output Controller / DeckLink·UltraStudio 분리
+
+1. `app/output/*` 구현: `DeviceManager`(DeckLink·UltraStudio·GPU·오디오 장치 탐지·포트 배정), `DeckLinkAdapter`(입출력 인자·장치 능력), `SDIController`(PGM/PVW 출력 시작·정지·복구), `Passthrough`(입력 SDI 패스스루).
+2. 기존 `ProgramOut`·`PassthroughOut`·`ProgramBus` 소비자를 `OutputController` 인터페이스 뒤로 옮긴다. SDI 로 쓰는 곳은 Output Controller 하나뿐이며, `OutputOwnership` 의 PGM 영상/오디오 소유자가 실제 출력 싱크와 1:1이 되게 한다.
+3. `MediaPipeline.confirm_output()` 다음에 `OutputController.confirm_output()`(실제 장치 상태·송출 프레임·지연)을 연결해 `confirm_output` 단계에서 소프트웨어 파이프라인과 SDI 출력을 모두 확인한다.
+4. `app/preview/*`(drop-oldest 프레임 큐·미리보기 격리)를 Preview Engine 으로 분리해 미리보기 부하가 PGM 에 전파되지 않음을 회귀 시험으로 고정한다.
+5. `tests/hardware/` 에 실장비 시험(DeckLink 포트·UltraStudio·장치 분리/복구·립싱크 실측)을 추가하고, 소프트웨어 시험 결과와 분리 표기한다. `HARDWARE_REQUIRED` 항목이 통과하기 전에는 버전·배포 판정을 올리지 않는다.
+
+---
+
+## 9. 하드웨어 미검증(HARDWARE_REQUIRED) 원칙
 
 이 컨테이너 환경에는 실제 방송 장비가 없으므로 다음은 자동 테스트로 검증되지 않는다. 문서·보고에서 항상 **HARDWARE_REQUIRED** 로 분리한다.
 
-Phase 3 의 Playout 모듈·라우팅 시험은 소프트웨어 논리만 검증한다. 실제 SDI 신호·DeckLink 포트 전환·오디오 싱크·FFmpeg 출력 프레임 확인은 아래 HARDWARE_REQUIRED 에 포함된다.
+Phase 3 의 Playout 모듈·라우팅 시험, Phase 4 의 미디어 파이프라인 시험은 소프트웨어 논리만 검증한다. 실제 SDI 신호·DeckLink 포트 전환·오디오 싱크·FFmpeg 출력 프레임 확인·실시간 10분 립싱크는 아래 HARDWARE_REQUIRED 에 포함된다.
 
 - Blackmagic DeckLink Duo 2 실보드 포트 배정·입출력(PGM/PVW 출력, 녹화 입력, 패스스루)
 - Blackmagic UltraStudio 4K Mini / Mini Recorder·Monitor (macOS)

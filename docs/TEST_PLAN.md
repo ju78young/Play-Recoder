@@ -8,8 +8,8 @@
 
 | 레벨 | 위치 | 대상 | 실행 환경 |
 | --- | --- | --- | --- |
-| 단위 시험 | `tests/unit/` | Core 4대 모듈(상태 전이, 이벤트, 소유권, 자원) | 장비 없음, 순수 Python |
-| 통합 시험 | `tests/integration/` | Core 조립(`app.bootstrap`→`application`), `GET /api/os/status` 브리지, 기존 API와 공존 | 장비 없음, 로컬 HTTP/임시 포트 |
+| 단위 시험 | `tests/unit/` | Core 4대 모듈·Phase 3 Playout/Scheduler·Phase 4 미디어 파이프라인(FFmpeg 빌더·디코더 어댑터·오디오/영상·MediaPipeline) | 장비 없음, 순수 Python |
+| 통합 시험 | `tests/integration/` | Core 조립(`app.bootstrap`→`application`), `GET /api/os/status` 브리지, Phase 3 Playout 라우팅, Phase 4 MediaPipeline ↔ PlayoutEngine ↔ `confirm_output`, 기존 API와 공존 | 장비 없음, 로컬 HTTP/임시 포트 |
 | 회귀 시험 | `tests/test_server.py` (+ `tests/regression/`) | 기존 v2.2.8 기능 208개 — API·설정·플레이리스트·재생 로직·업데이트·UI 마크업 | 장비 없음(mock·임시 폴더) |
 | 실장비 시험 | `tests/hardware/` (HARDWARE_REQUIRED) | DeckLink/SDI/UltraStudio/HyperDeck/XDCAM/Windows·macOS 실기 | 실장비 필수 — CI 자동 통과 대상 아님 |
 
@@ -49,9 +49,22 @@
 | `tests/unit/playback/test_playout_engine.py` | `PlayoutEngine` | 단일 엔진 조율·공유 버스, 전체 흐름(ON_AIR·PAUSED·TAKE·STOP), `confirm_output` fail-closed, PGM 소유권 단일성, PVW 침범 차단, legacy 라우팅 결과 보존·폴백·재정렬, 항목 정책 적용, Scheduler 연동, 낡은 큐 결과 폐기, 타임라인 단조 시계 |
 | `tests/integration/test_phase3_playout_routing.py` | 통합 | 모드/정책 전환 **100회** 무충돌·중복 재생 0, PVW→TAKE 소유권 전환, 뉴스 큐시트 정책 단일 엔진, v2.2.8 `/api/program/status`·`/api/os/status` HTTP 호환, 서버 명령 라우팅·폴백 |
 
+### 2.5 Phase 4 신규 자동 시험 (`tests/unit/media/`, `tests/integration/test_phase4_media_pipeline.py`) — 45개
+
+| 파일 | 대상 | 주요 검증 |
+| --- | --- | --- |
+| `tests/unit/media/test_phase4_ffmpeg_backend.py` (9) | `FFmpegBackend`·명령 빌더 | `PROGRAM_STANDARDS`·`program_frame_bytes`(4,147,200)·`program_samples`·`audio_samples_to_send` 가 `server.py` 와 값 일치, `audio_filter_chain`·`video_filter_chain`·`build_raw_decoder_cmd`·`clip_decoder_args` 가 `server` 함수와 문자열 단위 일치, ffmpeg 없음 시 `FFmpegUnavailableError`/`HARDWARE_REQUIRED`, `which`/`probe` 예외 격리 |
+| `tests/unit/media/test_phase4_audio_pipeline.py` (9) | `AudioSampleClock`·`LipsyncTracker`·`AudioPipeline` | 29.97fps·48000Hz **10분(17,982프레임)×2 시뮬레이션** 누적 드리프트 0~1샘플(±0.5 이내)·보정 없음 대비 차이 확인, 17,982프레임 `publish_frame` 실제 바이트 수(샘플×4)·립싱크 최대 오프셋, 중복/역순 프레임 차단, 단일 소유권(`audio_owner_conflict`·`not_audio_owner`), 짧은/긴 조각 패딩·절단, 소스 예외 시 무음 계속, 단조 시계·타임스탬프 단조성·오프셋 계측, `silence`·`audio_peak_dbfs`·`audio_peak`·`crossfade_audio` v2.2.8 일치 |
+| `tests/unit/media/test_phase4_video_pipeline.py` (6) | `VideoPipeline` | 프레임 바이트·검정 프레임 v2.2.8 일치, 크기 불일치 게시 차단(fail-closed), 단일 소유권·중복 프레임 번호 차단, 소스→hold→black→EOF 대체, sink 객체·sink 오류 격리, 스냅샷 직렬화 |
+| `tests/unit/media/test_phase4_decoder.py` (7) | `LegacyDecoderAdapter`·`FailedDecoderAdapter`·`NullDecoder`·`open_decoder` | `RawDecoder` 대역 래핑·`FrameSource`/`AudioSource` 프로토콜 충족, `start()` 실패·중도 읽기 예외 격리(fail-closed), 팩토리 예외·None 반환·잘못된 팩토리 격리, `NullDecoder` 시뮬레이션(최대 프레임·정확한 샘플 수) |
+| `tests/unit/media/test_phase4_media_pipeline_unit.py` (7) | `MediaPipeline` | `begin`→`step`(프레임 4,147,200·샘플 1601/1602·립싱크)→`confirm_output`→`pause`/`resume`→`stop`/`confirm_stopped`, 하드웨어·FFmpeg 없음 시 `HARDWARE_REQUIRED`·`confirm_output` 차단, 팩토리 실패·디코더 미생존(`media_decoder_not_alive`) 차단, 오디오 단일 소유·중복 차단, `legacy` 관찰자(읽기 전용·예외 격리), 스냅샷 키·직렬화 |
+| `tests/integration/test_phase4_media_pipeline.py` (7) | PlayoutEngine·Application·HTTP 통합 | 명령→StateManager→PlayoutEngine→MediaPipeline→`confirm_output` 전체 단방향 흐름(8단계 steps·PGM 소유권·드리프트 계측·PAUSE/재개/STOP), 하드웨어 없음 `HARDWARE_REQUIRED` 시 `ON_AIR` 차단·소유권 회수·`PLAYOUT_MEDIA_FAILED`, 디코더 미생존 시 `media_decoder_not_alive` 차단, 온에어 중 오디오 단일 소유·중복 0건, `media_pipeline` 미연결 시 Phase 3 동작 보존 + `/api/os/status` `phase4`/`media` 읽기 전용 노출(서버 HTTP `legacy` 관찰 포함), 기존 `ProgramPlayer` 어댑터 + 미디어 관문 흐름 |
+
+Phase 4 시험은 소프트웨어 논리·수치(시뮬레이션)만 검증한다. 실제 DeckLink SDI 출력 프레임·오디오 싱크·실시간 10분 립싱크·A/B 디코더 TAKE 무블랙은 HARDWARE_REQUIRED 로 남긴다.
+
 ### 2.4 회귀 기준선 (`tests/test_server.py`, 208개)
 
-Phase 1 에서 v2.2.8 기준선 **208 passed / 0 failed / 0 skipped** 를 확인했다. Phase 2 이후에도 208개 전원 통과를 유지해야 한다.
+Phase 1 에서 v2.2.8 기준선 **208 passed / 0 failed / 0 skipped** 를 확인했다. Phase 2·3·4 이후에도 208개 전원 통과를 유지해야 한다.
 
 컨테이너 `RLIMIT_NPROC=256` 플레이크를 피하려면 **구간 실행**을 권장한다:
 
@@ -73,7 +86,10 @@ python3 -m pytest -q tests/unit/core/test_event_bus.py
 python3 -m pytest -q tests/unit/core/test_output_ownership.py
 python3 -m pytest -q tests/unit/core/test_resource_manager.py
 python3 -m pytest -q tests/integration/test_os_status_bridge.py
+python3 -m pytest -q tests/unit/media tests/integration/test_phase4_media_pipeline.py
 ```
+
+Phase 4 완료 시 실측: `tests/unit` + `tests/integration` **170 passed**(Phase 2 80 + Phase 3 45 + Phase 4 45), `tests/test_server.py` 52개×4구간 **208 passed**.
 
 ---
 
@@ -85,7 +101,7 @@ python3 -m pytest -q tests/integration/test_os_status_bridge.py
 | --- | --- | --- | --- | --- | --- |
 | 1 | **모드 전환 100회** | 상태 충돌·중복 재생·이전 비동기 작업 잔류 | 재생/뉴스(Hold·연속·simple/news) 전환을 100회 연속 수행하며 세대 토큰·오디오 중복 확인 | 100회 모두 상태 일관, 중복 오디오 0회, 잔류 디코더 0 | 소프트웨어 자동화 대상(TODO: 통합/부하 시험) / 현재 Core 단위 시험으로 상태 전이·세대 폐기 검증 |
 | 2 | **연속 TAKE** | 프레임 누락·전환 오류·오디오 끊김 | PVW 에 다음 항목을 큐잉한 상태로 TAKE 를 연속(단발·연타) 실행 | 프레임 누락/검은 화면 없음, 상태·출력 소유자 1개 유지 | 소프트웨어 로직은 OutputOwnership 단위 시험·기존 v2.2.8 회귀 일부 / SDI 실기 HARDWARE_REQUIRED |
-| 3 | **10분 립싱크** | 누적 오디오·영상 오차 | 29.97fps 10분(17,982프레임) 재생 시 누적 오디오 샘플·영상 프레임 오차 측정 | 누적 샘플 오차 ±1 이내, 영상·오디오 드리프트 기준 이내 | 기존 v2.1 계산 로직 회귀 테스트 존재 / 10분 실시간 재생은 장시간·실기 검증(HARDWARE_REQUIRED) |
+| 3 | **10분 립싱크** | 누적 오디오·영상 오차 | 29.97fps 10분(17,982프레임) 재생 시 누적 오디오 샘플·영상 프레임 오차 측정 | 누적 샘플 오차 ±1 이내, 영상·오디오 드리프트 기준 이내 | 소프트웨어 수치 시험 통과(Phase 4 `AudioSampleClock`·`AudioPipeline` 17,982프레임 시뮬레이션, 오프셋 ≤0.05ms) / 10분 실시간 재생·FFmpeg 디코더 실측은 **HARDWARE_REQUIRED** |
 | 4 | **2시간 송출** | 메모리 누수·스레드 증가·안정성 | 2시간 이상 연속 송출(모드 전환·TAKE 포함)하며 RSS·스레드·FFmpeg 프로세스 수 추적 | 메모리·스레드 증가 추세 없음, 출력 단절 0회 | 장시간 시험(자동화 스크립트 가능) + SDI 실기 HARDWARE_REQUIRED — Phase 7 |
 | 5 | **미리보기 부하** | PGM 프레임 유지·지연 격리 | 브라우저 미리보기를 다수 연결·저속 클라이언트로 부하를 주며 PGM 출력 프레임 유지·지연 측정 | PGM 프레임 누락·지연 전파 없음(drop-oldest 큐가 미리보기만 버림) | 소프트웨어 일부(ProgramFeed 큐 회귀) / 실기 부하 HARDWARE_REQUIRED — Phase 5 |
 | 6 | **SDI 연결 해제·복구** | 출력 오류 감지·복구·다른 엔진 상태 보호 | 재생 중 DeckLink/SDI 케이블·장치를 분리 후 재연결, 상태 표시·백오프 재시도·복구 시간 확인 | 오류 감지 및 자동 복구, 다른 엔진 상태 임의 변경 없음, 허용 시간 내 복구 | **HARDWARE_REQUIRED** (DeckLink Duo 2 / UltraStudio 4K Mini) — v2.2.7 복구 로직 일부 회귀만 존재 |
@@ -105,6 +121,7 @@ python3 -m pytest -q tests/integration/test_os_status_bridge.py
 | --- | --- | --- |
 | SDI 출력 | Blackmagic DeckLink Duo 2 (4포트), UltraStudio 4K Mini | PGM/PVW 출력, 패스스루, 입력 녹화 |
 | SDI 신호·싱크 | 실제 SDI 신호, 오디오 싱크, 출력 프레임 | 10분 립싱크 실시간, 2시간 송출 |
+| 미디어 파이프라인(Phase 4) | 실제 FFmpeg 디코더 프로세스, DeckLink Duo 2 / UltraStudio 4K Mini | 10분 실시간 립싱크, A/B 디코더 TAKE 무블랙, 2시간 송출 내구성 |
 | 장치 제어 | HyperDeck 1 (TCP 9993), HyperDeck 2·소니 XDCAM (FTP) | 제어 지연·가져오기·백업 |
 | GPU 가속 | NVENC / QSV / VideoToolbox 실기 | 미리보기·인코딩 가속 |
 | 플랫폼 | Windows 실기, macOS 실기(M4 Mac mini 등) | 실행·자동 업데이트·아이콘·`.app` |
@@ -124,5 +141,10 @@ python3 -m pytest -q tests/integration/test_os_status_bridge.py
 | G4 회귀 유지 | 기존 208개 전원 통과 | ✅ 52개×4구간 (2.43s / 51.72s / 86.33s / 16.31s) |
 | G5 비침습 | `static/index.html`·`tests/test_server.py`·`REFACTORING_SPEC.md`·워크플로 미변경 | ✅ |
 | G6 하드웨어 | 실장비 시험 | ⏳ **HARDWARE_REQUIRED — 미검증** |
+| G7 Phase 4 미디어 단위 시험 | `tests/unit/media/` 5파일 전원 통과 | ✅ 38 passed (ffmpeg_backend 9, audio_pipeline 9, video_pipeline 6, decoder 7, media_pipeline 7) |
+| G8 Phase 4 통합 | `tests/integration/test_phase4_media_pipeline.py`, `/api/os/status` `phase4`·`media` 읽기 전용 | ✅ 7 passed |
+| G9 Phase 4 회귀 유지 | 기존 208 + Phase 2 80 + Phase 3 45 + Phase 4 45 | ✅ 208 (52×4구간) + 170 passed |
+| G10 Phase 4 비침습 | `static/index.html`·`tests/test_server.py`·`REFACTORING_SPEC.md`·워크플로 미변경 | ✅ `git diff 7aa2bea` 변경 없음 |
+| G11 Phase 4 하드웨어 | 실장비 립싱크·SDI 출력 프레임·2시간 송출 | ⏳ **HARDWARE_REQUIRED — 미검증** |
 
 Phase 3(Playout 모듈화)부터는 각 단계마다 위 자동 게이트 + 해당 실장비 체크리스트를 함께 통과해야 다음 단계로 넘어간다.

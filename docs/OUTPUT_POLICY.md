@@ -150,3 +150,64 @@ REC(녹화)와 STREAM(송출)은 PGM 을 소유하지 않고, **승인된 경로
 - Phase 2 의 `OutputOwnership` 은 **논리 소유권 관리자**다. 실제 DeckLink SDI 출력 프로세스(`ProgramOut`)를 아직 이 관리자 밑으로 옮기지 않았다 — 기존 `server.py` 의 출력 흐름은 그대로 동작하며, Phase 5 에서 `app/output/*` 어댑터와 함께 연결한다.
 - 따라서 실제 SDI 신호의 전환·무블랙 TAKE·오디오 동기·장치 분리/복구는 이 단계에서 **HARDWARE_REQUIRED** 로 남는다(DeckLink Duo 2, UltraStudio 4K Mini, HyperDeck TCP 9993, XDCAM FTP, Windows/macOS 실기).
 - 현재 `server.py` 의 `GET /api/os/status` 는 소유권 스냅샷을 읽기만 하며, 기존 프로그램 명령(`/api/program/*`)을 OutputOwnership 에 강제로 연결하지 않는다(기존 동작 100% 보존).
+
+---
+
+## 8. Phase 4 미디어 파이프라인 출력 소유권·확인 규칙
+
+Phase 4 에서는 영상·오디오 파이프라인(`app/media/video_pipeline.py`, `app/media/audio_pipeline.py`)도 각자 소유자 1명을 관리한다. OutputOwnership 의 논리 소유권과 미디어 파이프라인의 실제 송출 권한을 **이중으로** 확인해 중복 송출을 구조적으로 막는다.
+
+### 단일 소유권 규칙
+
+1. `AudioPipeline.prepare(owner)` / `VideoPipeline.prepare(owner)` 는 **한 번에 소유자 1명**만 허용한다. 다른 소유자가 살아 있으면 `audio_owner_conflict` / `video_owner_conflict` 로 거부한다(fail-closed).
+2. 소유자가 아닌 주체의 `publish_frame` / `publish` 는 `not_audio_owner` / `not_video_owner` 로 차단된다. `stop(owner)` 도 현재 소유자만 호출할 수 있다.
+3. `MediaPipeline.confirm_output()` 은 영상·오디오 소유자가 **모두 존재하고 같은 소유자**인지 확인한다(`media_ownership_missing`, `media_owner_mismatch`).
+4. PlayoutEngine 은 `MediaPipeline.begin()` 전에 `OutputOwnership` 의 `pgm_video`·`pgm_audio` 를 `playout` 소유자로 획득한다. PVW·preview 등 다른 엔진은 PGM 소유권을 요청할 수 없다(`pvw_cannot_change_pgm`, 기존 규칙 그대로).
+5. 소유권은 `MediaPipeline` 안에서 `AudioPipeline.owner` / `VideoPipeline.owner`, 밖에서 `OutputOwnership.owners()` 로 읽기 전용 조회된다(`GET /api/os/status` 의 `media.audio.owner`, `media.video.owner`, `ownership.owners`).
+
+### 오디오 중복 송출 0건·샘플 누적 보정
+
+- 같은 프레임 번호의 오디오 재송출은 `duplicate_frame`, 지난 프레임 번호는 `out_of_order_frame` 으로 차단한다. 성공한 `frames` 수와 실제 송출 프레임 수가 일치한다.
+- 프레임당 샘플 수는 `AudioSampleClock` 이 `round((frame_idx+1) × 48000 × 1001 / 30000) − 이전 누적` 으로 계산한다(1601·1602 샘플 교대, 누적 오차 ±0.5샘플). 출력 바이트는 항상 `샘플 수 × 4`(스테레오 s16le)와 정확히 같다. 짧으면 무음 패딩, 길면 절단하며 각각 카운터(`short_padded`, `trimmed`)로 남긴다.
+- `LipsyncTracker` 는 `time.monotonic()` 시각과 누적 샘플 수만으로 프레임별 영상·오디오 타임스탬프, `offset_ms`, `drift_samples` 를 기록한다(월클락 사용 금지).
+
+### `confirm_output` 단계에서의 출력 확인
+
+```text
+PLAY / TAKE / RESUME
+  StateManager(상태·세대 검증)
+    → PlayoutEngine executor
+        → OutputOwnership.acquire(pgm_video/pgm_audio, owner="playout")
+        → MediaPipeline.begin(item) (또는 resume())
+             디코더 준비·시작, 영상·오디오 파이프라인 prepare(owner)
+    → confirm_output
+        ├ 기존 어댑터(ProgramPlayer) confirm_on_air
+        ├ OutputOwnership PGM 소유자 확인
+        └ MediaPipeline.confirm_output()
+             state==playing · 디코더 생존 · 영상/오디오 소유자 1명 일치 · hardware_required 아님
+    → 모두 통과한 경우에만 ON_AIR
+```
+
+- 어느 하나라도 실패하면 `ON_AIR` 로 전이하지 않는다(상태 유지). 미디어 측 실패(`media_decoder_not_alive`, `media_hardware_required`, `media_error` 등) 시 미디어 세션을 정지하고 획득했던 PGM 영상·오디오 소유권을 회수하며 `PLAYOUT_MEDIA_FAILED` 이벤트를 낸다.
+- `STOP` 은 executor 에서 `MediaPipeline.stop(owner)` 로 영상·오디오 소유권을 해제하고, `confirm_output(mode="stop_complete")` 이 기존 어댑터의 `confirm_stopped`, `OutputOwnership` 해제, `MediaPipeline.confirm_stopped()` 를 모두 확인해야 `IDLE` 로 완성된다.
+- `PAUSE`/`HOLD` 중에는 `confirm_output()` 이 `media_not_playing` 으로 실패한다. `PLAY`(재개)·`RESUME` 은 `MediaPipeline.resume()` 으로 이어가며 새 디코더를 만들지 않는다.
+
+### 기존 서버 동작 보존
+
+- 기본 서버 조립(`BroadcastApplication()` + `_ProgramPlayoutAdapter`)에서는 `MediaPipeline` 이 `media.attached=false` 인 **상태 노출용**으로만 존재하며 Phase 3 경로와 동일하게 동작한다.
+- `server.py` 의 `_program_media_status()` 는 `PROGRAM`·FFmpeg 상태를 읽기 전용으로 요약해 `media.legacy` 에만 싣는다. 기존 `/api/program/*`·`ProgramOut`·DeckLink 출력 흐름은 바꾸지 않는다.
+
+### Phase 4 HARDWARE_REQUIRED
+
+- 실제 SDI 출력(PGM/PVW)·오디오 싱크와 파이프라인 소유권이 1:1로 맞는지 실장비에서 확인해야 한다(DeckLink Duo 2, UltraStudio 4K Mini).
+- 실제 FFmpeg 디코더 프로세스의 A/B 슬롯 TAKE 무블랙·10분 실시간 립싱크·2시간 송출 내구성은 자동 시험의 수치 시뮬레이션과 별개로 판정한다.
+
+---
+
+## 9. Phase 5 제안 — Output Controller / DeckLink·UltraStudio 분리
+
+- `app/output/*`(`DeviceManager`, `DeckLinkAdapter`, `SDIController`, `Passthrough`)를 구현해 **SDI 출력을 쓰는 유일한 주체**를 Output Controller 로 모은다.
+- `OutputOwnership` 의 `pgm_video`/`pgm_audio` 소유자가 곧 Output Controller 의 활성 출력 싱크가 되게 하고, 기존 `ProgramOut`/`ProgramBus` 소비자는 어댑터 뒤로 옮긴다.
+- `confirm_output` 단계에서 `OutputController.confirm_output()` 이 실제 장치 연결·출력 프레임·지연을 확인하게 한다. 장치 분리·복구 중에도 다른 엔진의 상태를 바꾸지 않는다(기존 불변 규칙 8).
+- `app/preview/*`(drop-oldest 큐)를 Preview Engine 으로 분리해 미리보기 부하가 PGM 에 전파되지 않음을 회귀 시험으로 고정한다.
+- 실장비 시험(`tests/hardware/`)은 `HARDWARE_REQUIRED` 로 분리 유지한다.
