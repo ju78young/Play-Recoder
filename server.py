@@ -29,6 +29,8 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from app.bootstrap import init_application as _init_broadcast_os
+
 if getattr(sys, "frozen", False):
     BASE = Path(sys.executable).resolve().parent
 else:
@@ -6930,6 +6932,9 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True, "app": "play-recoder",
                         "version": APP_VERSION, "pid": os.getpid(),
                         "busy": bool(busy), "busy_reason": busy})
+        elif u.path == "/api/os/status":
+            # Broadcast OS Phase 2 Core 읽기 전용 상태 (기존 API·동작과 무관)
+            self._json(broadcast_os_status())
         elif u.path == "/api/ui/status":
             self._json({"ok": True, "active": ui_session_active()})
         elif u.path == "/api/probe":
@@ -7755,6 +7760,37 @@ SERVER = None  # 자동 업데이트 재시작 때 종료시키기 위해 보관
 _EXIT = os._exit  # 시험에서 바꿔 끼울 수 있게 (프로세스를 실제로 끝내지 않고 확인)
 
 
+# --- Broadcast OS Core (Phase 2) 비침습 브리지 --------------------------
+# 기존 재생·녹화·송출 흐름은 그대로 두고, 읽기 전용 상태 조회(GET /api/os/status)
+# 용도로 app.bootstrap → app.application 의 Core 인스턴스만 조립한다.
+_BROADCAST_OS = None
+_BROADCAST_OS_ERROR = ""
+
+
+def broadcast_os():
+    """Broadcast OS Core 인스턴스를 반환한다 (실패해도 기존 기능에는 영향 없음)."""
+    global _BROADCAST_OS, _BROADCAST_OS_ERROR
+    if _BROADCAST_OS is None:
+        try:
+            _BROADCAST_OS = _init_broadcast_os(app_version=APP_VERSION)
+        except Exception as e:  # 방어용: Core 초기화 실패가 서버를 막지 않는다
+            _BROADCAST_OS_ERROR = str(e)
+    return _BROADCAST_OS
+
+
+def broadcast_os_status():
+    """GET /api/os/status 응답: Core 상태·출력 소유권·자원 요약·최근 이벤트(읽기 전용)."""
+    try:
+        app = broadcast_os()
+        if app is None:
+            return {"ok": False, "message": "Broadcast OS Core를 초기화하지 못했습니다.",
+                    "error": _BROADCAST_OS_ERROR}
+        snap = app.status_snapshot()
+        return {"ok": True, **snap}
+    except Exception as e:  # 방어용
+        return {"ok": False, "message": f"Broadcast OS 상태 조회 실패: {e}"}
+
+
 def stop_all_media(timeout=4.0):
     """녹화·미리보기·모니터·송출·출력 ffmpeg를 모두 끝낸다.
 
@@ -8051,6 +8087,7 @@ def self_check_info():
 
 def main():
     global SERVER
+    broadcast_os()  # Broadcast OS Core 초기화 (실패해도 기존 기동은 계속)
     if "--version" in sys.argv:
         print(f"Play-Recoder {APP_VERSION}")
         return
