@@ -24,16 +24,23 @@ from .core.resource_manager import ResourceManager
 from .core.scheduler import Scheduler
 from .core.state_manager import StateManager
 from .media.pipeline import PHASE4_PHASE, MediaPipeline
+from .output import (
+    PHASE5_PHASE,
+    DeviceManager,
+    SDIController,
+)
 from .playback.cue_manager import CueManager
 from .playback.playlist import PlaylistManager
 from .playback.playout_engine import PlayoutEngine
 from .playback.timeline import TimelineTracker
 from .playback.transition import TransitionManager
+from .preview import PreviewManager
 
 APP_NAME = "play-recoder-broadcast-os"
 CORE_PHASE = "phase2-core"
 PLAYOUT_PHASE = "phase3-playout"
 MEDIA_PHASE = PHASE4_PHASE
+OUTPUT_PHASE = PHASE5_PHASE
 
 
 class BroadcastApplication:
@@ -47,7 +54,9 @@ class BroadcastApplication:
                  output_ownership=None, resource_manager=None, disk_path=None,
                  scheduler=None, playlist=None, cue_manager=None,
                  transition_manager=None, timeline=None, playout_engine=None,
-                 playout_adapter=None, media_pipeline=None):
+                 playout_adapter=None, media_pipeline=None,
+                 device_manager=None, output_controller=None,
+                 preview_manager=None):
         self.app_version = str(app_version)
         self.event_bus = event_bus if event_bus is not None else EventBus()
         self.state_manager = state_manager if state_manager is not None else StateManager(
@@ -82,6 +91,7 @@ class BroadcastApplication:
                 timeline=self.timeline,
                 adapter=playout_adapter,
                 media_pipeline=media_pipeline,
+                output_controller=output_controller,
             ))
         if media_pipeline is not None and \
                 self.playout_engine.media_pipeline is not media_pipeline:
@@ -91,6 +101,27 @@ class BroadcastApplication:
                 pass
         self.media_pipeline = (media_pipeline if media_pipeline is not None
                                else MediaPipeline())
+        self.device_manager = (device_manager if device_manager is not None
+                               else DeviceManager(event_bus=self.event_bus))
+        explicit_output = output_controller is not None
+        if output_controller is None:
+            # 기본 조립: 상태 노출용(PlayoutEngine 관문 아님) — 서버 동작 보존
+            output_controller = SDIController(
+                event_bus=self.event_bus,
+                output_ownership=self.output_ownership,
+                device_manager=self.device_manager,
+            )
+        self.output_controller = output_controller
+        if explicit_output and \
+                getattr(self.playout_engine, "output_controller", None) is not output_controller:
+            try:
+                self.playout_engine.set_output_controller(output_controller)
+            except Exception:
+                pass
+        self.preview_manager = (
+            preview_manager if preview_manager is not None
+            else PreviewManager(event_bus=self.event_bus,
+                                output_ownership=self.output_ownership))
 
     def set_playout_adapter(self, adapter):
         """실제 재생 어댑터(기존 ``ProgramPlayer`` 등)를 PlayoutEngine 에 연결."""
@@ -107,6 +138,19 @@ class BroadcastApplication:
         if pipeline is not None:
             self.media_pipeline = pipeline
         return pipeline is self.media_pipeline
+
+    def set_output_controller(self, controller):
+        """Phase 5 Output Controller(SDIController)를 PlayoutEngine 관문으로 연결.
+
+        ``None`` 으로 끊으면 Phase 4 동작으로 돌아간다.
+        """
+        fn = getattr(self.playout_engine, "set_output_controller", None)
+        if callable(fn):
+            fn(controller)
+        if controller is not None:
+            self.output_controller = controller
+        return (controller is self.output_controller and
+                getattr(self.playout_engine, "output_controller", None) is controller)
 
     def _media_snapshot(self):
         mp = getattr(self, "media_pipeline", None)
@@ -128,6 +172,48 @@ class BroadcastApplication:
         engine_mp = getattr(self.playout_engine, "media_pipeline", None)
         data["attached"] = bool(mp is not None and engine_mp is mp)
         data["phase"] = MEDIA_PHASE
+        return data
+
+    def _output_snapshot(self):
+        oc = getattr(self, "output_controller", None)
+        if oc is None:
+            return None
+        data = None
+        for name in ("snapshot", "status"):
+            fn = getattr(oc, name, None)
+            if callable(fn):
+                try:
+                    data = fn()
+                except Exception as exc:
+                    data = {"error": str(exc)}
+                break
+        if not isinstance(data, dict):
+            data = {"state": "unavailable"}
+        else:
+            data = dict(data)
+        engine_oc = getattr(self.playout_engine, "output_controller", None)
+        data["attached"] = bool(oc is not None and engine_oc is oc)
+        data["phase"] = OUTPUT_PHASE
+        return data
+
+    def _preview_snapshot(self):
+        pm = getattr(self, "preview_manager", None)
+        if pm is None:
+            return None
+        data = None
+        for name in ("snapshot", "status"):
+            fn = getattr(pm, name, None)
+            if callable(fn):
+                try:
+                    data = fn()
+                except Exception as exc:
+                    data = {"error": str(exc)}
+                break
+        if not isinstance(data, dict):
+            data = {"state": "unavailable"}
+        else:
+            data = dict(data)
+        data["phase"] = OUTPUT_PHASE
         return data
 
     def status_snapshot(self, event_limit=20, sample_resources=True, max_age=2.0):
@@ -159,18 +245,29 @@ class BroadcastApplication:
             media = self._media_snapshot()
         except Exception as exc:
             media = {"error": str(exc), "phase": MEDIA_PHASE}
+        try:
+            output = self._output_snapshot()
+        except Exception as exc:
+            output = {"error": str(exc), "phase": OUTPUT_PHASE}
+        try:
+            preview = self._preview_snapshot()
+        except Exception as exc:
+            preview = {"error": str(exc), "phase": OUTPUT_PHASE}
         return {
             "app": APP_NAME,
             "version": self.app_version,
             "phase": CORE_PHASE,
             "phase3": PLAYOUT_PHASE,
             "phase4": MEDIA_PHASE,
+            "phase5": OUTPUT_PHASE,
             "state": self.state_manager.snapshot(),
             "ownership": self.output_ownership.snapshot(),
             "resources": resources,
             "playout": playout,
             "scheduler": scheduler,
             "media": media,
+            "output": output,
+            "preview": preview,
             "events": self.event_bus.history(limit=event_limit),
         }
 

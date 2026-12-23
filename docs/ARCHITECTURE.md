@@ -2,7 +2,7 @@
 
 > 목표: 기존 Play-Recoder(v2.2.8)를 새로 만드는 것이 아니라 **방송용 미니 운영체제(Broadcast OS)** 로 진화시킨다.
 > 가장 중요한 설계 원칙: **사용자 인터페이스는 하나지만, 내부 엔진은 독립적으로 실행하고, 실제 방송 출력은 중앙 시스템이 통제한다.**
-> 이 문서는 Phase 1~4 기준의 구현 상태와 최종 목표 구조를 함께 적는다.
+> 이 문서는 Phase 1~5 기준의 구현 상태와 최종 목표 구조를 함께 적는다.
 
 ---
 
@@ -127,7 +127,7 @@ Play-Recoder/
 ├── server.py                 # 기존 실행 진입점 유지 (Phase 3: 핵심 /api/program 명령을 Broadcast OS 경로로 라우팅)
 ├── app/
 │   ├── bootstrap.py          # 시스템 초기화 진입점 — Core + Playout 인스턴스 초기화/연결
-│   ├── application.py        # 서비스 조립 컨테이너 — Core 4대 모듈 + Phase 3 Playout/Scheduler + Phase 4 MediaPipeline 조립 + status_snapshot()
+│   ├── application.py        # 서비스 조립 컨테이너 — Core 4대 모듈 + Phase 3 Playout + Phase 4 MediaPipeline + Phase 5 OutputController/Preview 조립 + status_snapshot()
 │   ├── core/
 │   │   ├── state_manager.py      # [구현] 중앙 상태·명령 파이프라인
 │   │   ├── event_bus.py          # [구현] 이벤트 발행/구독·이력 링버퍼
@@ -137,8 +137,8 @@ Play-Recoder/
 │   │   └── recovery_manager.py   # [Phase 6 예정] 장애 복구 (골격 주석만)
 │   ├── playback/             # [Phase 3 구현] playout_engine.py, playlist.py, cue_manager.py, transition.py, timeline.py
 │   ├── media/                # [Phase 4 구현] ffmpeg_backend.py, decoder.py, audio_pipeline.py, video_pipeline.py, pipeline.py
-│   ├── output/               # [Phase 5 예정] device_manager.py, decklink_adapter.py, sdi_controller.py, passthrough.py
-│   ├── preview/              # [이후 단계] preview_manager.py, frame_queue.py, renderer.py
+│   ├── output/               # [Phase 5 구현] device_manager.py, decklink_adapter.py, sdi_controller.py, passthrough.py
+│   ├── preview/              # [Phase 5 구현] preview_manager.py, frame_queue.py, renderer.py
 │   ├── recording/            # [이후 단계] recording_manager.py
 │   ├── streaming/            # [이후 단계] streaming_manager.py
 │   ├── devices/              # [이후 단계] hyperdeck.py, xdcam.py
@@ -151,8 +151,10 @@ Play-Recoder/
 │   └── js/                   # [골격 .gitkeep]
 ├── tests/
 │   ├── unit/core/            # Phase 2 Core 단위 시험 4종
-│   ├── integration/          # /api/os/status 브리지 등 통합 시험
-│   ├── hardware/             # HARDWARE_REQUIRED 시험 자리 (실장비 필요)
+│   ├── unit/media/           # Phase 4 미디어 파이프라인 단위 시험 5종
+│   ├── unit/output/          # Phase 5 Output Controller·Preview Engine 단위 시험
+│   ├── integration/          # /api/os/status 브리지·Phase 3~5 통합 시험
+│   ├── hardware/             # HARDWARE_REQUIRED 실장비 체크리스트(기본 skip, pytest -m hardware)
 │   └── regression/           # 기존 208개 회귀 기준선 보존
 ├── docs/
 │   ├── ARCHITECTURE.md       # 이 문서
@@ -175,8 +177,8 @@ Play-Recoder/
 | `app/core/recovery_manager.py` | 업데이트·SDI 복구 일부 | 통합 복구 정책 | Phase 6 예정(주석) |
 | `app/playback/*` | `ProgramPlayer`, `RawDecoder`, `ProgramBus`, 플레이리스트 API | 단일 Playout Engine 유지하며 분리 | Phase 3 구현(호환 추출·어댑터) |
 | `app/media/*` | FFmpeg 명령·디코더·오디오 보정 | FFmpeg 어댑터·파이프라인 분리(기존 코드 보존형) | Phase 4 구현 |
-| `app/output/*` | `ProgramOut`, `PassthroughOut`, DeckLink 탐지 | 장치·SDI 어댑터 분리 | Phase 5 예정(골격) |
-| `app/preview/*` | `ProgramFeed`, `FeedBroker` | drop-oldest 큐 유지·SDI 경로 격리 | 골격만 |
+| `app/output/*` | `ProgramOut`, `PassthroughOut`, DeckLink 탐지 | 장치·SDI 어댑터 분리 | Phase 5 구현(어댑터·상태 노출) |
+| `app/preview/*` | `ProgramFeed`, `FeedBroker` | drop-oldest 큐 유지·SDI 경로 격리 | Phase 5 구현(Preview Engine) |
 | `app/recording/*` | `Recorder` | 녹화 관리자 | 골격만 |
 | `app/streaming/*` | `StreamManager` | 송출 관리자 | 골격만 |
 | `app/devices/*` | `HyperDeck*`, `XdcamManager` | 장치별 어댑터 | 골격만 |
@@ -224,7 +226,7 @@ Play-Recoder/
 | **2.2.8** | 기존 안정화 기준선 | 태그 `v2.2.8` / `backup/v2.2.8`, 회귀 208개 | ✅ 기준선 확보 |
 | **2.3.0** | Broadcast Core 도입 | StateManager·EventBus·OutputOwnership·ResourceManager, `app/` 골격, `/api/os/status`, 단위 시험 | ✅ Phase 1~2 로컬 완료(미배포) |
 | **2.4.0** | 엔진 모듈화 | Phase 3: Playout Engine·Playlist·Cue·Transition·Timeline, 뉴스 큐시트/일반 플레이리스트 통합, Scheduler | ✅ Phase 3 로컬 완료(미배포) |
-| **2.5.0** | 오디오·미리보기 독립화 | Phase 4: Audio/Video Pipeline 분리(로컬 완료) → Phase 5: Output Controller / DeckLink·UltraStudio 분리(다음 단계), Preview Engine 격리(drop-oldest 유지) | Phase 4 ✅ 로컬 완료(미배포) / Phase 5 예정 |
+| **2.5.0** | 오디오·미리보기 독립화 | Phase 4: Audio/Video Pipeline 분리(로컬 완료) → Phase 5: Output Controller / DeckLink·UltraStudio 분리, Preview Engine 격리(drop-oldest 유지) | Phase 4·5 ✅ 로컬 완료(미배포) |
 | **2.6.0** | 통합 모니터링 | Phase 6: Monitoring(log·performance·watchdog)·RecoveryManager·통합 상태 패널 | 예정 |
 | **3.0.0** | Broadcast OS 정식화 | Phase 7: 통합 검증(자동 + 실장비), 방송 현장 투입 판정 | 예정 |
 
@@ -269,17 +271,19 @@ Play-Recoder/
   "phase": "phase2-core",
   "phase3": "phase3-playout",
   "phase4": "phase4-media",
-  "state": { "state": "IDLE", "generation": 0, "counters": {}, "history": [] },
+  "phase5": "phase5-output",
   "ownership": { "owners": {"pgm_video": null, "pgm_audio": null, "pvw_video": null, "pvw_audio": null}, "consumers": {} },
   "resources": { "cpu_percent": 12.0, "ram_percent": 48.0, "disk": {}, "gpu": null, "warnings": [] },
-  "playout": { "engine": "single", "phase": "phase3-playout", "phase4": "phase4-media", "adapter": "ProgramPlayer", "playlist": {}, "cue": {}, "timeline": {}, "scheduler": {}, "media": null },
+  "playout": { "engine": "single", "phase": "phase3-playout", "phase4": "phase4-media", "phase5": "phase5-output", "adapter": "ProgramPlayer", "playlist": {}, "cue": {}, "timeline": {}, "scheduler": {}, "media": null, "output": null },
   "scheduler": { "generation": 0, "pending": [], "pending_count": 0, "next_due": null, "counters": {} },
   "media": { "phase": "phase4-media", "attached": false, "state": "idle", "available": false, "hardware_required": true, "video": {}, "audio": {}, "lipsync": {}, "drift": {}, "backend": {}, "legacy": { "source": "ProgramPlayer" }, "clock": "time.monotonic" },
+  "output": { "phase": "phase5-output", "name": "SDIController", "attached": false, "active": false, "hardware_required": true, "hardware_verified": false, "pairing": {}, "adapter": {}, "passthrough": {}, "clock": "time.monotonic" },
+  "preview": { "phase": "phase5-output", "name": "PreviewManager", "pgm_untouched": true, "blocking": false, "drop_oldest": true, "channels": {}, "clock": "time.monotonic" },
   "events": []
 }
 ```
 
-- Phase 2 통합 시험 호환을 위해 `phase` 값은 `"phase2-core"` 를 유지하고, Phase 3 범위는 `phase3`·`playout.phase`, Phase 4 범위는 `phase4`(`"phase4-media"`)·`media` 필드로 알린다.
+- Phase 2 통합 시험 호환을 위해 `phase` 값은 `"phase2-core"` 를 유지하고, Phase 3 범위는 `phase3`·`playout.phase`, Phase 4 범위는 `phase4`(`"phase4-media"`)·`media`, Phase 5 범위는 `phase5`(`"phase5-output"`)·`output`·`preview` 로 알린다.
 - Core 초기화·조회가 실패해도 기존 서버 기능에는 영향이 없고 응답만 `{"ok": false, "message": ...}` 로 돌아온다.
 
 ---
@@ -408,21 +412,86 @@ Phase 4 는 기존 `server.py` 의 `RawDecoder`·`ProgramBus`·`ProgramPlayer`·
 - 두 디코더 슬롯(A/B) 동시 디코딩 시 CPU·스레드·메모리 한계와 TAKE 순간 무블랙 전환
 - 2시간 연속 송출 시 메모리·스레드·FFmpeg 프로세스 증가 추이
 
-### 다음 단계 제안 — Phase 5: Output Controller / DeckLink·UltraStudio 분리
+### Phase 5 연결 — §9 참조
 
-1. `app/output/*` 구현: `DeviceManager`(DeckLink·UltraStudio·GPU·오디오 장치 탐지·포트 배정), `DeckLinkAdapter`(입출력 인자·장치 능력), `SDIController`(PGM/PVW 출력 시작·정지·복구), `Passthrough`(입력 SDI 패스스루).
-2. 기존 `ProgramOut`·`PassthroughOut`·`ProgramBus` 소비자를 `OutputController` 인터페이스 뒤로 옮긴다. SDI 로 쓰는 곳은 Output Controller 하나뿐이며, `OutputOwnership` 의 PGM 영상/오디오 소유자가 실제 출력 싱크와 1:1이 되게 한다.
-3. `MediaPipeline.confirm_output()` 다음에 `OutputController.confirm_output()`(실제 장치 상태·송출 프레임·지연)을 연결해 `confirm_output` 단계에서 소프트웨어 파이프라인과 SDI 출력을 모두 확인한다.
-4. `app/preview/*`(drop-oldest 프레임 큐·미리보기 격리)를 Preview Engine 으로 분리해 미리보기 부하가 PGM 에 전파되지 않음을 회귀 시험으로 고정한다.
-5. `tests/hardware/` 에 실장비 시험(DeckLink 포트·UltraStudio·장치 분리/복구·립싱크 실측)을 추가하고, 소프트웨어 시험 결과와 분리 표기한다. `HARDWARE_REQUIRED` 항목이 통과하기 전에는 버전·배포 판정을 올리지 않는다.
+Phase 5 의 구현 결과·단방향 제어 흐름·검증 항목은 아래 §9 에 정리한다. Phase 4 기본 조립(`media_pipeline=None`, `output_controller=None`)에서는 기존 동작이 그대로 보존된다.
 
 ---
 
-## 9. 하드웨어 미검증(HARDWARE_REQUIRED) 원칙
+## 9. Phase 5 Output Controller / DeckLink·UltraStudio 분리·Preview Engine (2026-12-24 로컬 완료)
+
+기존 `ProgramOut`·`PassthroughOut`·`ProgramFeed` 는 한 줄도 바꾸지 않고, 그 앞에 교체 가능한 **Output Controller**(`app/output/`)와 **Preview Engine**(`app/preview/`) 계층을 두었다. 기본 조립에서는 상태 노출용(`attached=false`)으로만 존재하고, `BroadcastApplication(output_controller=…)` 또는 `set_output_controller()` 로 명시 연결한 경우에만 `confirm_output` 관문이 동작한다.
+
+### 모듈 구성
+
+| 모듈 | 클래스 | 핵심 책임 |
+| --- | --- | --- |
+| `app/output/device_manager.py` | `DeviceManager` | DeckLink Duo 2 4포트(1=pgm_out·2=rec_in·3=passthrough_out·4=none), UltraStudio 4K Mini 1포트 풀듀플렉스(pgm_out·rec_in 자동 배정, 물리 PVW 없이 화면 PVW), GPU·오디오 상태. 장치·프로브가 없으면 `available=false`·`hardware_required=true`, `require_hardware()`/`start_pgm()` 은 `HARDWARE_REQUIRED` 로 **fail-closed**. 포트 충돌(`duplex_conflict`·중복 출력·미지원 방향) 차단 |
+| `app/output/decklink_adapter.py` | `DeckLinkAdapter`, `SimulatedDeckLinkAdapter`, `NullDeckLinkAdapter` | SDI 출력 하드웨어 인터페이스 래퍼(`runner(role, device, std) → handle`). 공개 메서드 예외 격리, `start`/`publish`/`confirm_output`/`recover`/`stop`/`confirm_stopped`. 시뮬레이션은 `hardware_verified=false`. `Null` 은 항상 `HARDWARE_REQUIRED` |
+| `app/output/sdi_controller.py` | `SDIController` (`OutputController` 별칭) | SDI 로 나가는 **유일한 통제자**. `start_pgm` 이 `OutputOwnership` 의 `pgm_video`·`pgm_audio` 소유자 1명과 활성 출력 싱크를 **1:1** 로 연결. `confirm_output` = 소유권 1:1 유지 + 어댑터 생존. `stop_pgm`/`confirm_stopped`, PVW 독립(`start_pvw`/`confirm_pvw`/`stop_pvw`), `recover`(같은 소유자·같은 장치로만 재시작, 소유권을 빼앗지 않음), 이벤트(`OUTPUT_SDI_STARTED/STOPPED/RECOVERY/FAILED`) |
+| `app/output/passthrough.py` | `Passthrough`, `SimulatedPassthrough` | 입력 SDI → 출력 SDI 패스스루 어댑터 인터페이스(PGM 소유권과 분리, fail-closed) |
+| `app/preview/frame_queue.py` | `FrameQueue` | drop-oldest 비차단 유한 큐. `put` 은 절대 블록하지 않고 가득 차면 가장 오래된 프레임을 버리며 `drops` 를 정확히 센다(단조 시계) |
+| `app/preview/renderer.py` | `PreviewRenderer` | 큐 소비·렌더 콜백 어댑터. 콜백 예외 격리, 채널별 큐 |
+| `app/preview/preview_manager.py` | `PreviewManager` | Preview Engine. 채널(`pgm`/`pvw`)별 drop-oldest. `pgm` 탭은 `OutputOwnership` 을 건드리지 않고 PGM 소유권 요청을 거부(`preview_cannot_change_pgm`). `pvw_video`/`pvw_audio` 만 독립 획득·해제 |
+| `app/playback/playout_engine.py` | `PlayoutEngine` | `output_controller=`/`set_output_controller()`, `_output_start`/`_output_stop`, `confirm_output` 에서 `MediaPipeline.confirm_output()` **다음에** `OutputController.confirm_output()` 확인. 실패 시 미디어·SDI 출력·PGM 소유권 회수 + `PLAYOUT_OUTPUT_FAILED` |
+| `app/application.py` | `BroadcastApplication` | `device_manager`·`output_controller`·`preview_manager` 조립, `set_output_controller()`, `status_snapshot()` 에 `phase5`·`output`·`preview` 추가(기존 `phase`·`phase3`·`phase4` 유지) |
+
+### 단방향 제어·확인 흐름
+
+```text
+사용자 명령 → StateManager(유효성·세대·상태 검증)
+    → PlayoutEngine executor
+        → OutputOwnership.acquire(pgm_video/pgm_audio, owner="playout")
+        → MediaPipeline.begin(item) / resume()
+        → OutputController.start_pgm(item_id, generation, request_id, owner)
+              └ OutputOwnership PGM 소유자 1:1 확인 → DeviceManager 배정 → DeckLinkAdapter.start
+    → confirm_output
+        1) legacy 어댑터 confirm_on_air
+        2) OutputOwnership PGM 소유자 확인
+        3) MediaPipeline.confirm_output()
+        4) OutputController.confirm_output()   ← 소유권 1:1 유지 + SDI 어댑터 생존
+    → 모두 통과한 경우에만 ON_AIR
+```
+
+- 어느 단계든 실패하면 `ON_AIR` 로 전이하지 않고, 미디어 세션·SDI 출력·PGM 소유권을 회수한다(fail-closed).
+- `STOP` 은 `_output_stop` → `_media_stop` → PGM 소유권 해제 순으로 진행하고, `confirm_output(mode="stop_complete")` 이 `OutputController.confirm_stopped()` 까지 확인해야 `IDLE` 로 완성된다.
+- `PAUSE`/`HOLD` 중 PGM SDI 출력은 유지되며(정지 화면), 미디어 확인(`media_not_playing`)이 `ON_AIR` 재전이를 막는다.
+- 항목 끝 전환(`loop_same`·`auto_next`)도 `MediaPipeline.begin()` 뒤 `OutputController.start_pgm()` 을 거친다(같은 소유자면 `already_started`).
+- `OutputController.recover()` 는 연결된 소유권이 그대로일 때만 같은 장치로 재시작하며, 소유권이 사라졌으면 `output_pgm_ownership_missing` 으로 거부한다(다른 엔진 상태·소유권을 바꾸지 않는다).
+
+### `GET /api/os/status` Phase 5 필드 (읽기 전용)
+
+- `phase5`: `"phase5-output"` (기존 `phase:"phase2-core"`, `phase3`, `phase4` 유지)
+- `output`: `SDIController.snapshot()` + `attached`(엔진 관문 연결 여부) + `phase`
+  - `active`, `pgm`(`consumer_id`, `device`, `item_id`, `generation`, `request_id`, `adapter_alive`, `paired`), `pvw`(`mode`: `sdi`/`screen_preview`, `device`), `pairing`, `adapter`, `passthrough`, `devices`, `hardware_required`, `hardware_verified`, `hardware_note`, `counters`, `last_confirm`, `last_recovery`, `clock`
+- `preview`: `PreviewManager.snapshot()` — `pgm_untouched: true`, `blocking: false`, `drop_oldest: true`, 채널별 큐(`size`/`maxsize`/`counters`), `ownership_linked`, `counters`, `clock`
+- `playout.phase5`: `"phase5-output"`, `playout.output`: 엔진에 연결된 컨트롤러 스냅샷(또는 `null`)
+- 기본 서버 조립에서는 `output.attached=false`, `hardware_required=true`, `hardware_verified=false` 로 읽기 전용 노출만 한다(기존 동작 100% 보존).
+
+### Phase 5 시험
+
+- `tests/unit/output/test_phase5_device_manager.py` — 장치 없음 fail-closed, Duo 2 4포트, UltraStudio 4K Mini 풀듀플렉스, 입력/출력 전용, 충돌·방향 검증, 프로브 예외 격리, GPU·오디오 프로브
+- `tests/unit/output/test_phase5_decklink_adapter.py` — Null/실어댑터/시뮬레이션, 시작·송출·확인·정지·복구, runner/쓰기 예외 격리, Passthrough
+- `tests/unit/output/test_phase5_sdi_controller.py` — PGM 소유권 1:1, 소유자 불일치 차단, 어댑터 사망 복구, PVW 독립(화면 PVW·SDI PVW), HARDWARE_REQUIRED fail-closed
+- `tests/unit/output/test_phase5_preview_engine.py` — drop-oldest 비차단, 렌더 예외 격리, PGM 불침범·PVW 독립, 대량 미리보기 부하에서 생산자 무영향
+- `tests/integration/test_phase5_output_controller.py` — MediaPipeline → OutputController 확인 순서, 전체 PLAY/PAUSE/재개/STOP, HARDWARE_REQUIRED·확인 실패 시 ON_AIR 차단·회수, legacy 경로, 기본 조립 호환, `/api/os/status` `phase5` 읽기 전용 노출
+- `tests/hardware/README.md` + `test_phase5_hardware_required.py` — HARDWARE_REQUIRED 수동 체크리스트(H5-01~H5-10), `pytest -m hardware`·`PLAYRECODER_HARDWARE_TESTS=1` 일 때만 실행, 기본 skip
+
+### Phase 5 HARDWARE_REQUIRED (자동 시험 아님)
+
+- DeckLink Duo 2 · UltraStudio 4K Mini 실제 SDI PGM/PVW 출력·오디오 싱크·패스스루
+- OutputOwnership 소유자 1명과 실제 SDI 출력 싱크 1:1 일치(실장비에서 확인)
+- SDI 케이블·장치 분리 시 `confirm_output` 차단과 같은 소유자·장치 복구
+- 미리보기 다중 연결·저속 클라이언트에서 PGM 프레임·지연 영향 0
+- Windows 설치형 실기(설치·덮어 설치·제거·업데이트 안내) — `docs/WINDOWS_INSTALLER.md`
+
+---
+
+## 10. 하드웨어 미검증(HARDWARE_REQUIRED) 원칙
 
 이 컨테이너 환경에는 실제 방송 장비가 없으므로 다음은 자동 테스트로 검증되지 않는다. 문서·보고에서 항상 **HARDWARE_REQUIRED** 로 분리한다.
 
-Phase 3 의 Playout 모듈·라우팅 시험, Phase 4 의 미디어 파이프라인 시험은 소프트웨어 논리만 검증한다. 실제 SDI 신호·DeckLink 포트 전환·오디오 싱크·FFmpeg 출력 프레임 확인·실시간 10분 립싱크는 아래 HARDWARE_REQUIRED 에 포함된다.
+Phase 3 의 Playout 모듈·라우팅 시험, Phase 4 의 미디어 파이프라인 시험, Phase 5 의 Output Controller·Preview Engine 시험은 소프트웨어 논리만 검증한다. 실제 SDI 신호·DeckLink 포트 전환·오디오 싱크·FFmpeg 출력 프레임 확인·실시간 10분 립싱크·장치 분리/복구는 아래 HARDWARE_REQUIRED 에 포함된다.
 
 - Blackmagic DeckLink Duo 2 실보드 포트 배정·입출력(PGM/PVW 출력, 녹화 입력, 패스스루)
 - Blackmagic UltraStudio 4K Mini / Mini Recorder·Monitor (macOS)
