@@ -48,6 +48,10 @@ from .transition import TransitionManager
 EVENT_PLAYOUT_STARTED = "PLAYOUT_STARTED"
 EVENT_PLAYOUT_TRANSITION_APPLIED = "PLAYOUT_TRANSITION_APPLIED"
 EVENT_PLAYOUT_LEGACY_FALLBACK = "PLAYOUT_LEGACY_FALLBACK"
+EVENT_PLAYOUT_MEDIA_PREPARED = "PLAYOUT_MEDIA_PREPARED"
+EVENT_PLAYOUT_MEDIA_FAILED = "PLAYOUT_MEDIA_FAILED"
+
+PHASE4_MEDIA = "phase4-media"
 
 HARDWARE_REQUIRED_NOTE = (
     "실제 SDI/DeckLink·FFmpeg 출력 프레임·오디오 싱크는 HARDWARE_REQUIRED"
@@ -190,7 +194,7 @@ class PlayoutEngine:
                  scheduler=None, playlist=None, cue_manager=None,
                  transition=None, timeline=None, adapter=None,
                  install_callbacks=True, consumer_id="playout",
-                 history_limit=64):
+                 history_limit=64, media_pipeline=None):
         if state_manager is None:
             state_manager = StateManager(event_bus)
         if event_bus is None:
@@ -220,6 +224,7 @@ class PlayoutEngine:
             scheduler.set_state_manager(self.state_manager)
         self.scheduler = scheduler
         self.consumer_id = str(consumer_id or "playout")
+        self.media_pipeline = media_pipeline
         self.lock = threading.RLock()
         self._manual_hold = False
         self._loop_mode = "off"
@@ -230,6 +235,8 @@ class PlayoutEngine:
         self._active_legacy = None
         self._active_legacy_result = None
         self._active_ownership_ok = True
+        self._active_media_ok = True
+        self._active_media_reason = ""
         self._syncing = False
         self._counters = {
             "commands": 0,
@@ -239,6 +246,10 @@ class PlayoutEngine:
             "transitions_applied": 0,
             "play_starts": 0,
             "stale_results_ignored": 0,
+            "media_prepared": 0,
+            "media_failed": 0,
+            "media_hardware_required": 0,
+            "media_confirm_failed": 0,
         }
         if install_callbacks:
             self.install_state_callbacks()
@@ -256,6 +267,21 @@ class PlayoutEngine:
         with self.lock:
             self.adapter = adapter
             self.cue_manager.adapter = adapter
+            return True
+
+    def set_media_pipeline(self, pipeline):
+        """Phase 4 미디어 파이프라인 어댑터를 연결한다(같은 인스턴스면 무시).
+
+        ``None`` 으로 끊으면 Phase 3 동작(미디어 관문 없음)으로 돌아간다.
+        연결하면 PLAY/TAKE/RESUME 실행 때 준비·시작을 요청하고,
+        ``confirm_output`` 이 파이프라인의 실제 출력 확인을 함께 본다(fail-closed).
+        """
+        with self.lock:
+            if pipeline is self.media_pipeline:
+                return False
+            self.media_pipeline = pipeline
+            self._active_media_ok = True
+            self._active_media_reason = ""
             return True
 
     def set_loop_mode(self, mode):
@@ -363,6 +389,8 @@ class PlayoutEngine:
         self._active_legacy = None
         self._active_legacy_result = None
         self._active_ownership_ok = True
+        self._active_media_ok = True
+        self._active_media_reason = ""
         self._counters["internal"] += 1
         try:
             sm_res = self.state_manager.submit(raw)
@@ -420,6 +448,8 @@ class PlayoutEngine:
         self._active_legacy = legacy_call
         self._active_legacy_result = None
         self._active_ownership_ok = True
+        self._active_media_ok = True
+        self._active_media_reason = ""
         sm_res = None
         try:
             sm_res = sm.submit(raw)
@@ -475,11 +505,14 @@ class PlayoutEngine:
             self._active_ownership_ok = True
             if ok:
                 if cmd in ("PLAY", "TAKE", "RESUME"):
-                    self._ensure_pgm_ownership(context)
                     self._observe_legacy(cmd, ok, msg)
+                    self._ensure_pgm_ownership(context)
+                    self._media_begin(context)
                 elif cmd == "PAUSE":
+                    self._media_pause()
                     self.timeline.pause()
                 elif cmd == "STOP":
+                    self._media_stop(context)
                     self._release_pgm_ownership(reason="stop")
                     self.timeline.stop()
                 elif cmd in ("READY", "PVW_READY", "PVW", "CUE", "HOLD"):
@@ -503,11 +536,27 @@ class PlayoutEngine:
         if target is State.ON_AIR:
             if legacy is not None and not legacy[0]:
                 return False, legacy[1] or "output_not_confirmed"
+            if not self._active_media_ok:
+                self._counters["media_confirm_failed"] += 1
+                return False, self._active_media_reason or "media_output_unconfirmed"
             if not self._active_ownership_ok:
                 return False, "pgm_ownership_unavailable"
             ok = bool(self._confirm_adapter("confirm_on_air"))
             if not ok:
                 return False, "output_not_confirmed"
+            mok, mreason = self._media_confirm_on_air()
+            if not mok:
+                self._counters["media_confirm_failed"] += 1
+                # 실제 출력이 확인되지 않았으므로 미디어 세션·PGM 소유권을 회수한다
+                self._media_stop(context)
+                self._release_pgm_ownership(reason="confirm_failed")
+                self._active_ownership_ok = False
+                reason = mreason or "media_output_unconfirmed"
+                self._publish(EVENT_PLAYOUT_MEDIA_FAILED,
+                              self.state_manager.state.value,
+                              {"command": context.get("command_name", ""),
+                               "reason": reason})
+                return False, reason
             self._publish(EVENT_PLAYOUT_STARTED, self.state_manager.state.value,
                           {"command": context.get("command_name", ""),
                            "item_id": context.get("item_id", ""),
@@ -519,8 +568,160 @@ class PlayoutEngine:
             ok = bool(self._confirm_adapter("confirm_stopped"))
             if not ok:
                 return False, "stop_not_confirmed"
+            mok, mreason = self._media_confirm_stopped()
+            if not mok:
+                return False, mreason or "media_stop_not_confirmed"
             return True
         return True
+
+    # ---- Phase 4 미디어 파이프라인 관문 ---------------------------------
+    @staticmethod
+    def _as_media_result(res):
+        if res is None:
+            return True, ""
+        if isinstance(res, dict):
+            ok = bool(res.get("ok", True))
+            reason = str(res.get("reason") or res.get("message") or "")
+            return ok, reason
+        if isinstance(res, tuple):
+            ok = bool(res[0]) if res else False
+            reason = str(res[1]) if len(res) > 1 and res[1] else ""
+            return ok, reason
+        return bool(res), ""
+
+    def _media_begin(self, context):
+        """PLAY/TAKE/RESUME 실행 뒤 미디어 파이프라인에 준비·시작을 요청한다.
+
+        실패하면 PGM 소유권을 회수하고 ``_active_media_ok=False`` 로 남겨
+        ``confirm_output`` 이 ``ON_AIR`` 전이를 차단한다(fail-closed).
+        """
+        self._active_media_ok = True
+        self._active_media_reason = ""
+        mp = self.media_pipeline
+        if mp is None:
+            return True
+        cmd = str((context or {}).get("command_name") or "")
+        try:
+            state = getattr(mp, "state", None)
+            if cmd == "RESUME" or (state == "paused"
+                                   and cmd in ("PLAY", "RESUME")):
+                fn = getattr(mp, "resume", None)
+                ok, reason = (self._as_media_result(fn())
+                              if callable(fn) else (True, ""))
+            else:
+                item = None
+                idx = self.playlist.current
+                if isinstance(idx, int) and 0 <= idx < len(self.playlist):
+                    item = self.playlist.get(idx)
+                fn = getattr(mp, "begin", None)
+                if callable(fn):
+                    res = fn(item, generation=context.get("generation"),
+                             item_id=str(context.get("item_id") or ""),
+                             owner=self.consumer_id)
+                else:
+                    pfn = getattr(mp, "prepare", None)
+                    if callable(pfn):
+                        ok0, reason0 = self._as_media_result(pfn(item))
+                        if not ok0:
+                            res = (False, reason0)
+                        else:
+                            sfn = getattr(mp, "start", None)
+                            res = (sfn(owner=self.consumer_id)
+                                   if callable(sfn) else (True, ""))
+                    else:
+                        res = (True, "")
+                ok, reason = self._as_media_result(res)
+        except Exception as exc:
+            ok, reason = False, f"media_error: {type(exc).__name__}: {exc}"
+        if ok:
+            self._counters["media_prepared"] += 1
+            self._publish(EVENT_PLAYOUT_MEDIA_PREPARED,
+                          self.state_manager.state.value,
+                          {"command": cmd,
+                           "item_id": str(context.get("item_id") or ""),
+                           "generation": context.get("generation")})
+            return True
+        self._active_media_ok = False
+        self._active_media_reason = reason or "media_prepare_failed"
+        self._counters["media_failed"] += 1
+        if "hardware" in self._active_media_reason.lower():
+            self._counters["media_hardware_required"] += 1
+        self._release_pgm_ownership(reason="media_failed")
+        self._active_ownership_ok = False
+        self._publish(EVENT_PLAYOUT_MEDIA_FAILED,
+                      self.state_manager.state.value,
+                      {"command": cmd, "reason": self._active_media_reason,
+                       "item_id": str(context.get("item_id") or "")})
+        return False
+
+    def _media_pause(self):
+        mp = self.media_pipeline
+        if mp is None:
+            return True
+        fn = getattr(mp, "pause", None)
+        if not callable(fn):
+            return True
+        try:
+            ok, _reason = self._as_media_result(fn())
+        except Exception:
+            return False
+        return ok
+
+    def _media_stop(self, context=None):
+        mp = self.media_pipeline
+        if mp is None:
+            return True
+        fn = getattr(mp, "stop", None)
+        if not callable(fn):
+            return True
+        try:
+            try:
+                res = fn(owner=self.consumer_id, reason="stop")
+            except TypeError:
+                res = fn()
+        except Exception:
+            return False
+        ok, _reason = self._as_media_result(res)
+        return ok
+
+    def _media_confirm_on_air(self):
+        mp = self.media_pipeline
+        if mp is None:
+            return True, ""
+        fn = getattr(mp, "confirm_output", None)
+        if not callable(fn):
+            return True, ""
+        try:
+            ok, reason = self._as_media_result(fn())
+        except Exception as exc:
+            return False, f"media_confirm_error: {exc}"
+        return ok, (reason or ("" if ok else "media_output_unconfirmed"))
+
+    def _media_confirm_stopped(self):
+        mp = self.media_pipeline
+        if mp is None:
+            return True, ""
+        fn = getattr(mp, "confirm_stopped", None)
+        if not callable(fn):
+            return True, ""
+        try:
+            return self._as_media_result(fn())
+        except Exception as exc:
+            return False, f"media_confirm_error: {exc}"
+
+    def _media_snapshot(self):
+        mp = self.media_pipeline
+        if mp is None:
+            return None
+        for name in ("snapshot", "status"):
+            fn = getattr(mp, name, None)
+            if callable(fn):
+                try:
+                    data = fn()
+                    return dict(data) if isinstance(data, dict) else None
+                except Exception as exc:
+                    return {"error": str(exc)}
+        return None
 
     def _execute_internal(self, context):
         cmd = context.get("command_name") or ""
@@ -549,6 +750,7 @@ class PlayoutEngine:
             self.playlist.current = idx
             self.timeline.begin(idx, self.playlist.get(idx), playing=True)
             self._ensure_pgm_ownership(context)
+            self._media_begin(context)
             self._counters["play_starts"] += 1
             self._recue_after_pgm(idx)
             return True
@@ -571,12 +773,14 @@ class PlayoutEngine:
             else:
                 self.timeline.begin(idx, self.playlist.get(idx), playing=True)
             self._ensure_pgm_ownership(context)
+            self._media_begin(context)
             self._counters["play_starts"] += 1
             self._recue_after_pgm(idx)
             return True
         if cmd == "PAUSE":
             ok, msg = self._adapter_call("pause")
             if ok:
+                self._media_pause()
                 self.timeline.pause()
             return ok, msg
         if cmd == "HOLD":
@@ -585,11 +789,13 @@ class PlayoutEngine:
             else:
                 ok, msg = True, ""
             if ok:
+                self._media_pause()
                 self.timeline.pause()
             return ok, msg
         if cmd == "STOP":
             ok, msg = self._adapter_call("stop")
             if ok:
+                self._media_stop(context)
                 self._release_pgm_ownership(reason="stop")
                 self.timeline.stop()
             return ok, msg
@@ -625,6 +831,8 @@ class PlayoutEngine:
             ok, msg = self._adapter_call("play", idx, self.playlist.get(idx))
             if ok:
                 self.timeline.begin(idx, self.playlist.get(idx), playing=True)
+                self._media_begin({"command_name": "PLAY",
+                                   "item_id": str(idx)})
                 self._counters["play_starts"] += 1
                 self._recue_after_pgm(idx)
             result = {"ok": ok, "message": msg, "action": action, "index": idx}
@@ -635,6 +843,8 @@ class PlayoutEngine:
                     idx = res.get("index")
                     self.playlist.current = idx
                     self.timeline.begin(idx, self.playlist.get(idx), playing=True)
+                    self._media_begin({"command_name": "TAKE",
+                                       "item_id": str(idx)})
                     self._counters["play_starts"] += 1
                     self._recue_after_pgm(idx)
                     result = {"ok": True, "action": action, "index": idx,
@@ -646,6 +856,8 @@ class PlayoutEngine:
                         self.playlist.current = nxt
                         self.timeline.begin(nxt, self.playlist.get(nxt),
                                             playing=True)
+                        self._media_begin({"command_name": "PLAY",
+                                           "item_id": str(nxt)})
                         self._counters["play_starts"] += 1
                         self._recue_after_pgm(nxt)
                     result = {"ok": ok, "message": msg, "action": action,
@@ -657,6 +869,8 @@ class PlayoutEngine:
                     self.playlist.current = nxt
                     self.timeline.begin(nxt, self.playlist.get(nxt),
                                         playing=True)
+                    self._media_begin({"command_name": "PLAY",
+                                       "item_id": str(nxt)})
                     self._counters["play_starts"] += 1
                     self._recue_after_pgm(nxt)
                 result = {"ok": ok, "message": msg, "action": action,
@@ -676,6 +890,7 @@ class PlayoutEngine:
             ok, msg = (self._adapter_call("hold")
                        if callable(getattr(self.adapter, "hold", None))
                        else (True, ""))
+            self._media_pause()
             self.timeline.pause()
             result = {"ok": ok, "message": msg, "action": action,
                       "index": decision.current_index,
@@ -694,6 +909,7 @@ class PlayoutEngine:
             ok, msg = (self._adapter_call("hold")
                        if callable(getattr(self.adapter, "hold", None))
                        else (True, ""))
+            self._media_pause()
             self.timeline.pause()
             result = {"ok": ok, "message": msg, "action": action,
                       "index": decision.current_index}
@@ -930,6 +1146,7 @@ class PlayoutEngine:
             return {
                 "engine": "single",
                 "phase": "phase3-playout",
+                "phase4": PHASE4_MEDIA,
                 "adapter": getattr(self.adapter, "name",
                                    type(self.adapter).__name__),
                 "consumer_id": self.consumer_id,
@@ -951,6 +1168,7 @@ class PlayoutEngine:
                 "last_command": (dict(self._last_command)
                                  if self._last_command else None),
                 "counters": dict(self._counters),
+                "media": self._media_snapshot(),
                 "hardware": HARDWARE_REQUIRED_NOTE,
             }
 
@@ -983,5 +1201,8 @@ __all__ = [
     "EVENT_PLAYOUT_STARTED",
     "EVENT_PLAYOUT_TRANSITION_APPLIED",
     "EVENT_PLAYOUT_LEGACY_FALLBACK",
+    "EVENT_PLAYOUT_MEDIA_PREPARED",
+    "EVENT_PLAYOUT_MEDIA_FAILED",
+    "PHASE4_MEDIA",
     "HARDWARE_REQUIRED_NOTE",
 ]

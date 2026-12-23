@@ -7780,6 +7780,10 @@ def broadcast_os():
             _attach_program_adapter(_BROADCAST_OS)
         except Exception:
             pass
+        try:
+            _attach_media_observer(_BROADCAST_OS)
+        except Exception:
+            pass
     return _BROADCAST_OS
 
 
@@ -7877,6 +7881,53 @@ def _attach_program_adapter(app):
             set_adapter = getattr(engine, "set_adapter", None)
             if callable(set_adapter):
                 set_adapter(adapter)
+
+
+# --- Broadcast OS Phase 4: 기존 PROGRAM 미디어 상태 읽기 전용 관찰 ---------
+def _program_media_status():
+    """기존 ProgramPlayer·FFmpeg 상태를 읽기 전용으로 요약한다(동작 변경 없음).
+
+    Phase 4 미디어 파이프라인은 아직 실제 재생을 대체하지 않으므로,
+    서버에서는 이 관찰값만 ``/api/os/status`` 의 ``media.legacy`` 로 노출한다.
+    """
+    p = PROGRAM
+    ff = ffmpeg_status()
+    with p.lock:
+        std = dict(p.std or {})
+        decs = getattr(p, "decoders", None) or {}
+        decoders_alive = {}
+        for slot in ("A", "B"):
+            dec = decs.get(slot) if isinstance(decs, dict) else None
+            try:
+                decoders_alive[slot] = bool(dec is not None and dec.alive)
+            except Exception:
+                decoders_alive[slot] = False
+        item = p.current_item()
+        return {
+            "source": "ProgramPlayer",
+            "mode": p.mode,
+            "standard": f"{std.get('num', 0)}/{std.get('den', 1)}",
+            "width": std.get("w", 0),
+            "height": std.get("h", 0),
+            "current": p.current,
+            "item": (item or {}).get("name", ""),
+            "decoders_alive": decoders_alive,
+            "frames_out": int(getattr(p, "frames_out", 0) or 0),
+            "dropped": int(getattr(p, "dropped", 0) or 0),
+            "audio_rate": AUDIO_RATE,
+            "ffmpeg": {"ok": bool(ff.get("ok")),
+                        "path": ff.get("path", ""),
+                        "message": ff.get("message", "")},
+            "clock": "time.monotonic",
+        }
+
+
+def _attach_media_observer(app):
+    """Phase 4 미디어 파이프라인에 읽기 전용 관찰자를 연결한다(관문 아님)."""
+    mp = getattr(app, "media_pipeline", None)
+    fn = getattr(mp, "set_legacy_observer", None)
+    if callable(fn):
+        fn(_program_media_status)
 
 
 def _program_command(action, legacy):

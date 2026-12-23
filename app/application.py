@@ -2,12 +2,19 @@
 
 Phase 2 에서 Core 4대 모듈을 조립했고, Phase 3 에서 단일 재생 엔진
 (:class:`PlayoutEngine`) 과 :class:`Scheduler`, 재생 모듈(Playlist·Cue·Transition·
-Timeline)을 추가로 조립한다. 기존 ``server.py`` 의 API·설정·플레이리스트 형식은
-이 컨테이너가 만들지 않고 그대로 보존한다.
+Timeline)을 추가로 조립한다. Phase 4 에서는 미디어 파이프라인 어댑터
+(:class:`~app.media.pipeline.MediaPipeline`)를 조립해 영상·오디오 준비/상태/
+드리프트 계측을 ``confirm_output`` 까지 연결한다.
 
+- 기존 ``server.py`` 의 API·설정·플레이리스트 형식은 이 컨테이너가 만들지 않고
+  그대로 보존한다.
 - ``phase`` 값은 Phase 2 통합 시험과의 호환을 위해 ``"phase2-core"`` 를 유지하고,
-  Phase 3 범위는 ``phase3``·``playout.phase`` 필드로 알린다.
+  Phase 3 범위는 ``phase3``·``playout.phase``, Phase 4 범위는
+  ``phase4``(``"phase4-media"``)·``media`` 필드로 알린다.
 - ``state``·``ownership``·``resources``·``events`` 키는 Phase 2 와 동일하다.
+- ``media`` 는 읽기 전용 스냅샷이다. ``attached`` 가 참인 경우에만 PlayoutEngine
+  이 미디어 파이프라인을 ``confirm_output`` 관문으로 사용한다(명시적으로
+  ``media_pipeline=`` 을 넘긴 경우). 기본 조립에서는 상태 노출만 한다.
 """
 from __future__ import annotations
 
@@ -16,6 +23,7 @@ from .core.output_ownership import OutputOwnership
 from .core.resource_manager import ResourceManager
 from .core.scheduler import Scheduler
 from .core.state_manager import StateManager
+from .media.pipeline import PHASE4_PHASE, MediaPipeline
 from .playback.cue_manager import CueManager
 from .playback.playlist import PlaylistManager
 from .playback.playout_engine import PlayoutEngine
@@ -25,6 +33,7 @@ from .playback.transition import TransitionManager
 APP_NAME = "play-recoder-broadcast-os"
 CORE_PHASE = "phase2-core"
 PLAYOUT_PHASE = "phase3-playout"
+MEDIA_PHASE = PHASE4_PHASE
 
 
 class BroadcastApplication:
@@ -38,7 +47,7 @@ class BroadcastApplication:
                  output_ownership=None, resource_manager=None, disk_path=None,
                  scheduler=None, playlist=None, cue_manager=None,
                  transition_manager=None, timeline=None, playout_engine=None,
-                 playout_adapter=None):
+                 playout_adapter=None, media_pipeline=None):
         self.app_version = str(app_version)
         self.event_bus = event_bus if event_bus is not None else EventBus()
         self.state_manager = state_manager if state_manager is not None else StateManager(
@@ -72,11 +81,54 @@ class BroadcastApplication:
                 transition=self.transition_manager,
                 timeline=self.timeline,
                 adapter=playout_adapter,
+                media_pipeline=media_pipeline,
             ))
+        if media_pipeline is not None and \
+                self.playout_engine.media_pipeline is not media_pipeline:
+            try:
+                self.playout_engine.set_media_pipeline(media_pipeline)
+            except Exception:
+                pass
+        self.media_pipeline = (media_pipeline if media_pipeline is not None
+                               else MediaPipeline())
 
     def set_playout_adapter(self, adapter):
         """실제 재생 어댑터(기존 ``ProgramPlayer`` 등)를 PlayoutEngine 에 연결."""
         return self.playout_engine.set_adapter(adapter)
+
+    def set_media_pipeline(self, pipeline):
+        """Phase 4 미디어 파이프라인을 교체하고 PlayoutEngine 관문으로 연결.
+
+        ``None`` 으로 끊으면 미디어 관문 없이 Phase 3 동작으로 돌아간다.
+        """
+        with_lock = getattr(self.playout_engine, "set_media_pipeline", None)
+        if callable(with_lock):
+            with_lock(pipeline)
+        if pipeline is not None:
+            self.media_pipeline = pipeline
+        return pipeline is self.media_pipeline
+
+    def _media_snapshot(self):
+        mp = getattr(self, "media_pipeline", None)
+        if mp is None:
+            return None
+        data = None
+        for name in ("snapshot", "status"):
+            fn = getattr(mp, name, None)
+            if callable(fn):
+                try:
+                    data = fn()
+                except Exception as exc:
+                    data = {"error": str(exc)}
+                break
+        if not isinstance(data, dict):
+            data = {"state": "unavailable"}
+        else:
+            data = dict(data)
+        engine_mp = getattr(self.playout_engine, "media_pipeline", None)
+        data["attached"] = bool(mp is not None and engine_mp is mp)
+        data["phase"] = MEDIA_PHASE
+        return data
 
     def status_snapshot(self, event_limit=20, sample_resources=True, max_age=2.0):
         """읽기 전용 상태 스냅샷 (GET /api/os/status 응답 본문).
@@ -103,16 +155,22 @@ class BroadcastApplication:
             scheduler = self.scheduler.snapshot(history_limit=5)
         except Exception as exc:
             scheduler = {"error": str(exc)}
+        try:
+            media = self._media_snapshot()
+        except Exception as exc:
+            media = {"error": str(exc), "phase": MEDIA_PHASE}
         return {
             "app": APP_NAME,
             "version": self.app_version,
             "phase": CORE_PHASE,
             "phase3": PLAYOUT_PHASE,
+            "phase4": MEDIA_PHASE,
             "state": self.state_manager.snapshot(),
             "ownership": self.output_ownership.snapshot(),
             "resources": resources,
             "playout": playout,
             "scheduler": scheduler,
+            "media": media,
             "events": self.event_bus.history(limit=event_limit),
         }
 
