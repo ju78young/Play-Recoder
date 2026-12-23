@@ -104,6 +104,29 @@ def writable_dir(platform=None, frozen=None, data_dir=None, base=None):
 
 APP_DATA = writable_dir()
 UPLOAD_DIR = APP_DATA / "uploads"
+
+# Windows 설치형(Setup.exe) 표식 — Inno Setup 이 설치 폴더에 남긴다.
+INSTALLER_MARKER = ".installed-by-setup"
+
+
+def is_installed_build(base=None, platform=None, frozen=None):
+    """Windows 설치형(Setup.exe)으로 설치된 빌드인가.
+
+    Inno Setup 이 설치 폴더에 ``.installed-by-setup`` 표식(또는 unins000.exe)을
+    남긴다. 설치형은 PyInstaller onedir(Play-Recoder.exe + _internal)이라
+    기존 앱 안 업데이트(단일 exe zip 덮어쓰기)와 맞지 않으므로, 이때는 앱이
+    새 Setup.exe 를 안내하도록 Updater 가 구분한다.
+    """
+    b = Path(base) if base is not None else BASE
+    plat = sys.platform if platform is None else platform
+    frz = bool(getattr(sys, "frozen", False)) if frozen is None else bool(frozen)
+    if not frz or not str(plat or "").startswith("win"):
+        return False
+    try:
+        return ((b / INSTALLER_MARKER).is_file()
+                or (b / "unins000.exe").is_file())
+    except OSError:
+        return False
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
@@ -8141,6 +8164,12 @@ def ensure_desktop_shortcut(target=None, desktop=None, marker=None,
         else:
             return False, ""  # 개발용 python 실행에서는 만들지 않음
     target = Path(target)
+    # 설치형에서 바탕화면 아이콘 작업을 해제했으면 서버가 다시 만들지 않는다
+    try:
+        if (target.parent / ".no_desktop_shortcut").is_file():
+            return False, ""
+    except OSError:
+        pass
     if desktop is None:
         if os.name != "nt":
             return False, ""
@@ -8263,6 +8292,17 @@ def self_check_info():
 
 def main():
     global SERVER
+    # PyInstaller 창 모드(console=False)에서는 sys.stdout/stderr 가 None 일 수 있다.
+    if sys.stdout is None:
+        try:
+            sys.stdout = open(os.devnull, "w", encoding="utf-8")
+        except Exception:
+            pass
+    if sys.stderr is None:
+        try:
+            sys.stderr = open(os.devnull, "w", encoding="utf-8")
+        except Exception:
+            pass
     broadcast_os()  # Broadcast OS Core 초기화 (실패해도 기존 기동은 계속)
     if "--version" in sys.argv:
         print(f"Play-Recoder {APP_VERSION}")
@@ -9995,6 +10035,30 @@ def pick_update_asset(assets, platform=None, machine=None):
     return None
 
 
+def pick_installer_asset(assets):
+    """릴리즈 자산 중 Windows 설치형(Play-Recoder-Setup-v*.exe)을 고른다.
+
+    설치형으로 설치된 빌드는 앱 안에서 zip 을 덮어쓰지 않고 이 Setup.exe 를
+    내려받아 실행한다. 여러 개면 가장 높은 버전을 고른다.
+    """
+    best = None
+    best_ver = None
+    for a in (assets or []):
+        if not isinstance(a, dict) or not a.get("browser_download_url"):
+            continue
+        name = str(a.get("name") or "")
+        m = re.match(r"^Play-Recoder-Setup-v?([0-9]+(?:\.[0-9]+)*)\.exe$", name,
+                     re.IGNORECASE)
+        if not m:
+            continue
+        ver = parse_version(m.group(1))
+        if not ver:
+            continue
+        if best is None or ver > best_ver:
+            best, best_ver = a, ver
+    return best
+
+
 def update_asset_matches_platform(asset, platform=None, machine=None):
     """받아 둔 파일 이름이 이 PC 의 OS·아키텍처에 맞는지 한 번 더 확인한다."""
     if not asset:
@@ -10079,6 +10143,11 @@ class Updater:
             self.machine = machine or ""
         self.frozen = (bool(getattr(sys, "frozen", False))
                        if frozen is None else bool(frozen))
+        # 설치형(Setup.exe) vs 포터블 구분 — 설치형은 앱 안 덮어쓰기 대신 Setup.exe 안내
+        self.install_mode = ("installed"
+                             if is_installed_build(self.base, self.platform, self.frozen)
+                             else "portable")
+        self.installer_asset = None
         # 맥 .app 은 꾸러미 안에 쓸 수 없어 작업 폴더를 사용자 폴더에 둔다
         if work_root is not None:
             self.work_root = Path(work_root)
@@ -10112,6 +10181,10 @@ class Updater:
                 "progress": self.progress,
                 "message": self.message,
                 "error": self.error,
+                "install_mode": self.install_mode,
+                "install_requires_setup": self.install_mode == "installed",
+                "installer_asset": (dict(self.installer_asset)
+                                    if self.installer_asset else None),
                 "release_url": self.release_url,
                 "asset_name": (self.asset or {}).get("name", ""),
                 "asset_size": (self.asset or {}).get("size", 0),
@@ -10246,6 +10319,7 @@ class Updater:
                 raise ValueError("릴리즈 버전을 읽을 수 없습니다.")
             asset = pick_update_asset(data.get("assets"), self.platform,
                                       getattr(self, "machine", None))
+            installer_asset = pick_installer_asset(data.get("assets"))
             avail = version_newer(tag, self.current)
             with self.lock:
                 if gen is not None and (gen != self._gen or self.state != "checking"):
@@ -10253,6 +10327,7 @@ class Updater:
                 self.latest = tag
                 self.release_url = data.get("html_url") or UPDATE_PAGE_URL
                 self.asset = asset
+                self.installer_asset = installer_asset
                 self.checked_at = time.time()
                 self.error = ""
                 self.state = "available" if avail else "idle"
@@ -10283,6 +10358,15 @@ class Updater:
                 return False, "새 버전이 없습니다. 먼저 업데이트 확인을 눌러 주세요."
             if not self.asset:
                 return False, "업데이트 파일을 찾지 못했습니다. 잠시 뒤 다시 눌러 주세요."
+            if self.install_mode == "installed":
+                # 설치형(onedir + _internal)은 앱 안에서 zip 을 덮어쓰지 않는다.
+                url = ((self.installer_asset or {}).get("browser_download_url")
+                       or self.release_url)
+                self.message = (
+                    f"설치형으로 설치되어 있습니다. 앱 안에서 파일을 바꾸지 않고 "
+                    f"새 설치 파일(Play-Recoder-Setup-v{self.latest}.exe)을 실행해 "
+                    f"업데이트합니다: {url}")
+                return False, self.message
             busy = self._busy()
             if busy:
                 return False, busy

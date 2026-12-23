@@ -15,6 +15,7 @@ dist/
 build/
 *.spec
 !Play-Recoder-mac.spec
+!Play-Recoder-windows.spec
 stream_key.txt
 oauth_client.json
 oauth_token.json

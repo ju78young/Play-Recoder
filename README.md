@@ -289,6 +289,9 @@ VCR 개념의 동영상 플레이리스트 플레이어 + 덱링크 녹화 프�
   (ju78young/Play-Recoder)에서 새 버전이 나왔는지 확인합니다.
 - 새 버전이 있으면 알림이 뜨고, [지금 업데이트]를 누르면
   `Play-Recoder-windows.zip`을 받아 진행률을 보여 줍니다.
+- **윈도우 설치형(Setup.exe)으로 설치한 경우**: 앱 안에서 파일을 덮어쓰지 않고,
+  새 `Play-Recoder-Setup-v<버전>.exe`를 내려받아 실행하라고 안내합니다(설치 폴더·설정·
+  플레이리스트·큐시트는 그대로). 자세한 내용은 [docs/WINDOWS_INSTALLER.md](docs/WINDOWS_INSTALLER.md).
 - 다운로드가 끝나면 [지금 재시작해서 교체]를 누르세요.
   프로그램이 꺼졌다가 새 버전으로 다시 켜집니다.
 - v1.8.3부터: 교체 전에 녹화·미리보기·송출 ffmpeg를 먼저 끝내고 0.3초 뒤 확실히 종료합니다.
@@ -305,7 +308,11 @@ VCR 개념의 동영상 플레이리스트 플레이어 + 덱링크 녹화 프�
 준비물: Python 3.10+, ffmpeg (덱링크 녹화는 decklink 포함 빌드 +
 Blackmagic Desktop Video 드라이버 필요)
 
-- 윈도우: 릴리즈 zip을 풀고 `Play-Recoder.exe` 더블클릭
+- 윈도우(현장 표준): 릴리즈의 **`Play-Recoder-Setup-v<버전>.exe`** 를 실행해 설치
+  → `%LOCALAPPDATA%\Play-Recoder` 에 설치(관리자 권한 불필요), 바탕화면·시작 메뉴
+  아이콘은 설치 중에 고를 수 있습니다. 업데이트·제거해도 설정·플레이리스트·녹화 파일은
+  보존됩니다. 설치 안내: [docs/WINDOWS_INSTALLER.md](docs/WINDOWS_INSTALLER.md)
+- 윈도우(포터블, 병행): 릴리즈 zip을 풀고 `Play-Recoder.exe` 더블클릭
   → 브라우저가 자동으로 열리고, 처음 실행할 때 바탕화면에
   바로가기가 자동으로 생깁니다 (지우면 다시 만들지 않습니다).
   이미 실행 중일 때 다시 실행하면 기존 화면이 열립니다.
@@ -332,10 +339,26 @@ NDI 입력은 FFmpeg 4.2(2019년)에서 제거되어 **지원하지 않습니다
 
 ## 윈도우 설치 파일 빌드
 
-PyInstaller로 단일 exe를 만들 수 있습니다.
 exe 아이콘은 저장소 루트의 `icon.ico`(UBC E-VCR)를 씁니다.
 화면 상단·브라우저 탭 아이콘은 `static/icon.png`·`static/favicon.ico`입니다.
 
+### 설치형 (`Play-Recoder-Setup-v<버전>.exe`, 현장 표준)
+- `Play-Recoder-windows.spec` — PyInstaller **onedir** 설정 (`dist/Play-Recoder/Play-Recoder.exe`
+  최상위 + `_internal/`)
+- `installer/Play-Recoder.iss` — Inno Setup 6 스크립트 (`%LOCALAPPDATA%\Play-Recoder`, 권한 불필요,
+  바탕화면·시작 메뉴 아이콘 선택, 사용자 데이터 보존 업그레이드·제거)
+- `installer/build_installer.py` — 빌드·점검 스크립트
+  ```
+  python installer/build_installer.py --check   # 어느 OS 에서나 구조 점검
+  pip install pyinstaller                        # Windows 빌드 PC + Inno Setup 6
+  python installer/build_installer.py            # dist/Play-Recoder-Setup-v<버전>.exe
+  ```
+- GitHub Actions: `.github/workflows/build-windows-installer.yml` 을 GitHub 웹에서 새 파일로
+  올리세요(자동 커밋 토큰에 workflows 권한이 없어 같은 내용을 `drafts/build-windows-installer.yml` 에 둠).
+  기존 `.github/workflows/build-windows.yml`(단일 `.exe` + `Play-Recoder-windows.zip`)은 그대로 병행합니다.
+- 설치 위치·데이터 보존·업데이트 규칙은 **[docs/WINDOWS_INSTALLER.md](docs/WINDOWS_INSTALLER.md)**.
+
+### 포터블 단일 exe (병행)
 ```
 pip install pyinstaller
 pyinstaller --onefile --name Play-Recoder --icon icon.ico --add-data "static;static" server.py
@@ -359,6 +382,8 @@ ffmpeg.exe와 rclone.exe를 exe 옆에 같이 배포하면 됩니다.
 - `static/index.html` — 화면 (재생/녹화/하이퍼덱/설정 탭, VCR 조작부)
 - `tests/test_server.py` — 자동 시험
 - `Play-Recoder-mac.spec`, `scripts/build_macos.sh`, `.github/workflows/build-macos.yml`, `drafts/build-macos.yml` — macOS 빌드
+- `Play-Recoder-windows.spec`, `installer/Play-Recoder.iss`, `installer/build_installer.py`, `drafts/build-windows-installer.yml` — Windows 설치형 빌드
+- `docs/WINDOWS_INSTALLER.md` — Windows 설치형(설치 경로·데이터 보존·업데이트)
 - `docs/MACOS_SETUP.md` — 맥 설치·UltraStudio 4K Mini/1포트 장치 안내
 - `docs/STABILITY_CHECKLIST_V227.md` — v2.2.7 안정성 수정 자동 검증 결과와 Windows·macOS 실기 수동 검증 체크리스트
 - 실행 중 생기는 것: `settings.json`, `playlists/`, `uploads/`, `recordings/` (맥 .app 은 `~/Library/Application Support/Play-Recoder`)

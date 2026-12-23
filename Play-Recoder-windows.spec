@@ -1,0 +1,76 @@
+# -*- mode: python ; coding: utf-8 -*-
+"""Play-Recoder — Windows 설치형(onedir) 빌드 설정
+
+  installer/build_installer.py 또는 .github/workflows/build-windows-installer.yml 이
+  이 파일로 빌드합니다.
+    python -m PyInstaller --noconfirm --clean Play-Recoder-windows.spec
+
+  · onedir(COLLECT) 로 만든다 → dist/Play-Recoder/Play-Recoder.exe 가 최상위에
+    바로 놓이고, 내부 라이브러리는 dist/Play-Recoder/_internal/ 에 들어간다.
+    Inno Setup 설치형(installer/Play-Recoder.iss)이 이 폴더를 그대로 묶는다.
+  · server.py 는 표준 라이브러리만 쓰는 단일 파일 + static/index.html 이다.
+  · 사용자 데이터(settings.json, playlists, recordings, uploads, logs, stream_key.txt,
+    oauth_*.json)는 묶음/dist 에 넣지 않는다 — 설치 폴더나 사용자 폴더에만 생긴다.
+  · ffmpeg.exe·ffprobe.exe 는 포함하지 않는다(기존 Windows 배포와 같음).
+    같은 폴더 또는 앱 설정의 'ffmpeg 경로'에 둔 것을 찾는다.
+"""
+
+import os
+import re
+from pathlib import Path
+
+APP_NAME = "Play-Recoder"
+PROJECT = Path(SPECPATH).resolve()
+
+# 워크플로가 넘겨 주는 버전 (v2.2.8 → 2.2.8). 없으면 server.py 의 APP_VERSION.
+_src = (PROJECT / "server.py").read_text(encoding="utf-8")
+_m = re.search(r'APP_VERSION = os\.environ\.get\("PLAYRECODER_VERSION", "([^"]+)"\)', _src)
+APP_VERSION = (os.environ.get("PLAYRECODER_VERSION") or (_m.group(1) if _m else "0.0.0")).lstrip("v")
+
+datas = []
+static_dir = PROJECT / "static"
+if static_dir.is_dir():
+    datas.append((str(static_dir), "static"))
+
+a = Analysis(
+    [str(PROJECT / "server.py")],
+    pathex=[str(PROJECT)],
+    binaries=[],
+    datas=datas,
+    hiddenimports=[],
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=["pytest", "tkinter"],
+    noarchive=False,
+)
+pyz = PYZ(a.pure)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    [],
+    exclude_binaries=True,          # onedir — 바깥 최상위에 Play-Recoder.exe
+    name=APP_NAME,
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    console=False,                  # 검은 콘솔 창 없이 실행(브라우저 화면이 열린다)
+    disable_windowed_traceback=False,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
+    icon=str(PROJECT / "icon.ico"),
+    version=APP_VERSION,
+)
+
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=False,
+    name=APP_NAME,
+)
