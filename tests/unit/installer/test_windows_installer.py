@@ -108,15 +108,19 @@ def test_pyinstaller_spec_is_onedir_top_level_exe():
         assert name not in s.split("Analysis(")[0].split('"""')[-1]
 
 
-def test_workflow_draft_and_workflows_untouched():
-    w = DRAFT_WORKFLOW.read_text(encoding="utf-8")
+def test_installer_workflow_present_and_existing_workflow_preserved():
+    wf = ROOT / ".github" / "workflows" / "build-windows-installer.yml"
+    # 실제 워크플로가 저장소에 올라와 있어야 한다
+    assert wf.exists()
+    w = wf.read_text(encoding="utf-8")
     for must in ("innosetup", "build_installer.py", "Play-Recoder-Setup",
                  "actions/upload-artifact", "softprops/action-gh-release",
                  "python -m pytest tests/ -q"):
         assert must in w
-    # 토큰에 workflows 권한이 없어 실제 워크플로 폴더에는 넣지 않는다(초안만)
-    assert not (ROOT / ".github" / "workflows"
-                / "build-windows-installer.yml").exists()
+    # 같은 내용의 초안도 저장소 안에 남아 있다
+    draft = DRAFT_WORKFLOW.read_text(encoding="utf-8")
+    for must in ("innosetup", "build_installer.py", "Play-Recoder-Setup"):
+        assert must in draft
     # 기존 워크플로는 단일 exe·zip 배포로 그대로 남는다
     old = (ROOT / ".github" / "workflows" / "build-windows.yml").read_text(encoding="utf-8")
     assert "--onefile" in old and "Play-Recoder-windows.zip" in old
