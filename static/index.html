@@ -4495,8 +4495,13 @@ function progCmd(action, body){
   const seq = ++progCmdSeq;
   /* 목록에 기대는 명령은 서버에 목록이 올라간 뒤에 보낸다 (안 그러면 '재생할 항목 없음') */
   const needSync = !["load", "output", "playmode"].includes(action);
-  const send = () => fetch("/api/program/" + action, { method:"POST",
+  const send = () => {
+    /* v2.3.5: 응답이 영영 안 오면 버튼이 '처리 중'에 갇히지 않게 시간 제한 */
+    const ctrl = ("AbortController" in window) ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 20000) : null;
+    return fetch("/api/program/" + action, { method:"POST",
       headers:{"Content-Type":"application/json"},
+      signal: ctrl ? ctrl.signal : undefined,
       body: JSON.stringify(body || {}) })
     .then(r => r.json())
     .then(d => {
@@ -4509,7 +4514,10 @@ function progCmd(action, body){
                                || (body && body.on))) renderProgState(d.program);
       }
       return d;
-    }).catch(() => null);
+    }).catch(() => ({ ok:false,
+      message:"서버 응답이 없습니다. 프로그램이 멈췄으면 다시 실행해 주세요." }))
+    .finally(() => { if (timer) clearTimeout(timer); });
+  };
   const promise = (needSync ? progSyncNow() : Promise.resolve(null)).then(send)
     .finally(() => { progCmdInFlight.delete(key); });
   progCmdInFlight.set(key, promise);
@@ -5182,12 +5190,16 @@ if ($("btnFfmpegPath")) $("btnFfmpegPath").onclick = async () => {
   if (d.ok) runDeviceCheck(true);
 };
 
+let pollProgramBusy = false;
 async function pollProgram(){
+  if (pollProgramBusy) return;   /* v2.3.5: 폴링이 쌓여 서버·화면을 막지 않게 */
+  pollProgramBusy = true;
   try {
     const r = await fetch("/api/program/status");
     renderProgState(await r.json());
     ensureOutputOn();
   } catch(e) {}
+  finally { pollProgramBusy = false; }
 }
 setInterval(pollProgram, 1000);
 

@@ -155,7 +155,7 @@ def is_installed_build(base=None, platform=None, frozen=None):
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.3.4")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.3.5")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -3459,7 +3459,7 @@ class ProgramPlayer:
                 total = self.item_frames(item) * std["den"] / std["num"]
                 remain = max(0.0, total - self.position * std["den"] / std["num"])
             out_st = PROGRAM_OUT.status()
-            return {
+            result = {
                 "mode": self.mode,
                 "play_mode": play_mode,
                 "ffmpeg": ffmpeg_status(),
@@ -3520,10 +3520,11 @@ class ProgramPlayer:
                                       else ""),
                 "engine": "single",
                 "epoch": self._epoch,
-                # v2.3.4: 서버 실제 상태 한 벌 (UI 표시 기준)
-                "broadcast": (broadcast_state()
-                              if "broadcast_state" in globals() else {}),
             }
+        # v2.3.5: broadcast는 PROGRAM.lock 밖에서 읽는다 (잠금 순서 역전 방지)
+        result["broadcast"] = (broadcast_state()
+                               if "broadcast_state" in globals() else {})
+        return result
 
     def meter(self):
         """PGM 오디오 레벨만 가볍게 돌려준다 (화면 미터 0.1초 폴링용).
@@ -6912,10 +6913,13 @@ class BroadcastCommandGate:
             return result
 
     def status(self):
-        with self._lock:
-            return {"seq": self._seq, "active": self._active,
-                    "busy": bool(self._active), "last": self._last,
-                    "last_ok": self._last_ok}
+        # v2.3.5: 잠금을 잡지 않는다. 상태 조회가 이 잠금을 기다리면
+        # PROGRAM.lock을 잡은 채 게이트를 기다리고, 명령 스레드는
+        # 게이트를 잡은 채 PROGRAM.lock을 기다려 교착(스탠바이 멈춤)이 된다.
+        active = self._active
+        return {"seq": self._seq, "active": active,
+                "busy": bool(active), "last": self._last,
+                "last_ok": self._last_ok}
 
 
 COMMAND_GATE = BroadcastCommandGate()
