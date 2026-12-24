@@ -25,6 +25,7 @@ import time
 import secrets
 import urllib.parse
 import urllib.request
+import traceback
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -35,6 +36,30 @@ if getattr(sys, "frozen", False):
     BASE = Path(sys.executable).resolve().parent
 else:
     BASE = Path(__file__).resolve().parent
+
+
+# --- Windows GUI(console=False) 빌드의 콘솔 창 깜빡임 방지 (v2.3.1) ---------
+# 콘솔 없는 PyInstaller 앱은 ffmpeg·ffprobe·powershell 같은 콘솔 프로그램을
+# 부를 때마다 새 검은 창이 잠깐 열린다. subprocess 에 CREATE_NO_WINDOW 를 주면
+# 창 없이 돌아간다(Windows 전용 — 다른 OS 에서는 아무것도 바꾸지 않는다).
+_CREATE_NO_WINDOW = int(getattr(subprocess, "CREATE_NO_WINDOW", 0)) if os.name == "nt" else 0
+
+
+def _hidden_subprocess_kwargs(kwargs):
+    """Windows 에서 콘솔 창이 뜨지 않게 creationflags 를 채운다 (이미 준 값은 존중)."""
+    if _CREATE_NO_WINDOW and not kwargs.get("creationflags"):
+        kwargs["creationflags"] = _CREATE_NO_WINDOW
+    return kwargs
+
+
+def _run_hidden(args, **kwargs):
+    """subprocess.run — Windows 에서는 콘솔 창 없이 실행한다."""
+    return getattr(subprocess, "run")(args, **_hidden_subprocess_kwargs(kwargs))
+
+
+def _popen_hidden(args, **kwargs):
+    """subprocess.Popen — Windows 에서는 콘솔 창 없이 실행한다."""
+    return getattr(subprocess, "Popen")(args, **_hidden_subprocess_kwargs(kwargs))
 
 
 def _resolve_static_dir():
@@ -130,7 +155,7 @@ def is_installed_build(base=None, platform=None, frozen=None):
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.3.0")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.3.1")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -324,7 +349,7 @@ def _custom_tool(name, platform=None):
 def _has_decklink_build(path):
     """그 ffmpeg에 decklink 입출력이 들어 있는지 (빠르게 -devices만 본다)."""
     try:
-        r = subprocess.run([str(path), "-hide_banner", "-devices"],
+        r = _run_hidden([str(path), "-hide_banner", "-devices"],
                            capture_output=True, text=True, timeout=10)
     except Exception:
         return False
@@ -399,6 +424,7 @@ def refresh_ffmpeg():
     try:
         _DECKLINK_DETAIL_CACHE.update(at=0.0, ffmpeg="", detail=None, note="")
         _DECKLINK_ENV.update(at=0.0, ffmpeg="", data=None)
+        _FFMPEG_VERSION_CACHE.update(ffmpeg="", version="OK")
     except Exception:
         pass
     return FFMPEG, FFPROBE
@@ -520,7 +546,7 @@ def _ffprobe_json(args, timeout=30):
     그래서 인코딩을 항상 UTF-8로 고정한다.
     """
     try:
-        out = subprocess.run(
+        out = _run_hidden(
             [FFPROBE, *args], capture_output=True,
             encoding="utf-8", errors="replace", timeout=timeout)
         return json.loads((out.stdout or "").strip() or "{}")
@@ -623,7 +649,7 @@ def make_thumbnail(path):
         return None
     for at in (1.0, 0.0):
         try:
-            r = subprocess.run(thumbnail_cmd(p, at), capture_output=True,
+            r = _run_hidden(thumbnail_cmd(p, at), capture_output=True,
                                timeout=20)
         except Exception:
             return None
@@ -724,15 +750,28 @@ def explore_folder(folder=""):
     return {"folder": str(p), "parent": parent, "dirs": dirs, "files": files,
             "shortcuts": explorer_shortcuts()}
 
+_FFMPEG_VERSION_CACHE = {"ffmpeg": "", "version": "OK"}
+
+
 def ffmpeg_version_text():
-    """ffmpeg 첫 줄(버전·빌드). 장치 점검에 그대로 보여 준다."""
+    """ffmpeg 첫 줄(버전·빌드). 장치 점검에 그대로 보여 준다.
+
+    v2.3.1: 같은 ffmpeg 경로면 한 번만 조사해 캐시한다. 상태 조회가 반복될
+    때마다 ffmpeg -version 을 새로 띄워 콘솔 창이 깜빡이던 문제를 막는다.
+    (refresh_ffmpeg() 가 경로를 다시 찾을 때 함께 비운다.)
+    """
+    cache = _FFMPEG_VERSION_CACHE
+    if cache.get("ffmpeg") == FFMPEG and cache.get("version") != "OK":
+        return cache["version"]
     try:
-        r = subprocess.run([FFMPEG, "-hide_banner", "-version"],
-                           capture_output=True, text=True, timeout=20)
+        r = _run_hidden([FFMPEG, "-hide_banner", "-version"],
+                        capture_output=True, text=True, timeout=20)
         lines = (r.stdout or "").splitlines()
-        return lines[0].strip() if lines else ""
+        text = lines[0].strip() if lines else ""
     except Exception as e:
-        return f"확인 실패: {e}"
+        text = f"확인 실패: {e}"
+    cache.update(ffmpeg=FFMPEG, version=text)
+    return text
 
 
 _decklink_in_cache = None
@@ -743,7 +782,7 @@ def decklink_input_supported():
     global _decklink_in_cache
     if _decklink_in_cache is None:
         try:
-            r = subprocess.run([FFMPEG, "-hide_banner", "-devices"],
+            r = _run_hidden([FFMPEG, "-hide_banner", "-devices"],
                                capture_output=True, text=True, timeout=20)
             text = (r.stdout or "") + (r.stderr or "")
             _decklink_in_cache = bool(re.search(r"^\s*\S+\s+decklink\s", text, re.M))
@@ -873,7 +912,7 @@ def _decklink_detail_item(name, can_in, can_out):
 def _ffmpeg_text(args, timeout=20):
     """ffmpeg를 짧게 돌려 stdout+stderr를 돌려준다. 실패하면 빈 문자열."""
     try:
-        r = subprocess.run([FFMPEG, "-hide_banner", *args],
+        r = _run_hidden([FFMPEG, "-hide_banner", *args],
                            capture_output=True, text=True, timeout=timeout)
         return (r.stdout or "") + (r.stderr or "")
     except Exception:
@@ -882,6 +921,10 @@ def _ffmpeg_text(args, timeout=20):
 
 _DECKLINK_DETAIL_CACHE = {"at": 0.0, "ffmpeg": "", "detail": None, "note": ""}
 DECKLINK_DETAIL_TTL = 15.0
+# v2.3.1: 장치가 하나도 없거나 ffmpeg 에 DeckLink 지원이 없으면 5분 동안은
+# 다시 조사하지 않는다. (없는 SDI 카드를 몇 초마다 다시 찾아 ffmpeg 를 띄우며
+# 콘솔 창이 깜박이던 문제) — [장치 다시 찾기]/?refresh=1 이면 즉시 다시 본다.
+DECKLINK_EMPTY_TTL = 300.0
 
 
 def decklink_devices_detail(force=False):
@@ -897,7 +940,8 @@ def decklink_devices_detail(force=False):
     cache = _DECKLINK_DETAIL_CACHE
     if (not force and cache["detail"] is not None
             and cache["ffmpeg"] == FFMPEG
-            and now - cache["at"] < DECKLINK_DETAIL_TTL):
+            and now - cache["at"] < (DECKLINK_DETAIL_TTL if cache["detail"]
+                                      else DECKLINK_EMPTY_TTL)):
         return [dict(d) for d in cache["detail"]], cache["note"]
     sources_text = _ffmpeg_text(["-sources", "decklink"])
     sinks_text = _ffmpeg_text(["-sinks", "decklink"])
@@ -967,9 +1011,21 @@ def decklink_environment(force=False):
     """
     now = time.time()
     cache = _DECKLINK_ENV
-    if (not force and cache["data"] is not None and cache["ffmpeg"] == FFMPEG
-            and now - cache["at"] < _DECKLINK_ENV_TTL):
-        return dict(cache["data"])
+    cached_data = cache["data"]
+    ttl = (_DECKLINK_ENV_TTL if (cached_data or {}).get("state") == "ready"
+           else DECKLINK_EMPTY_TTL)
+    if (not force and cached_data is not None and cache["ffmpeg"] == FFMPEG
+            and now - cache["at"] < ttl):
+        return dict(cached_data)
+    if force:
+        # 사용자가 [장치 다시 찾기]를 눌렀다 — SDI 자동 재연결도 다시 시도하게 둔다
+        try:
+            _po = globals().get("PROGRAM_OUTPUTS")
+            if _po is not None:
+                _po.reset_auto_retry()
+        except Exception:
+            pass
+    prev_state = (cached_data or {}).get("state")
     detail, note = decklink_devices_detail(force=force)
     in_ok = bool(decklink_input_supported())
     out_ok = bool(decklink_output_available())
@@ -1010,6 +1066,12 @@ def decklink_environment(force=False):
         "checked_at": now, "platform": sys.platform,
     }
     cache.update(at=now, ffmpeg=FFMPEG, data=data)
+    if state != prev_state:
+        # SDI 상태가 바뀔 때만 한 번 기록한다(없는 카드를 몇 초마다 다시 찾지 않는다)
+        try:
+            log_event("decklink", f"SDI 상태: {state} — {message}")
+        except Exception:
+            pass
     return dict(data)
 
 
@@ -1171,7 +1233,7 @@ def decklink_output_available():
     global _decklink_out_cache
     if _decklink_out_cache is None:
         try:
-            r = subprocess.run([FFMPEG, "-hide_banner", "-muxers"],
+            r = _run_hidden([FFMPEG, "-hide_banner", "-muxers"],
                                capture_output=True, text=True, timeout=20)
             _decklink_out_cache = bool(
                 re.search(r"^\s*\S+\s+decklink\s", r.stdout, re.M))
@@ -1188,7 +1250,7 @@ def ndi_available():
     global _ndi_cache
     if _ndi_cache is None:
         try:
-            r = subprocess.run([FFMPEG, "-hide_banner", "-formats"],
+            r = _run_hidden([FFMPEG, "-hide_banner", "-formats"],
                                capture_output=True, text=True, timeout=20)
             _ndi_cache = "libndi_newtek" in (r.stdout + r.stderr)
         except Exception:
@@ -1205,7 +1267,7 @@ def list_ndi_sources():
     if not ndi_available():
         return [], NDI_UNAVAILABLE_MSG
     try:
-        r = subprocess.run(
+        r = _run_hidden(
             [FFMPEG, "-hide_banner", "-f", "libndi_newtek",
              "-find_sources", "1", "-i", "dummy"],
             capture_output=True, text=True, timeout=20)
@@ -1371,7 +1433,7 @@ def detect_gpu():
     if _gpu_cache is not None:
         return _gpu_cache
     try:
-        r = subprocess.run([FFMPEG, "-hide_banner", "-encoders"],
+        r = _run_hidden([FFMPEG, "-hide_banner", "-encoders"],
                            capture_output=True, text=True, timeout=20)
         text = r.stdout + r.stderr
     except Exception:
@@ -1381,7 +1443,7 @@ def detect_gpu():
             return False
         # 목록에 있어도 실제 GPU가 없으면 실패하므로 짧게 시험 인코딩
         try:
-            r = subprocess.run(
+            r = _run_hidden(
                 [FFMPEG, "-hide_banner", "-loglevel", "error", "-f", "lavfi",
                  "-i", "testsrc2=size=640x360:rate=30", "-t", "0.2",
                  "-c:v", enc, "-pix_fmt", "yuv420p", "-f", "null", "-"],
@@ -1891,7 +1953,7 @@ class Recorder:
         with self.io_lock:
             self.stderr_tail = []
         try:
-            proc = subprocess.Popen(
+            proc = _popen_hidden(
                 cmd, stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         except Exception as e:
@@ -2067,7 +2129,7 @@ class Recorder:
                        "-f", "mp4", str(tmp)]
                 remux_err = ""
                 try:
-                    r = subprocess.run(cmd, capture_output=True, text=True,
+                    r = _run_hidden(cmd, capture_output=True, text=True,
                                        timeout=3600)
                     remux_err = (r.stderr or "").strip()
                 except Exception as e:
@@ -2461,7 +2523,7 @@ class StreamManager:
                "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2",
                *dest]
         try:
-            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
+            proc = _popen_hidden(cmd, stdin=subprocess.PIPE,
                                     stdout=subprocess.DEVNULL,
                                     stderr=subprocess.PIPE)
         except Exception as e:
@@ -2867,7 +2929,7 @@ def program_still(which="pvw", width=960):
            "-frames:v", "1", "-vf", f"scale={width}:-2",
            "-f", "mjpeg", "-q:v", "4", "pipe:1"]
     try:
-        proc = subprocess.run(cmd, input=frame, capture_output=True,
+        proc = _run_hidden(cmd, input=frame, capture_output=True,
                               timeout=15)
         data = proc.stdout or b""
     except Exception:
@@ -3049,7 +3111,7 @@ class RawDecoder:
                 return False, f"소리 포트를 열 수 없습니다: {e}"
         cmd = self.build_cmd()
         try:
-            self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
+            self.proc = _popen_hidden(cmd, stdin=subprocess.DEVNULL,
                                         stdout=subprocess.PIPE,
                                         stderr=subprocess.PIPE)
         except Exception as e:
@@ -3267,6 +3329,7 @@ class ProgramPlayer:
         self.loop = "off"       # off / all / one
         self.alert = {}
         self._alert_seq = 0
+        self._alert_last = None     # (text, monotonic) — 같은 경고 반복 방지 (v2.3.1)
         self.std = program_standard()
         self.bus = ProgramBus()          # PGM(3번 출력)으로 나가는 프레임
         self.pvw_bus = ProgramBus()      # PVW(4번 출력)으로 나가는 프레임
@@ -3470,6 +3533,13 @@ class ProgramPlayer:
         if not text:
             return
         with self.lock:
+            # v2.3.1: 같은 경고를 10초 안에 또 보내지 않는다 — 화면 경고음(알람)이
+            # 반복해서 울리던 문제 방지
+            now = time.monotonic()
+            last = getattr(self, "_alert_last", None)
+            if last and last[0] == text and now - last[1] < 10.0:
+                return
+            self._alert_last = (text, now)
             self._alert_seq += 1
             self.alert = {"id": self._alert_seq, "text": text}
         log_event("program", "경고: " + text)
@@ -5109,6 +5179,7 @@ class ProgramOut:
         # 재연결 상태와 프레임 지연 계측 (v2.2.7 안정성: 상태 복구·성능 측정)
         self.reconnecting = False
         self.restarts = 0
+        self.auto_retry_paused = False   # v2.3.1: 자동 재연결을 멈췄는지([SDI 재검색]으로 해제)
         self._lat = {"last_ms": 0.0, "wait_avg_ms": 0.0, "write_avg_ms": 0.0,
                      "latency_avg_ms": 0.0, "latency_max_ms": 0.0, "samples": 0}
 
@@ -5153,6 +5224,7 @@ class ProgramOut:
 
     def _start(self, device=None, std=None):
         self.stop()
+        self.auto_retry_paused = False
         if device is None:
             device = load_settings().get(self.port_key, "")
         self.device = device or "__test__"
@@ -5167,7 +5239,7 @@ class ProgramOut:
             return False, self.error
         cmd = self.build_cmd(self.device)
         try:
-            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
+            proc = _popen_hidden(cmd, stdin=subprocess.PIPE,
                                     stdout=subprocess.DEVNULL,
                                     stderr=subprocess.PIPE)
         except Exception as e:
@@ -5381,6 +5453,7 @@ class ProgramOut:
                     "hardware": mode == "hardware",
                     "preview": mode == "preview",
                     "reconnecting": bool(self.reconnecting),
+                    "auto_retry_paused": bool(getattr(self, "auto_retry_paused", False)),
                     "restarts": int(self.restarts),
                     "written": self.written,
                     "dropped": self.dropped,
@@ -5477,7 +5550,7 @@ def ffmpeg_encoder_names():
     global _ENCODER_NAMES
     if _ENCODER_NAMES is None:
         try:
-            r = subprocess.run([FFMPEG, "-hide_banner", "-encoders"],
+            r = _run_hidden([FFMPEG, "-hide_banner", "-encoders"],
                                capture_output=True, text=True, timeout=20)
             text = (r.stdout or "") + (r.stderr or "")
         except Exception:
@@ -5521,7 +5594,7 @@ def preview_encoder_args():
             args = ["-c:v", enc]
         # 장치가 없거나 드라이버 초기화가 실패하면 다음 인코더로 넘어간다.
         try:
-            probe = subprocess.run(
+            probe = _run_hidden(
                 [FFMPEG, "-hide_banner", "-loglevel", "error",
                  "-f", "lavfi", "-i", "color=c=black:s=64x64:r=1",
                  "-frames:v", "1", *args, "-f", "null", "-"],
@@ -5660,7 +5733,7 @@ class ProgramFeed:
             cmd += ["-map", "0:v:0", "-an", "-q:v", "6", "-r", "10",
                     "-f", "mjpeg", "pipe:1"]
         try:
-            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
+            proc = _popen_hidden(cmd, stdin=subprocess.PIPE,
                                     stdout=subprocess.PIPE,
                                     stderr=subprocess.PIPE)
         except Exception as e:
@@ -6067,7 +6140,7 @@ class MonitorOut:
             return False, self.error
         cmd = self.build_cmd(self.device)
         try:
-            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
+            proc = _popen_hidden(cmd, stdin=subprocess.PIPE,
                                     stdout=subprocess.DEVNULL,
                                     stderr=subprocess.PIPE)
         except Exception as e:
@@ -6432,7 +6505,7 @@ class PassthroughOut:
             return True, "패스스루 출력 중입니다."
         self.stop()
         try:
-            proc = subprocess.Popen(self.build_cmd(input_device, output_device),
+            proc = _popen_hidden(self.build_cmd(input_device, output_device),
                                     stdin=subprocess.DEVNULL,
                                     stdout=subprocess.DEVNULL,
                                     stderr=subprocess.PIPE)
@@ -6481,6 +6554,19 @@ class PassthroughOut:
                 "error": self.error}
 
 
+# SDI 자동 재연결 정책 (v2.3.1)
+WATCHDOG_TICK = 0.3
+WATCHDOG_STABLE_SECONDS = 10.0
+WATCHDOG_MAX_BACKOFF = 30.0
+WATCHDOG_MAX_FAILS = 5      # 연속 실패가 이만큼이면 자동 재시도를 멈춘다
+
+
+def _is_hardware_output_device(device):
+    """실제 SDI 하드웨어 출력인가 (화면 미리보기 __test__·파일 기록은 아니다)."""
+    d = str(device or "")
+    return bool(d) and d != "__test__" and not d.startswith("file:")
+
+
 class ProgramOutputs:
     """PGM(1번)·패스스루(3번) 송출과 미리보기를 한 곳에서 관리한다. 4번은 예비."""
 
@@ -6496,68 +6582,100 @@ class ProgramOutputs:
                                               daemon=True)
             self._watchdog.start()
 
-    def _watch_loop(self):
-        """SDI 출력이 끊기면(장비 연결 해제 등) 스스로 다시 연결한다.
+    def reset_auto_retry(self, outs=None):
+        """[SDI 재검색]·송출 켜기 때: 멈췄던 자동 재연결을 다시 시도하게 한다."""
+        for out in (tuple(outs) if outs is not None else (PROGRAM_OUT, PVW_OUT)):
+            try:
+                out.auto_retry_paused = False
+            except Exception:
+                pass
 
-        - PGM·PVW 출력을 모두 감시한다.
-        - 끊기면 화면에 한 번 알리고, 0.5초→1→2→4→최대 5초 간격으로 계속 재시도한다
-          (예전에는 0.3초 간격 5번 시도 뒤 영영 포기해, 장치를 다시 꽂아도 복구되지 않았다).
-        - 다시 켜지면 상태를 되돌리고 "다시 연결" 알림을 띄운다.
+    def _watch_once(self, outs, state, now=None, wall=None):
+        """감시 한 바퀴(스레드·시험 공용). 끊긴 하드웨어 SDI 출력만 다시 연결한다.
+
+        v2.3.1:
+        - __test__(화면 미리보기)·file: 출력은 SDI 가 아니므로 감시하지 않는다.
+          (SDI 카드 없는 PC 에서 null 출력이 끊길 때마다 ffmpeg 를 다시 띄워
+           콘솔 창이 깜박이고 'SDI 출력이 끊겼습니다' 알람이 반복되던 원인)
+        - 실패할수록 0.5→1→2→4→8→16→30초로 벌리고, 5번 연속 실패하면 자동 재시도를
+          멈춘다. 사용자가 [SDI 재검색]·송출 켜기를 누르면 다시 시작한다.
+        - 경고는 끊김 에피소드당 한 번만 보낸다(같은 알람 반복 방지).
         """
-        outs = (PROGRAM_OUT, PVW_OUT)
-        state = {out.label: {"fails": 0, "next": 0.0, "alerted": False} for out in outs}
-        while True:
-            time.sleep(0.3)
-            now = time.monotonic()
-            for out in outs:
-                st = state[out.label]
-                try:
-                    want = bool(getattr(out, "device", "") and out.was_running)
-                    if not want or getattr(out, "_starting", False):
-                        if not want:
-                            st.update(fails=0, next=0.0, alerted=False)
-                            out.reconnecting = False
-                        continue
-                    if out.running:
-                        if out.reconnecting:
-                            out.reconnecting = False
-                            st.update(fails=0, next=0.0, alerted=False)
-                            PROGRAM._set_alert(
-                                f"{out.label} SDI 출력이 다시 연결되었습니다 "
-                                f"(재연결 {out.restarts}번째).")
-                        else:
-                            # 10초 넘게 안정적으로 돌고 있으면 실패 횟수를 되돌린다
-                            try:
-                                stable = time.time() - out.started_at > 10
-                            except Exception:
-                                stable = False
-                            if stable:
-                                st["fails"] = 0
-                        continue
-                    # 출력 프로세스가 끊겼다
-                    if not out.reconnecting:
-                        out.reconnecting = True
-                        st["next"] = 0.0
-                    if now < st["next"]:
-                        continue
-                    if not st["alerted"]:
-                        st["alerted"] = True
-                        PROGRAM._set_alert(
-                            f"{out.label} SDI 출력 연결이 끊겼습니다. 장치·케이블을 확인하세요. "
-                            "자동으로 다시 연결합니다.")
-                    ok, msg = out.start(out.device)
-                    if ok:
-                        out.restarts += 1
-                        out.reconnecting = False
+        now = time.monotonic() if now is None else now
+        wall = time.time() if wall is None else wall
+        for out in outs:
+            st = state.setdefault(out.label, {"fails": 0, "next": 0.0,
+                                              "alerted": False, "paused": False})
+            try:
+                if getattr(out, "_starting", False):
+                    continue
+                if (not getattr(out, "was_running", False)
+                        or not _is_hardware_output_device(getattr(out, "device", ""))):
+                    # 사용자가 꺼거나 SDI 하드웨어가 아닌 출력(미리보기) → 감시 대상 아님
+                    st.update(fails=0, next=0.0, alerted=False, paused=False)
+                    out.reconnecting = False
+                    continue
+                if getattr(out, "auto_retry_paused", False):
+                    st["paused"] = True
+                    out.reconnecting = False
+                    continue
+                if st.get("paused"):
+                    # 사용자가 [SDI 재검색] 등으로 다시 시도하라고 했다
+                    # (알림 여부 alerted 는 그대로 둔다 — 같은 끊김으로 또 알리지 않는다)
+                    st.update(fails=0, next=0.0, paused=False)
+                if out.running:
+                    out.reconnecting = False
+                    started = float(getattr(out, "started_at", 0.0) or 0.0)
+                    if started and wall - started > WATCHDOG_STABLE_SECONDS:
+                        # 10초 넘게 안정적이면 에피소드 종료 → 다음 끊김은 다시 알린다
                         st.update(fails=0, next=0.0, alerted=False)
-                        PROGRAM._set_alert(
-                            f"{out.label} SDI 출력이 끊겨 다시 켰습니다 "
-                            f"(재연결 {out.restarts}번째).")
+                    continue
+                # 출력 프로세스가 끊겼다
+                if not out.reconnecting:
+                    out.reconnecting = True
+                    st["next"] = 0.0
+                if now < st["next"]:
+                    continue
+                if not st["alerted"]:
+                    st["alerted"] = True      # 알림은 끊김 에피소드에 한 번만
+                    PROGRAM._set_alert(
+                        f"{out.label} SDI 출력 연결이 끊겼습니다. 장치·케이블을 확인하세요. "
+                        "자동으로 다시 연결합니다.")
+                ok, msg = out.start(out.device)
+                if ok:
+                    out.restarts += 1
+                    out.reconnecting = False
+                    st.update(fails=0, next=0.0)
+                else:
+                    st["fails"] += 1
+                    if st["fails"] >= WATCHDOG_MAX_FAILS:
+                        # 계속 실패하면 조용히 멈춘다(콘솔 창·재시도 폭주 방지)
+                        out.auto_retry_paused = True
+                        out.reconnecting = False
+                        st["paused"] = True
+                        st["next"] = 0.0
+                        try:
+                            log_event("program",
+                                      f"{out.label} SDI 자동 재연결을 {st['fails']}번 "
+                                      "실패해 멈췄습니다. 장치를 확인하고 "
+                                      "[장치 다시 찾기]를 눌러 주세요.")
+                        except Exception:
+                            pass
                     else:
-                        st["fails"] += 1
-                        st["next"] = now + min(5.0, 0.5 * (2 ** min(st["fails"] - 1, 4)))
-                except Exception:
-                    pass
+                        st["next"] = now + min(
+                            WATCHDOG_MAX_BACKOFF,
+                            0.5 * (2 ** min(st["fails"] - 1, 6)))
+            except Exception:
+                pass
+        return state
+
+    def _watch_loop(self, outs=None):
+        """SDI 출력이 끊기면(장비 연결 해제 등) 스스로 다시 연결한다."""
+        outs = tuple(outs) if outs is not None else (PROGRAM_OUT, PVW_OUT)
+        state = {}
+        while True:
+            time.sleep(WATCHDOG_TICK)
+            self._watch_once(outs, state)
 
     def status(self):
         return {"program": PROGRAM.status(), "out": PROGRAM_OUT.status(),
@@ -6697,6 +6815,9 @@ def program_onair(on=True):
     SDI로는 내보내지 않는다. 패스스루는 2번 하이퍼덱 입력을 그대로 3번으로 낸다.
     """
     if on:
+        _reset_retry = getattr(PROGRAM_OUTPUTS, "reset_auto_retry", None)
+        if callable(_reset_retry):
+            _reset_retry()             # 송출 켜기 = SDI 다시 시도
         PROGRAM_OUTPUTS.ensure_watchdog()
         settings = load_settings()
         pgm_dev = role_device(settings, "pgm_out") or settings.get("port_play_out", "")
@@ -7180,7 +7301,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": "파일을 찾을 수 없습니다."}, 404)
             return
         st = load_settings()
-        proc = subprocess.Popen(stream_cmd(path, start, st["resolution"], st["gpu"], end=end),
+        proc = _popen_hidden(stream_cmd(path, start, st["resolution"], st["gpu"], end=end),
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         try:
             self.send_response(200)
@@ -7361,7 +7482,7 @@ class Handler(BaseHTTPRequestHandler):
                "-f", "mp4",
                "-movflags", "frag_keyframe+empty_moov+default_base_moof+faststart",
                "pipe:1"]
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
+        proc = _popen_hidden(cmd, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL)
         try:
             self.send_response(200)
@@ -8189,7 +8310,7 @@ def ensure_desktop_shortcut(target=None, desktop=None, marker=None,
            shortcut_powershell_script(shortcut, target)]
     try:
         if runner is None:
-            result = subprocess.run(cmd, capture_output=True, text=True,
+            result = _run_hidden(cmd, capture_output=True, text=True,
                                     timeout=15)
         else:
             result = runner(cmd)
@@ -8207,7 +8328,7 @@ def _os_open_url(url):
         os.startfile(url)  # noqa: S606 - 기본 브라우저로 주소 열기
         return True
     opener = "open" if sys.platform == "darwin" else "xdg-open"
-    subprocess.Popen([opener, url], stdout=subprocess.DEVNULL,
+    _popen_hidden([opener, url], stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL)
     return True
 
@@ -8290,20 +8411,66 @@ def self_check_info():
     return info
 
 
+def _startup_log_stream():
+    """콘솔 없는 빌드(console=False)에서 print·오류 출력이 사라지지 않게 로그 파일로 보낸다."""
+    try:
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        return open(LOG_FILE, "a", encoding="utf-8", buffering=1)
+    except Exception:
+        try:
+            return open(os.devnull, "w", encoding="utf-8")
+        except Exception:
+            return None
+
+
+def _install_crash_logging():
+    """처리되지 않은 예외(메인·스레드)를 logs/play-recoder.log 에 남긴다 (v2.3.1).
+
+    console=False 빌드는 창 없이 조용히 죽어 원인을 볼 수 없었다 → 파일에 남긴다.
+    """
+    def _hook(exc_type, exc, tb):
+        try:
+            log_event("crash", "".join(traceback.format_exception(exc_type, exc, tb)))
+        except Exception:
+            pass
+    try:
+        sys.excepthook = _hook
+    except Exception:
+        pass
+    try:
+        def _thread_hook(args):
+            try:
+                log_event("crash", "스레드 " + str(getattr(args, "thread", "")) + ": "
+                          + "".join(traceback.format_exception(
+                              args.exc_type, args.exc_value, args.exc_traceback)))
+            except Exception:
+                pass
+        threading.excepthook = _thread_hook
+    except Exception:
+        pass
+
+
 def main():
     global SERVER
     # PyInstaller 창 모드(console=False)에서는 sys.stdout/stderr 가 None 일 수 있다.
-    if sys.stdout is None:
-        try:
-            sys.stdout = open(os.devnull, "w", encoding="utf-8")
-        except Exception:
-            pass
-    if sys.stderr is None:
-        try:
-            sys.stderr = open(os.devnull, "w", encoding="utf-8")
-        except Exception:
-            pass
-    broadcast_os()  # Broadcast OS Core 초기화 (실패해도 기존 기동은 계속)
+    # v2.3.1: 버리지 않고 logs/play-recoder.log 로 보내 기동 오류를 남긴다.
+    if sys.stdout is None or sys.stderr is None:
+        stream = _startup_log_stream()
+        if sys.stdout is None and stream is not None:
+            sys.stdout = stream
+        if sys.stderr is None and stream is not None:
+            sys.stderr = stream
+    _install_crash_logging()
+    try:
+        log_event("startup", f"Play-Recoder v{APP_VERSION} 시작 (pid={os.getpid()}, "
+                             f"frozen={bool(getattr(sys, 'frozen', False))}, "
+                             f"platform={sys.platform}, base={BASE}, static={STATIC})")
+    except Exception:
+        pass
+    try:
+        broadcast_os()  # Broadcast OS Core 초기화 (실패해도 기존 기동은 계속)
+    except Exception as e:
+        log_event("startup", f"Broadcast OS Core 초기화 실패(기동은 계속): {e}")
     if "--version" in sys.argv:
         print(f"Play-Recoder {APP_VERSION}")
         return
@@ -8601,7 +8768,7 @@ class Uploader:
             if (APP_DATA / ("rclone.exe" if os.name == "nt" else "rclone")).exists() else None)
         if rclone:
             try:
-                r = subprocess.run([rclone, "copy", path, dest, "--progress=false"],
+                r = _run_hidden([rclone, "copy", path, dest, "--progress=false"],
                                    capture_output=True, text=True, timeout=3600)
                 if r.returncode == 0:
                     return True, ""
@@ -8668,7 +8835,7 @@ class Outputter:
         self.stop(kind)
         cmd = self._cmd(device, source_kind, path, start, record_device)
         try:
-            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
+            proc = _popen_hidden(cmd, stdin=subprocess.PIPE,
                                     stdout=subprocess.DEVNULL,
                                     stderr=subprocess.PIPE, text=True)
         except Exception as e:
@@ -9351,7 +9518,7 @@ class HyperDeckManager:
                "-movflags", "+faststart",
                "-progress", "pipe:1", "-nostats", str(dest)]
         self._update_job(job, phase="H.264 변환 중", progress=0)
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
+        proc = _popen_hidden(cmd, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True)
         tail = []
         def _drain_err():
@@ -10889,7 +11056,8 @@ Log "relaunch started=$started"
         devnull = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
                    "stderr": subprocess.DEVNULL}
         if os.name == "nt":
-            flags = (getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
+            # v2.3.1: CREATE_NEW_CONSOLE 은 검은 창이 잠깐 뜬다 → CREATE_NO_WINDOW
+            flags = (getattr(subprocess, "CREATE_NO_WINDOW", 0)
                      | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
             attempts = [
                 (["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
@@ -10905,7 +11073,7 @@ Log "relaunch started=$started"
         last = None
         for cmd, extra in attempts:
             try:
-                subprocess.Popen(cmd, cwd=str(self.base), **devnull, **extra)
+                _popen_hidden(cmd, cwd=str(self.base), **devnull, **extra)
                 return True, ""
             except Exception as e:
                 last = e

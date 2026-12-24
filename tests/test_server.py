@@ -842,9 +842,9 @@ def _index_html():
     return (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
 
 
-def test_app_version_is_2_3_0():
-    assert server.APP_VERSION == "2.3.0"
-    assert 'PLAYRECODER_VERSION", "2.3.0"' in (
+def test_app_version_is_2_3_1():
+    assert server.APP_VERSION == "2.3.1"
+    assert 'PLAYRECODER_VERSION", "2.3.1"' in (
         Path(server.BASE) / "server.py").read_text(encoding="utf-8")
 
 
@@ -1547,6 +1547,7 @@ def _program_reset():
         server.PROGRAM.pgm_peak_db = [-60.0, -60.0]
         server.PROGRAM.rec_peak_db = [-60.0, -60.0]
     server.PROGRAM.alert = {}
+    server.PROGRAM._alert_last = None
     server.PROGRAM_OUT.was_running = False
     server.PVW_OUT.was_running = False
 
@@ -1706,24 +1707,41 @@ def test_v190_program_pause_holds_frame_and_stop_is_black():
 
 
 def test_v190_program_watchdog_restarts_output_and_alerts():
-    """출력 프로세스가 죽으면 워치독이 다시 켜고 화면에 알린다."""
+    """SDI 하드웨어 출력이 죽으면 워치독이 다시 켜고 화면에 알린다 (v2.3.1: 한 번만)."""
     _program_reset()
-    ok, msg = server.PROGRAM_OUT.start("__test__")
-    assert ok, msg
-    server.PROGRAM_OUT.was_running = True
-    server.PROGRAM_OUTPUTS.ensure_watchdog()
-    server.PROGRAM.start_clock()
+    server.PROGRAM._alert_last = None
+
+    class FakeHardwareOut:
+        label = "PGM"
+        device = "DeckLink Duo 2 (1)"
+        was_running = True
+        running = False
+        reconnecting = False
+        restarts = 0
+        started_at = 0.0
+        _starting = False
+        auto_retry_paused = False
+        calls = 0
+
+        def start(self, device=None):
+            self.calls += 1
+            self.running = True
+            self.started_at = time.time()
+            return True, "ok"
+
+    out = FakeHardwareOut()
     before = server.PROGRAM.alert.get("id", 0)
-    server.PROGRAM_OUT.proc.kill()
-    end = time.time() + 8
-    while time.time() < end:
-        if server.PROGRAM_OUT.running and server.PROGRAM.alert.get("id", 0) > before:
-            break
-        time.sleep(0.2)
-    assert server.PROGRAM_OUT.running, "출력이 다시 켜지지 않았다"
+    server.PROGRAM_OUTPUTS._watch_once([out], {})
+    assert out.restarts == 1 and out.running and not out.reconnecting, "출력이 다시 켜지지 않았다"
     assert server.PROGRAM.alert.get("id", 0) > before
-    assert "다시 켰" in server.PROGRAM.alert["text"] or "끊" in server.PROGRAM.alert["text"]
+    assert "끊" in server.PROGRAM.alert["text"]
+    # 다시 켜진 뒤 또 죽어도 같은 끊김 에피소드에서는 알림을 반복하지 않는다
+    out.running = False
+    server.PROGRAM_OUTPUTS._watch_once([out], {"PGM": {"fails": 0, "next": 0.0,
+                                                      "alerted": True, "paused": False}})
+    assert out.calls == 2 and server.PROGRAM.alert.get("id", 0) == before + 1
     _program_reset()
+    server.PROGRAM._alert_last = None
 
 
 def test_v190_preview_client_does_not_affect_program_out():

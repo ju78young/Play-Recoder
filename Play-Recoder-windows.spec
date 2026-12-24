@@ -17,6 +17,7 @@
 
 import os
 import re
+import sys
 from pathlib import Path
 
 APP_NAME = "Play-Recoder"
@@ -60,12 +61,20 @@ static_dir = PROJECT / "static"
 if static_dir.is_dir():
     datas.append((str(static_dir), "static"))
 
+# v2.3.1: app/ 패키지(Broadcast OS Core·Playback·Media·Output·Preview)를
+# 통째로 번들에 넣는다. server.py → app.bootstrap 정적 import 외에 동적 import 가
+# 생겨도 ModuleNotFoundError 없이 켜지게 한다.
+if str(PROJECT) not in sys.path:
+    sys.path.insert(0, str(PROJECT))
+from PyInstaller.utils.hooks import collect_submodules  # noqa: E402
+hiddenimports = collect_submodules("app")
+
 a = Analysis(
     [str(PROJECT / "server.py")],
     pathex=[str(PROJECT)],
     binaries=[],
     datas=datas,
-    hiddenimports=[],
+    hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

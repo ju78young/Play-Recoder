@@ -197,10 +197,13 @@ class ResourceManager:
         if not exe:
             return None
         try:
+            # v2.3.1: Windows GUI(console=False) 빌드에서 nvidia-smi 콘솔 창이 깜박이지 않게
+            flags = int(getattr(subprocess, "CREATE_NO_WINDOW", 0)) if os.name == "nt" else 0
+            extra = {"creationflags": flags} if flags else {}
             out = subprocess.run(
                 [exe, "--query-gpu=name,utilization.gpu,memory.used,memory.total",
                  "--format=csv,noheader,nounits"],
-                capture_output=True, text=True, timeout=1.5,
+                capture_output=True, text=True, timeout=1.5, **extra,
             )
             line = (out.stdout or "").strip().splitlines()
             if not line:
