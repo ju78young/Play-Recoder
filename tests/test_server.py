@@ -842,9 +842,9 @@ def _index_html():
     return (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
 
 
-def test_app_version_is_2_3_1():
-    assert server.APP_VERSION == "2.3.1"
-    assert 'PLAYRECODER_VERSION", "2.3.1"' in (
+def test_app_version_is_2_3_2():
+    assert server.APP_VERSION == "2.3.2"
+    assert 'PLAYRECODER_VERSION", "2.3.2"' in (
         Path(server.BASE) / "server.py").read_text(encoding="utf-8")
 
 
@@ -3900,6 +3900,79 @@ def test_v204_take_keeps_first_audio_frame_in_output():
             assert prog.current == 1 and prog.mode == "play"
     finally:
         # 시험용 버스로 바꾼 것을 되돌린다 (전역 PROGRAM_OUT·PROGRAM_FEED 가 원래 버스를 본다)
+        prog.bus, prog.pvw_bus = old_bus, old_pvw_bus
+        _program_reset()
+
+
+def test_v232_direct_play_audio_waits_for_first_frame():
+    """바로 재생(정지→재생)에서 첫 프레임이 늦게 와도 소리가 앞서지 않는다.
+
+    예전에는 디코더의 첫 프레임이 오기 전 틱에서도 소리를 꺼내 썼다. 소리는
+    영상보다 먼저 도착하므로, 첫 프레임이 늦은 틱 수만큼 소리가 화면보다 앞서
+    영구히 어긋났다 (미리보기 실측: 오디오가 영상보다 -33ms = 한 프레임 먼저).
+    첫 프레임이 나온 틱과 디코더 소리 첫 샘플이 나온 틱이 같아야 한다.
+    """
+    import struct
+
+    class _SlowStartDec:
+        eof = False
+        error = ""
+
+        def __init__(self, delay):
+            self.delay = delay
+            self.audio_pos = 0
+
+        def take_frame(self, timeout=0.02):
+            if self.delay > 0:
+                self.delay -= 1
+                return None
+            return b"F" * 64
+
+        def take_audio(self, samples, timeout=0.025):
+            start = self.audio_pos
+            self.audio_pos += samples
+            return struct.pack("<I", start) + b"\x00" * (samples * 4 - 4)
+
+        def stop(self):
+            pass
+
+    _program_reset()
+    prog = server.PROGRAM
+    old_bus, old_pvw_bus = prog.bus, prog.pvw_bus
+    try:
+        dec = _SlowStartDec(delay=3)
+        with prog.lock:
+            prog.items = [{"name": "a.mp4", "path": "/nope/a.mp4", "duration": 5}]
+            prog.play_mode = "news"
+            prog.current = 0
+            prog.position = 0
+            prog.mode = "play"
+            prog._clock_run = False
+            prog._tick_n = 0
+            prog.decoders = {"A": dec, "B": None}
+            prog.active = "A"
+            prog._last_audio = b""
+            prog._take_pack = None
+            prog._take_fade = False
+            prog.bus = server.ProgramBus()
+            prog.pvw_bus = server.ProgramBus()
+        seen = []
+        for n in range(1, 8):
+            prog._tick(n)
+            _seq, frame, audio = prog.bus.peek()
+            seen.append((n, frame[:1], struct.unpack("<I", audio[:4])[0]))
+        first_frame_tick = next(n for n, f, _a in seen if f == b"F")
+        assert first_frame_tick == 4, seen
+        # 첫 프레임 전 틱은 무음(디코더 소리를 꺼내 쓰지 않는다)
+        for n, f, apos in seen[:first_frame_tick - 1]:
+            assert f != b"F" and apos == 0, seen
+        # 첫 프레임이 나온 틱의 소리가 디코더 소리 첫 샘플(0)부터 시작한다
+        first_audio = next(a for n, f, a in seen if f == b"F")
+        assert first_audio == 0, seen
+        # 그 다음 틱은 첫 프레임 몫(약 1601~1602샘플)만큼 뒤에서 이어진다
+        later = [a for n, f, a in seen[first_frame_tick - 1:]]
+        assert later[1] in (1601, 1602), seen
+    finally:
         prog.bus, prog.pvw_bus = old_bus, old_pvw_bus
         _program_reset()
 

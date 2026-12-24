@@ -155,7 +155,7 @@ def is_installed_build(base=None, platform=None, frozen=None):
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.3.1")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.3.2")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -4121,13 +4121,18 @@ class ProgramPlayer:
                         if dec.eof:
                             advance = True
                         else:
-                            # 디코더가 늦어 화면을 붙잡는 틱에도 소리는
-                            # 그대로 흘려보낸다. 무음을 끼우고 소리를 안
-                            # 꺼내면 다음 프레임부터 소리가 그만큼 늦는다.
+                            # 첫 프레임이 아직 안 온 구간(디코더 시작 직후)에는
+                            # 소리도 꺼내지 않는다. 소리만 먼저 꺼내면 늦은
+                            # 틱 수만큼 소리가 화면보다 앞서 영구히 어긋난다
+                            # (실측 -33ms, 디코더가 느리면 그 이상). 첫 프레임이
+                            # 나온 뒤에는 늦은 틱에도 소리를 그대로 흘려보낸다.
                             frame = self._hold_or_black()
-                            audio = dec.take_audio(samples, timeout=0)
+                            if getattr(dec, "pgm_started", False):
+                                audio = dec.take_audio(samples, timeout=0)
                     else:
                         audio = dec.take_audio(samples)
+                        # 첫 프레임이 나온 틱부터 소리와 짝을 맞춰 꺼낸다
+                        dec.pgm_started = True
                         if self._take_fade:
                             # 방금 TAKE한 항목의 첫 소리: 이전 소리와 20ms 크로스페이드
                             audio = crossfade_audio(self._last_audio, audio)
