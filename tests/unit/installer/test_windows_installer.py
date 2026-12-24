@@ -103,6 +103,9 @@ def test_pyinstaller_spec_is_onedir_top_level_exe():
     assert "BUNDLE(" not in s
     assert 'APP_NAME = "Play-Recoder"' in s
     assert 'datas.append((str(static_dir), "static"))' in s
+    # PyInstaller 6 의 EXE(version=...) 는 버전 리소스 파일 경로를 받는다(문자열 금지)
+    assert "version=APP_VERSION" not in s
+    assert "version=str(_version_file)" in s and "VSVersionInfo(" in s
     # 설치형 묶음에 사용자 데이터를 넣지 않는다
     for name in ("settings.json", "playlists", "recordings", "uploads", "logs"):
         assert name not in s.split("Analysis(")[0].split('"""')[-1]

@@ -27,6 +27,34 @@ _src = (PROJECT / "server.py").read_text(encoding="utf-8")
 _m = re.search(r'APP_VERSION = os\.environ\.get\("PLAYRECODER_VERSION", "([^"]+)"\)', _src)
 APP_VERSION = (os.environ.get("PLAYRECODER_VERSION") or (_m.group(1) if _m else "0.0.0")).lstrip("v")
 
+# PyInstaller 의 EXE(version=...) 는 버전 문자열이 아니라 버전 리소스 '파일 경로'를
+# 받는다. 버전에 맞춘 리소스 파일을 build/ 아래에 만들어 그 경로를 넘긴다.
+_nums = [int(x) for x in re.findall(r"\d+", APP_VERSION)[:4]]
+_nums += [0] * (4 - len(_nums))
+_version_file = PROJECT / "build" / f"Play-Recoder-{APP_VERSION}.version.txt"
+_version_file.parent.mkdir(parents=True, exist_ok=True)
+_version_file.write_text(
+    "VSVersionInfo(\n"
+    f"  ffi=FixedFileInfo(filevers={tuple(_nums)!r}, prodvers={tuple(_nums)!r},\n"
+    "                 mask=0x3f, flags=0x0, OS=0x40004, fileType=0x1, subtype=0x0, date=(0, 0)),\n"
+    "  kids=[\n"
+    "    StringFileInfo([\n"
+    "      StringTable('040904B0', [\n"
+    "        StringStruct('CompanyName', 'ju78young'),\n"
+    "        StringStruct('FileDescription', 'Play-Recoder'),\n"
+    f"        StringStruct('FileVersion', '{APP_VERSION}'),\n"
+    "        StringStruct('InternalName', 'Play-Recoder'),\n"
+    "        StringStruct('OriginalFilename', 'Play-Recoder.exe'),\n"
+    "        StringStruct('ProductName', 'Play-Recoder'),\n"
+    f"        StringStruct('ProductVersion', '{APP_VERSION}'),\n"
+    "      ])\n"
+    "    ]),\n"
+    "    VarFileInfo([VarStruct('Translation', [1033, 1200])])\n"
+    "  ]\n"
+    ")\n",
+    encoding="utf-8",
+)
+
 datas = []
 static_dir = PROJECT / "static"
 if static_dir.is_dir():
@@ -63,7 +91,7 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=str(PROJECT / "icon.ico"),
-    version=APP_VERSION,
+    version=str(_version_file),
 )
 
 coll = COLLECT(
