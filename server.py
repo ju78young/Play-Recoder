@@ -155,7 +155,7 @@ def is_installed_build(base=None, platform=None, frozen=None):
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.3.2")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.3.3")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -6912,6 +6912,33 @@ def program_onair(on=True):
     return ok, msg
 
 
+
+def standby_on(index=None):
+    """스탠바이 버튼 ON: 첫 화면을 올리고 덱링크(PGM) 출력도 켠다."""
+    ok, msg = PROGRAM.standby(index)
+    if not ok:
+        return ok, msg
+    if not PROGRAM_OUT.running:
+        ok2, msg2 = program_onair(True)
+        if not ok2:
+            PROGRAM.standby_off()
+            return False, f"스탠바이를 켜지 못했습니다 (덱링크 출력 시작 실패: {msg2})"
+        msg += " · 덱링크 출력 ON"
+    return True, msg
+
+
+def standby_off_output():
+    """스탠바이 버튼 OFF: 덱링크(PGM) 출력 자체를 끈다 (블랙 신호도 내보내지 않음)."""
+    with PROGRAM.lock:
+        if PROGRAM.mode != "standby":
+            return False, "스탠바이 상태가 아닙니다."
+        item = PROGRAM.current_item()
+    ok, msg = program_onair(False)
+    name = (item or {}).get("name", "")
+    if not ok:
+        return ok, msg
+    return True, f"⏸ 스탠바이 OFF: {name} 대기를 취소했습니다 (덱링크 출력 OFF · 미리보기 블랙)."
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -6953,9 +6980,9 @@ class Handler(BaseHTTPRequestHandler):
             elif action == "stop":
                 ok, msg = _program_command("stop", PROGRAM.stop)
             elif action == "standby":
-                ok, msg = PROGRAM.standby(d.get("index"))
+                ok, msg = standby_on(d.get("index"))
             elif action == "standbyoff":
-                ok, msg = PROGRAM.standby_off()
+                ok, msg = standby_off_output()
             elif action == "manualhold":
                 ok, msg = PROGRAM.set_manual_hold(bool(d.get("on")))
             elif action == "manualadvance":
@@ -6990,7 +7017,7 @@ class Handler(BaseHTTPRequestHandler):
                 ok, msg = PROGRAM.set_loop(d.get("mode") or "off")
                 save_settings({"program_loop": d.get("mode") or "off"})
             elif action == "output":
-                ok, msg = program_onair(bool(d.get("on")))
+                ok, msg = False, "덱링크 출력은 스탠바이 ON/OFF로만 켜고 끕니다."
             elif action == "monitor":
                 src = d.get("source") or "program"
                 ok, msg = MONITOR.set_source(src)
@@ -8373,10 +8400,7 @@ def ui_window_already_open(url, fetcher=None):
 
 
 def program_auto_onair():
-    """앱이 켜져 있는 동안 1번 PGM·3번 패스스루 SDI 출력을 상시 송출한다 (기본 동작).
-
-    포트가 비어 있거나 덱링크가 없으면 테스트 출력(__test__)으로 떨어진다.
-    """
+    """시작 시 장치만 점검한다. 덱링크 출력은 스탠바이 ON으로만 켠다."""
     try:
         if not load_settings().get("auto_output", True):
             return
@@ -8387,8 +8411,7 @@ def program_auto_onair():
                                   f"장치={len(env.get('devices') or [])}개")
         except Exception as e:
             log_event("decklink", f"시작 점검 실패: {e}")
-        ok, msg = program_onair(True)
-        log_event("program", "자동 송출 시작: " + ("성공" if ok else "실패 — " + msg))
+        log_event("program", "덱링크 출력은 스탠바이 ON으로만 켜집니다")
     except Exception as e:
         log_event("program", f"자동 송출 시작 오류: {e}")
 

@@ -843,8 +843,8 @@ def _index_html():
 
 
 def test_app_version_is_2_3_2():
-    assert server.APP_VERSION == "2.3.2"
-    assert 'PLAYRECODER_VERSION", "2.3.2"' in (
+    assert server.APP_VERSION == "2.3.3"
+    assert 'PLAYRECODER_VERSION", "2.3.3"' in (
         Path(server.BASE) / "server.py").read_text(encoding="utf-8")
 
 
@@ -2919,7 +2919,7 @@ def test_v200_ui_has_switcher_panes_take_and_space():
     assert ".swpane.pgm{border-color:#dc2626" in html      # PGM 빨강
     assert ".swpane.pvw{border-color:#16a34a" in html      # PVW 초록
     assert ".switcher{display:grid;grid-template-columns:1fr 1fr" in html
-    assert "e.code !== \"Space\"" in html
+    assert "e.code === \"Space\"" in html
     # 2단(플레이리스트 | 미리보기) 유지: 3단 그리드를 만들지 않는다
     assert "#pagePlay.on{display:grid;grid-template-columns:minmax(430px,var(--col1,54%)) 14px minmax(470px,1fr)" in html
     # 녹화 탭은 그대로 남아 있다
@@ -3400,14 +3400,14 @@ def test_v201_ui_recovers_when_server_playlist_is_empty():
 
 
 def test_v201_auto_output_setting_and_ui_status():
-    """앱이 켜져 있는 동안 1·3번 송출은 자동으로 켜진다 (auto_output, 기본 켜짐)."""
+    """덱링크 출력은 자동으로 켜지지 않고 스탠바이로만 켜진다."""
     assert server.DEFAULT_SETTINGS.get("auto_output") is True
     src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
     assert "def program_auto_onair()" in src
     assert 'threading.Thread(target=program_auto_onair' in src
     html = _index_html()
     assert "function ensureOutputOn()" in html
-    assert "if (autoOutputTried || outputOffByUser || progState.onair) return;" in html
+    assert "덱링크 출력은 스탠바이로만 켠다" in html
     assert "if (typeof ensureOutputOn === \"function\") ensureOutputOn();" in html
 
 
@@ -3814,8 +3814,8 @@ def test_v204_space_repeat_is_ignored_and_dblclick_cues_pvw():
     PGM으로 바로 송출하지 않고 PVW에만 세운다 (재생 모드는 예전처럼 바로 재생)."""
     html = _index_html()
     keydown = _section(html, 'document.addEventListener("keydown", e => {',
-                       'else if (progState.onair) doTake();')
-    assert keydown.index("if (e.repeat) return;") < keydown.index('if (e.code !== "Space"')
+                       'async function pollRecord(){')
+    assert keydown.index("if (e.repeat) return;") < keydown.index('e.code === "Space"')
     dbl = _section(html, 'li.addEventListener("dblclick", () => {', "li.addEventListener(\"contextmenu\"")
     assert 'progCmd("pvw", { index: i })' in dbl
     assert 'if (progState.onair)' in dbl
@@ -5007,7 +5007,7 @@ def test_v223_hold_yellow_next_green_and_space_unified():
     assert "#btnBulkHold{background:#facc15" in html
     assert "#btnBulkNext{background:#22c55e" in html
     assert "end-hold" in html and "end-next" in html
-    assert "if (manualWaitingIdx() >= 0) nextItemStandby();" in html
+    assert "if (manualWaitingIdx() >= 0) { nextItemStandby(); return; }" in html
     assert "이 아이템 스탠바이 (PGM 첫 화면 대기)" in html
     assert "d.playlists.slice(0, 3)" in html
     assert "selected = i;\n    standbySelected();" in html
@@ -6630,3 +6630,30 @@ def test_v227_stability_checklist_documents_manual_checks():
     assert "docs/STABILITY_CHECKLIST_V227.md" in readme
     # 소스·문서에 실기 검증 구분 문구
     assert "- [ ]" in doc
+
+
+def test_v233_standby_on_off_controls_output_and_preview_black(monkeypatch):
+    """스탠바이 ON=덱링크 출력 켜짐, OFF=출력 꺼짐+미리보기 블랙, 버튼 표시 일치."""
+    calls = []
+    monkeypatch.setattr(server.PROGRAM, "standby",
+                        lambda index=None: (True, "standby"))
+    import types
+    monkeypatch.setattr(server, "PROGRAM_OUT", types.SimpleNamespace(running=False))
+    monkeypatch.setattr(server, "program_onair",
+                        lambda on=True: (calls.append(on), (True, "onair"))[1])
+    ok, msg = server.standby_on(0)
+    assert ok and calls == [True] and "덱링크 출력 ON" in msg
+    # OFF: standby 상태일 때만 출력 끔
+    monkeypatch.setattr(server.PROGRAM, "mode", "standby")
+    ok, msg = server.standby_off_output()
+    assert ok and calls == [True, False] and "덱링크 출력 OFF" in msg
+    monkeypatch.setattr(server.PROGRAM, "mode", "stop")
+    ok, _ = server.standby_off_output()
+    assert not ok and calls == [True, False]
+    html = (server.BASE_DIR / "static" / "index.html").read_text(encoding="utf-8") \
+        if hasattr(server, "BASE_DIR") else open("static/index.html", encoding="utf-8").read()
+    assert "스탠바이 ON · 출력 중" in html
+    assert "스탠바이 OFF · 출력 꺼짐" in html
+    assert "standbyOffBlack" in html
+    assert "엔터키 = 스탠바이 ON/OFF, 스페이스바 = 재생" in html
+    assert "if (isEnter) standbySelected();" in html
