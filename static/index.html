@@ -3207,10 +3207,17 @@ function renderStandbyTag(){
   if (sb) {
     sb.classList.toggle("on", !!on);
     sb.setAttribute("aria-pressed", on ? "true" : "false");
-    let outputOn = false;
-    try { outputOn = !!progState.onair; } catch(e) {}
-    /* 스탠바이 ON=PGM 첫 화면 대기+덱링크 출력. 재생 중이면 출력은 나가지만 스탠바이는 아님 */
-    sb.textContent = on ? "⏸ 스탠바이 ON · 출력 중"
+    let outputOn = false, outputFault = false;
+    try {
+      const b = progState.broadcast || {};
+      outputOn = b.pgm_state ? b.pgm_state !== "off" : !!progState.onair;
+      const dl = (b.decklink_state || {}).pgm || {};
+      outputFault = outputOn && (dl.reconnecting || dl.healthy === false);
+    } catch(e) {}
+    /* 스탠바이 ON=PGM 첫 화면 대기+덱링크 출력. 서버 실제 상태로만 표시한다 */
+    sb.textContent = on && outputFault ? "⏸ 스탠바이 ON · 출력 장애"
+      : on && outputOn ? "⏸ 스탠바이 ON · 출력 중"
+      : on ? "⏸ 스탠바이 ON · 출력 꺼짐"
       : outputOn ? "⏸ 스탠바이 · 출력 중"
       : "⏸ 스탠바이 OFF · 출력 꺼짐";
   }
@@ -3222,7 +3229,20 @@ function renderStandbyTag(){
 /* 스탠바이 버튼: 선택 항목 첫 화면 스틸을 PGM에 올려 놓고 대기.
    송출 중이면 서버 standby 명령으로 PGM 출력 자체를 첫 화면 스틸로 바꾸고,
    재생/스페이스바를 누르면 그 항목이 처음부터 시작된다. */
+let standbyBusy = false;
 async function standbySelected(){
+  if (standbyBusy) return;   /* 연속 클릭 방지: 진행 중이면 무시 */
+  standbyBusy = true;
+  const sbBtn = $("btnStandby");
+  if (sbBtn) { sbBtn.disabled = true; sbBtn.textContent = "⏸ 스탠바이 처리 중…"; }
+  try { await standbySelectedInner(); }
+  finally {
+    standbyBusy = false;
+    if (sbBtn) sbBtn.disabled = false;
+    renderStandbyTag();
+  }
+}
+async function standbySelectedInner(){
   let i = (selected >= 0 && items[selected] && !isExcluded(items[selected]))
     ? selected : (current >= 0 && cur() && !isExcluded(cur())) ? current
     : playableFrom(0, 1);
@@ -3241,8 +3261,9 @@ async function standbySelected(){
     if (r && r.ok) {
       standbyIdx = -1; standbyOffBlack = true;
       [videoA, videoB].forEach(el => {
-        try { el.pause(); el.removeAttribute("src"); el.load(); } catch(e) {}
+        try { el.pause(); el.muted = true; el.removeAttribute("src"); el.load(); } catch(e) {}
       });
+      applyPreviewAudio();   /* 로컬 소리 잔류 방지 (PGM 송출 소리와 무관) */
       render(); msg(r.message);
     } else if (r && r.message) { msg(r.message); showAlert("⚠ " + r.message); }
     pollProgram();
@@ -4463,7 +4484,15 @@ let progSyncPending = false;
 let progSyncPromise = null;
 let progStatusAt = 0;
 
+/* v2.3.4: 같은 명령이 진행 중이면 새로 보내지 않고 진행 중인 것을 같이
+   기다린다(연속 클릭·중복 명령 방지). 응답은 보낸 순서 번호가 최신일
+   때만 화면에 반영해 늦게 도착한 옛 응답이 최신 상태를 덮지 않는다. */
+let progCmdSeq = 0, progCmdRenderedSeq = 0;
+const progCmdInFlight = new Map();
 function progCmd(action, body){
+  const key = action + ":" + JSON.stringify(body || {});
+  if (progCmdInFlight.has(key)) return progCmdInFlight.get(key);
+  const seq = ++progCmdSeq;
   /* 목록에 기대는 명령은 서버에 목록이 올라간 뒤에 보낸다 (안 그러면 '재생할 항목 없음') */
   const needSync = !["load", "output", "playmode"].includes(action);
   const send = () => fetch("/api/program/" + action, { method:"POST",
@@ -4471,14 +4500,20 @@ function progCmd(action, body){
       body: JSON.stringify(body || {}) })
     .then(r => r.json())
     .then(d => {
-      /* 조작 직후 화면이 1초를 기다리지 않고 서버 상태로 바로 맞춰진다 */
-      if (d && d.program && (progState.onair || action === "output"
-                             || action === "manualhold" || action === "manualadvance"
-                             || action === "standby" || action === "standbyoff"
-                             || (body && body.on))) renderProgState(d.program);
+      if (seq >= progCmdRenderedSeq) {
+        progCmdRenderedSeq = seq;
+        /* 조작 직후 화면이 1초를 기다리지 않고 서버 상태로 바로 맞춰진다 */
+        if (d && d.program && (progState.onair || action === "output"
+                               || action === "manualhold" || action === "manualadvance"
+                               || action === "standby" || action === "standbyoff"
+                               || (body && body.on))) renderProgState(d.program);
+      }
       return d;
     }).catch(() => null);
-  return (needSync ? progSyncNow() : Promise.resolve(null)).then(send);
+  const promise = (needSync ? progSyncNow() : Promise.resolve(null)).then(send)
+    .finally(() => { progCmdInFlight.delete(key); });
+  progCmdInFlight.set(key, promise);
+  return promise;
 }
 /* 플레이리스트(경로·구간·멈춤·제외)를 서버에 올린다 — 바뀐 뒤 0.4초에 한 번만.
    ⚠ 빈 목록은 올리지 않는다: 화면을 새로 열거나 다른 탭을 열었을 때 아직 파일을
@@ -4620,8 +4655,14 @@ function renderProgState(st){
   /* 송출 중이면 미리보기를 '방송에 나가는 화면'(PGM·PVW)으로 바꾼다 */
   if (st.onair && !progPreviewing) startProgPreview();
   else if (!st.onair && progPreviewing) stopProgPreview();
-  if (st.onair) refreshPvwStill(st); else stopPvwPreview();
+  /* v2.3.4: PVW는 PGM 출력과 독립이다. PGM을 꺼도 PVW 대기는 계속 보인다. */
+  refreshPvwStill(st);
   if (st.onair) followProgramState(st);
+  else {
+    const idx = Number.isInteger(st.current) ? st.current : -1;
+    standbyIdx = (st.mode === "standby" && idx >= 0) ? idx : -1;
+    renderStandbyTag();
+  }
 }
 
 /* PGM(빨강) / PVW(초록) 두 화면의 머리말·파일명·상태·TAKE 버튼을 서버 상태로 그린다 */
@@ -5261,7 +5302,8 @@ if ($("btnTake")) $("btnTake").onclick = () => doTake();
 /* 엔터키 = 스탠바이 ON/OFF, 스페이스바 = 재생. 입력 칸·다른 탭에서는 동작하지 않는다.
    스탠바이 없이 재생하면 미리보기만 나오고 덱링크 출력은 나가지 않는다. */
 document.addEventListener("keydown", e => {
-  if (e.repeat) return;
+  if (e.repeat || e.ctrlKey || e.altKey || e.metaKey) return;
+  if (document.hidden) return;
   if (typeof uiWindowLocked !== "undefined" && uiWindowLocked) return;
   const isSpace = e.code === "Space" || e.key === " ";
   const isEnter = e.key === "Enter";
@@ -5269,8 +5311,11 @@ document.addEventListener("keydown", e => {
   const page = $("pagePlay");
   if (!page || !page.classList.contains("on")) return;
   const t = e.target;
+  /* 입력 칸·버튼·링크 조작 중에는 전역 단축키를 실행하지 않는다.
+     버튼에 포커스가 있으면 Enter/Space는 그 버튼 클릭으로 한 번만 동작한다. */
   if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA"
-            || t.tagName === "SELECT" || t.isContentEditable)) return;
+            || t.tagName === "SELECT" || t.isContentEditable
+            || (t.closest && t.closest("button, a, [role='button']")))) return;
   e.preventDefault();
   if (isEnter) standbySelected();
   else if ($("btnPlay")) $("btnPlay").click();

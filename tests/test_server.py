@@ -843,8 +843,8 @@ def _index_html():
 
 
 def test_app_version_is_2_3_2():
-    assert server.APP_VERSION == "2.3.3"
-    assert 'PLAYRECODER_VERSION", "2.3.3"' in (
+    assert server.APP_VERSION == "2.3.4"
+    assert 'PLAYRECODER_VERSION", "2.3.4"' in (
         Path(server.BASE) / "server.py").read_text(encoding="utf-8")
 
 
@@ -3396,7 +3396,7 @@ def test_v201_ui_recovers_when_server_playlist_is_empty():
     # 목록에 기대는 명령은 목록을 먼저 올린 뒤 보낸다 (재생 전에 목록이 없어 무반응이던 문제)
     pc = _section(html, "function progCmd(action, body){", "/* 플레이리스트(경로·구간")
     assert 'const needSync = !["load", "output", "playmode"].includes(action);' in pc
-    assert "return (needSync ? progSyncNow() : Promise.resolve(null)).then(send);" in pc
+    assert "(needSync ? progSyncNow() : Promise.resolve(null)).then(send)" in pc
 
 
 def test_v201_auto_output_setting_and_ui_status():
@@ -3815,7 +3815,7 @@ def test_v204_space_repeat_is_ignored_and_dblclick_cues_pvw():
     html = _index_html()
     keydown = _section(html, 'document.addEventListener("keydown", e => {',
                        'async function pollRecord(){')
-    assert keydown.index("if (e.repeat) return;") < keydown.index('e.code === "Space"')
+    assert keydown.index("if (e.repeat") < keydown.index('e.code === "Space"')
     dbl = _section(html, 'li.addEventListener("dblclick", () => {', "li.addEventListener(\"contextmenu\"")
     assert 'progCmd("pvw", { index: i })' in dbl
     assert 'if (progState.onair)' in dbl
@@ -6639,8 +6639,16 @@ def test_v233_standby_on_off_controls_output_and_preview_black(monkeypatch):
                         lambda index=None: (True, "standby"))
     import types
     monkeypatch.setattr(server, "PROGRAM_OUT", types.SimpleNamespace(running=False))
-    monkeypatch.setattr(server, "program_onair",
-                        lambda on=True: (calls.append(on), (True, "onair"))[1])
+    def fake_start():
+        calls.append(True)
+        server.PROGRAM_OUT.running = True
+        server.PROGRAM_OUT.status = lambda: {"hardware": True}
+        return True, "onair"
+    monkeypatch.setattr(server, "pgm_output_start", fake_start)
+    monkeypatch.setattr(server, "pgm_output_stop",
+                        lambda mode="disable": (calls.append(False), (True, "off"))[1])
+    monkeypatch.setattr(server.PROGRAM, "standby_off",
+                        lambda: (True, "off"))
     ok, msg = server.standby_on(0)
     assert ok and calls == [True] and "덱링크 출력 ON" in msg
     # OFF: standby 상태일 때만 출력 끔

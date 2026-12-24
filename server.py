@@ -155,7 +155,7 @@ def is_installed_build(base=None, platform=None, frozen=None):
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.3.3")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.3.4")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -1240,6 +1240,15 @@ def decklink_output_available():
         except Exception:
             _decklink_out_cache = False
     return _decklink_out_cache
+
+
+def _decklink_cached_output_names():
+    """캐시된 DeckLink 출력 장치 이름만 돌려준다 (없으면 None, 새로 조사 안 함)."""
+    cache = globals().get("_DECKLINK_DETAIL_CACHE") or {}
+    detail = cache.get("detail")
+    if detail is None:
+        return None
+    return {d.get("name") for d in detail if d.get("output")}
 
 
 _ndi_cache = None
@@ -3511,6 +3520,9 @@ class ProgramPlayer:
                                       else ""),
                 "engine": "single",
                 "epoch": self._epoch,
+                # v2.3.4: 서버 실제 상태 한 벌 (UI 표시 기준)
+                "broadcast": (broadcast_state()
+                              if "broadcast_state" in globals() else {}),
             }
 
     def meter(self):
@@ -4656,7 +4668,8 @@ class ProgramPlayer:
             self.hold = None
             item = self.items[idx]
             slot_now = self.active
-        self._stop_decoders()
+        # v2.3.4: 스탠바이는 PGM 엔진만 바꾼다. PVW 대기 디코더는 살려 둔다.
+        self._stop_decoders(keep_pvw=True)
         dec = self._open_decoder(idx, 0, slot_now)
         first = dec.take_frame(1.5) if dec else None
         with self.lock:
@@ -5184,6 +5197,8 @@ class ProgramOut:
         # 재연결 상태와 프레임 지연 계측 (v2.2.7 안정성: 상태 복구·성능 측정)
         self.reconnecting = False
         self.restarts = 0
+        self.black_mode = False     # v2.3.4: 출력 비활성화와 블랙 송출 구분
+        self.last_frame_at = 0.0    # 실제 프레임을 ffmpeg에 쓴 마지막 시각
         self.auto_retry_paused = False   # v2.3.1: 자동 재연결을 멈췄는지([SDI 재검색]으로 해제)
         self._lat = {"last_ms": 0.0, "wait_avg_ms": 0.0, "write_avg_ms": 0.0,
                      "latency_avg_ms": 0.0, "latency_max_ms": 0.0, "samples": 0}
@@ -5255,6 +5270,8 @@ class ProgramOut:
             self.proc = proc
             self.error = ""
             self.written = 0
+            self.last_frame_at = 0.0
+            self.black_mode = False
             self._pair_state = {}   # 재시작하면 이전 짝맞춤 빚을 버린다
             self.audio_sent = 0
             self.dropped = 0
@@ -5432,6 +5449,7 @@ class ProgramOut:
                 t1 = time.monotonic()
                 with self.lock:
                     self.written += 1
+                    self.last_frame_at = time.time()
                     if stamp:
                         self._note_latency((t0 - stamp) * 1000.0,
                                            (t1 - t0) * 1000.0)
@@ -5452,11 +5470,31 @@ class ProgramOut:
             # 실제 SDI 장비 출력 / 화면 미리보기용 테스트(널) 출력 / 파일 기록 구분
             mode = ("preview" if dev in ("", "__test__")
                     else ("file" if dev.startswith("file:") else "hardware"))
-            return {"running": self.proc is not None and self.proc.poll() is None,
+            running = self.proc is not None and self.proc.poll() is None
+            # v2.3.4: running 변수 하나로 실제 출력을 단정하지 않는다.
+            # 연결 여부는 캐시된 장치 목록으로만 보고(상태 조회가 ffmpeg를
+            # 새로 띄우지 않게), 프레임이 실제로 나갔는지를 따로 드러낸다.
+            cached = _decklink_cached_output_names()
+            connected = (dev in cached) if (mode == "hardware" and cached is not None) else None
+            frames_flowing = bool(running and self.written > 0
+                                  and time.time() - self.last_frame_at < 2.0)
+            healthy = bool(running and (frames_flowing
+                                        or time.time() - self.started_at < 2.0)
+                           and not self.reconnecting)
+            return {"running": running,
                     "device": self.device,
                     "mode": mode,
                     "hardware": mode == "hardware",
                     "preview": mode == "preview",
+                    "desired": bool(getattr(self, "was_running", False)),
+                    "connected": connected,
+                    "output_supported": (mode != "hardware" or connected is not False),
+                    "process_running": running,
+                    "healthy": healthy,
+                    "frames_flowing": frames_flowing,
+                    "frames_written": self.written,
+                    "last_frame_at": self.last_frame_at,
+                    "black_mode": bool(getattr(self, "black_mode", False)),
                     "reconnecting": bool(self.reconnecting),
                     "auto_retry_paused": bool(getattr(self, "auto_retry_paused", False)),
                     "restarts": int(self.restarts),
@@ -6483,6 +6521,11 @@ class PassthroughOut:
         self.input_device = ""
         self.error = ""
         self.was_running = False
+        self.reconnecting = False
+        self.auto_retry_paused = False
+        self.restarts = 0
+        self.started_at = 0.0
+        self.label = "패스스루"
         self.lock = threading.Lock()
 
     @property
@@ -6519,6 +6562,7 @@ class PassthroughOut:
             return False, self.error
         with self.lock:
             self.proc, self.device, self.input_device, self.error = proc, output_device, input_device, ""
+            self.started_at = time.time()
         threading.Thread(target=self._watch, args=(proc,), daemon=True).start()
         end = time.time() + 0.7
         while time.time() < end and proc.poll() is None:
@@ -6554,8 +6598,16 @@ class PassthroughOut:
         return True, "패스스루 출력을 멈췄습니다."
 
     def status(self):
-        return {"running": self.running, "device": self.device if self.running else "",
-                "input_device": self.input_device if self.running else "",
+        running = self.running
+        return {"running": running, "device": self.device if running else "",
+                "input_device": self.input_device if running else "",
+                "desired": bool(self.was_running),
+                "process_running": running,
+                "healthy": bool(running and not self.reconnecting),
+                "reconnecting": bool(self.reconnecting),
+                "auto_retry_paused": bool(self.auto_retry_paused),
+                "restarts": int(self.restarts),
+                "started_at": self.started_at,
                 "error": self.error}
 
 
@@ -6589,7 +6641,7 @@ class ProgramOutputs:
 
     def reset_auto_retry(self, outs=None):
         """[SDI 재검색]·송출 켜기 때: 멈췄던 자동 재연결을 다시 시도하게 한다."""
-        for out in (tuple(outs) if outs is not None else (PROGRAM_OUT, PVW_OUT)):
+        for out in (tuple(outs) if outs is not None else (PROGRAM_OUT, PVW_OUT, PASSTHROUGH_OUT)):
             try:
                 out.auto_retry_paused = False
             except Exception:
@@ -6646,7 +6698,10 @@ class ProgramOutputs:
                     PROGRAM._set_alert(
                         f"{out.label} SDI 출력 연결이 끊겼습니다. 장치·케이블을 확인하세요. "
                         "자동으로 다시 연결합니다.")
-                ok, msg = out.start(out.device)
+                if hasattr(out, "input_device"):
+                    ok, msg = out.start(out.input_device, out.device)
+                else:
+                    ok, msg = out.start(out.device)
                 if ok:
                     out.restarts += 1
                     out.reconnecting = False
@@ -6676,7 +6731,7 @@ class ProgramOutputs:
 
     def _watch_loop(self, outs=None):
         """SDI 출력이 끊기면(장비 연결 해제 등) 스스로 다시 연결한다."""
-        outs = tuple(outs) if outs is not None else (PROGRAM_OUT, PVW_OUT)
+        outs = tuple(outs) if outs is not None else (PROGRAM_OUT, PVW_OUT, PASSTHROUGH_OUT)
         state = {}
         while True:
             time.sleep(WATCHDOG_TICK)
@@ -6783,6 +6838,17 @@ def streamdeck_command(action, key):
                                         "설정 탭에서 주소를 다시 복사해 주세요."}
     label = next(a["label"] for a in STREAMDECK_ACTIONS if a["id"] == action)
     if action != "standby" and PROGRAM_OUT.running:
+        return COMMAND_GATE.execute(
+            "streamdeck:" + action,
+            lambda: _streamdeck_direct(action, label))
+    with _sd_lock:
+        _sd_queue.append(action)
+    return {"ok": True, "action": action, "queued": True,
+            "message": f"스트림덱: {label}"}
+
+
+def _streamdeck_direct(action, label):
+    if True:
         try:
             if action == "playpause":
                 with PROGRAM.lock:
@@ -6807,55 +6873,154 @@ def streamdeck_command(action, key):
         except Exception as e:
             ok, msg = False, f"스트림덱 명령 실패: {e}"
         return {"ok": ok, "message": msg, "action": action, "queued": False}
-    with _sd_lock:
-        _sd_queue.append(action)
-    return {"ok": True, "action": action, "queued": True,
-            "message": f"스트림덱: {label}"}
 
 
-def program_onair(on=True):
-    """PGM(1번)·패스스루(3번) SDI 출력을 켜고 끈다. 4번은 예비(미사용).
+# --- v2.3.4 방송 상태·명령 중앙 관리 --------------------------------------
+class BroadcastCommandGate:
+    """방송 명령을 한 줄로 세워 실행한다 (중복·동시 실행·순서 역전 방지).
 
-    PGM은 재생 중인 항목과 소리를 내보낸다. PVW는 화면 미리보기로만 쓰고
-    SDI로는 내보내지 않는다. 패스스루는 2번 하이퍼덱 입력을 그대로 3번으로 낸다.
+    - 같은 스레드의 중첩 호출(스탠바이→PGM 출력 시작)은 그대로 통과한다.
+    - 다른 스레드의 명령은 앞 명령이 끝날 때까지 기다린다 → ON/OFF가
+      동시에 실행되거나 늦은 응답이 최신 상태를 덮는 일이 없다.
+    - 세대 번호(seq)는 명령마다 올라가 UI가 낡은 응답을 버릴 수 있다.
     """
-    if on:
-        _reset_retry = getattr(PROGRAM_OUTPUTS, "reset_auto_retry", None)
-        if callable(_reset_retry):
-            _reset_retry()             # 송출 켜기 = SDI 다시 시도
-        PROGRAM_OUTPUTS.ensure_watchdog()
-        settings = load_settings()
-        pgm_dev = role_device(settings, "pgm_out") or settings.get("port_play_out", "")
-        # 입력 전용 장비(UltraStudio Mini Recorder 등)만 있거나, ffmpeg에 DeckLink 출력이
-        # 없거나, 장치가 인식되지 않으면 SDI 장비 출력이 가능한 것처럼 표시하지 않고
-        # 테스트(널) 출력으로 화면 미리보기·재생을 그대로 쓴다.
-        detail, _note = decklink_devices_detail()
-        out_supported = decklink_output_available()
-        out_names = [d["name"] for d in detail if d.get("output")]
-        preview_note = ""
-        if pgm_dev == "__test__":
-            pass                             # 시험용 테스트 출력은 그대로 쓴다
-        elif not pgm_dev:
-            if detail and not out_names:
-                preview_note = ("출력 장치가 없어 SDI 송출 없이 화면 미리보기(PGM)로 "
-                                "동작합니다.")
-            elif not out_supported:
-                preview_note = ("이 ffmpeg에는 DeckLink 출력이 없어 SDI 송출 없이 "
-                                "화면 미리보기(PGM)로 동작합니다.")
-            elif not detail:
-                preview_note = ("DeckLink 장치가 인식되지 않아 SDI 송출 없이 "
-                                "화면 미리보기(PGM)로 동작합니다.")
+
+    def __init__(self):
+        self._lock = threading.RLock()
+        self._seq = 0
+        self._active = ""
+        self._last = ""
+        self._last_ok = None
+
+    def execute(self, name, fn):
+        with self._lock:
+            outer = not self._active
+            if outer:
+                self._seq += 1
+                self._active = str(name or "")
+            try:
+                result = fn()
+            except Exception:
+                if outer:
+                    self._last, self._last_ok = self._active, False
+                    self._active = ""
+                raise
+            if outer:
+                ok = result[0] if isinstance(result, tuple) and result else None
+                self._last, self._last_ok = self._active, ok
+                self._active = ""
+            return result
+
+    def status(self):
+        with self._lock:
+            return {"seq": self._seq, "active": self._active,
+                    "busy": bool(self._active), "last": self._last,
+                    "last_ok": self._last_ok}
+
+
+COMMAND_GATE = BroadcastCommandGate()
+
+
+def broadcast_state():
+    """서버 실제 객체에서 읽은 방송 상태 한 벌 (UI 표시의 기준).
+
+    playback/standby/pgm/pvw/passthrough/audio/decklink를 서로 독립된
+    값으로 돌려준다. UI는 이 값을 그대로 표시하고 자기 추측으로
+    출력 중이라고 표시하지 않는다.
+    """
+    with PROGRAM.lock:
+        mode = PROGRAM.mode
+        current = PROGRAM.current
+    pgm = PROGRAM_OUT.status()
+    pvw = PVW_OUT.status()
+    passthrough = PASSTHROUGH_OUT.status()
+    # 오디오 소유자는 하나만: PGM 출력이 살아 있으면 PGM, 아니면 미리보기.
+    if mode != "play":
+        audio_owner = "none"
+    elif pgm["running"]:
+        audio_owner = "pgm"
+    else:
+        audio_owner = "preview"
+    return {
+        "playback_state": mode,
+        "standby_state": "on" if mode == "standby" else "off",
+        "standby_index": current if mode == "standby" else -1,
+        "pgm_state": ("black" if pgm.get("black_mode") and pgm["running"]
+                      else "on" if pgm["running"] else "off"),
+        "pvw_state": "on" if pvw["running"] else "off",
+        "passthrough_state": "on" if passthrough["running"] else "off",
+        "audio_state": {"owner": audio_owner,
+                        "audible": audio_owner != "none",
+                        "pgm_silent": mode != "play"},
+        "decklink_state": {
+            "pgm": {k: pgm.get(k) for k in
+                    ("connected", "output_supported", "process_running",
+                     "healthy", "frames_flowing", "reconnecting", "error")},
+            "pvw": {k: pvw.get(k) for k in
+                    ("connected", "output_supported", "process_running",
+                     "healthy", "frames_flowing", "reconnecting", "error")},
+            "passthrough": {k: passthrough.get(k) for k in
+                            ("process_running", "healthy", "reconnecting",
+                             "error")},
+        },
+        "command": COMMAND_GATE.status(),
+    }
+
+
+def _output_device_or_preview(settings, role, fallback_key=""):
+    """설정 장치·ffmpeg 지원·인식 여부를 보고 실제 장치 또는 미리보기로 정한다."""
+    dev = role_device(settings, role) or (
+        settings.get(fallback_key, "") if fallback_key else "")
+    detail, _note = decklink_devices_detail()
+    out_supported = decklink_output_available()
+    out_names = [d["name"] for d in detail if d.get("output")]
+    note = ""
+    if dev == "__test__":
+        pass
+    elif not dev:
+        if detail and not out_names:
+            note = "출력 장치가 없어 SDI 송출 없이 화면 미리보기로 동작합니다."
         elif not out_supported:
-            preview_note = ("이 ffmpeg에는 DeckLink 출력이 없어 SDI 송출 없이 "
-                            "화면 미리보기(PGM)로 동작합니다.")
-            pgm_dev = ""
-        elif pgm_dev not in out_names:
-            preview_note = (f"설정한 DeckLink 출력 장치({pgm_dev})를 찾지 못해 SDI 송출 없이 "
-                            "화면 미리보기(PGM)로 동작합니다.")
-            pgm_dev = ""
+            note = "이 ffmpeg에는 DeckLink 출력이 없어 SDI 송출 없이 화면 미리보기로 동작합니다."
+        elif not detail:
+            note = "DeckLink 장치가 인식되지 않아 SDI 송출 없이 화면 미리보기로 동작합니다."
+    elif not out_supported:
+        note = "이 ffmpeg에는 DeckLink 출력이 없어 SDI 송출 없이 화면 미리보기로 동작합니다."
+        dev = ""
+    elif dev not in out_names:
+        note = f"설정한 DeckLink 출력 장치({dev})를 찾지 못해 SDI 송출 없이 화면 미리보기로 동작합니다."
+        dev = ""
+    return dev, note, out_supported, detail, out_names
+
+
+def _reset_auto_retry(outs):
+    fn = getattr(PROGRAM_OUTPUTS, "reset_auto_retry", None)
+    if callable(fn):
+        fn(outs)
+
+
+def _ensure_watchdog():
+    fn = getattr(PROGRAM_OUTPUTS, "ensure_watchdog", None)
+    if callable(fn):
+        fn()
+
+
+def pgm_output_start():
+    """PGM 출력만 켠다. PVW·패스스루·재생 상태는 건드리지 않는다."""
+    def _run():
+        _reset_auto_retry((PROGRAM_OUT,))
+        _ensure_watchdog()
+        if PROGRAM_OUT.running:
+            PROGRAM_OUT.was_running = True
+            return True, "PGM 출력 중입니다."
+        settings = load_settings()
+        pgm_dev, preview_note, _sup, _detail, _names = \
+            _output_device_or_preview(settings, "pgm_out", "port_play_out")
+        if preview_note:
+            preview_note = preview_note.replace("화면 미리보기로",
+                                                "화면 미리보기(PGM)로")
         ok, msg = PROGRAM_OUT.start(pgm_dev)
         if not ok and pgm_dev:
-            # 장치가 바빠/빠져 시작하지 못해도 일반 재생과 화면 미리보기는 살린다
             fail_msg = msg
             ok2, msg2 = PROGRAM_OUT.start("")
             if ok2:
@@ -6864,80 +7029,192 @@ def program_onair(on=True):
                                 "SDI 송출 없이 화면 미리보기(PGM)로 동작합니다.")
         if ok:
             PROGRAM_OUT.was_running = True
+            PROGRAM_OUT.black_mode = False
             PROGRAM.start_clock()
             if preview_note:
                 msg += " · " + preview_note
-            pass_dev = role_device(settings, "passthrough_out")
-            pass_in = role_device(settings, "rec_in")
-            pvw_dev = role_device(settings, "pvw_out")
-            if pvw_dev:
-                if pvw_dev != "__test__" and (not out_supported
-                                             or (detail and pvw_dev not in out_names)):
-                    pvw_dev = ""
-                if pvw_dev:
-                    pvw_ok, pvw_msg = PVW_OUT.start(pvw_dev)
-                    PVW_OUT.was_running = pvw_ok
-                    msg += f" · {role_port(settings, 'pvw_out')}번 PVW 출력도 켰습니다." if pvw_ok else \
-                        " · PVW 출력은 시작하지 못했습니다: " + pvw_msg
-            if pass_dev and pass_in and (out_supported or "__test__" in (pass_dev, pass_in)):
-                pass_ok, pass_msg = PASSTHROUGH_OUT.start(pass_in, pass_dev)
-                PASSTHROUGH_OUT.was_running = pass_ok
+        return ok, msg
+    return COMMAND_GATE.execute("pgm_output_start", _run)
+
+
+def pgm_output_stop(mode="disable"):
+    """PGM 출력만 끈다. PVW·패스스루는 계속 작동한다.
+
+    mode="disable": DeckLink 출력 자체를 중지한다(신호 없음, 기본).
+    mode="black": SDI 연결은 유지하고 검은 화면+무음을 송출한다.
+    """
+    def _run():
+        if mode == "black":
+            PROGRAM.stop()          # PGM 버스 = 블랙+무음, PVW 대기는 유지
+            if not PROGRAM_OUT.running:
+                ok, msg = pgm_output_start()
+                if not ok:
+                    return ok, msg
+            PROGRAM_OUT.black_mode = True
+            PROGRAM.start_clock()
+            return True, "PGM 블랙 송출 중입니다 (SDI 연결 유지)."
+        PROGRAM_OUT.was_running = False
+        PROGRAM_OUT.reconnecting = False
+        PROGRAM_OUT.black_mode = False
+        return PROGRAM_OUT.stop()
+    return COMMAND_GATE.execute("pgm_output_stop", _run)
+
+
+def pvw_output_start():
+    """PVW 출력만 켠다. PGM·패스스루는 건드리지 않는다."""
+    def _run():
+        _reset_auto_retry((PVW_OUT,))
+        _ensure_watchdog()
+        if PVW_OUT.running:
+            PVW_OUT.was_running = True
+            return True, "PVW 출력 중입니다."
+        settings = load_settings()
+        pvw_dev = role_device(settings, "pvw_out")
+        if not pvw_dev:
+            return False, "PVW 출력 포트가 배정되지 않았습니다."
+        _dev, _note, out_supported, detail, out_names = \
+            _output_device_or_preview(settings, "pvw_out")
+        if pvw_dev != "__test__" and (not out_supported
+                                      or (detail and pvw_dev not in out_names)):
+            return False, "PVW 출력 장치를 찾지 못했습니다."
+        ok, msg = PVW_OUT.start(pvw_dev)
+        PVW_OUT.was_running = ok
+        if ok:
+            PROGRAM.start_clock()
+            PROGRAM._cue_pvw_async(force=True)
+        return ok, msg
+    return COMMAND_GATE.execute("pvw_output_start", _run)
+
+
+def pvw_output_stop():
+    """PVW 출력만 끈다. PGM 재생·출력에 영향을 주지 않는다."""
+    def _run():
+        PVW_OUT.was_running = False
+        PVW_OUT.reconnecting = False
+        return PVW_OUT.stop()
+    return COMMAND_GATE.execute("pvw_output_stop", _run)
+
+
+def passthrough_output_start():
+    """패스스루 출력만 켠다. PGM 재생에 영향을 주지 않는다."""
+    def _run():
+        _reset_auto_retry((PASSTHROUGH_OUT,))
+        _ensure_watchdog()
+        if PASSTHROUGH_OUT.running:
+            PASSTHROUGH_OUT.was_running = True
+            return True, "패스스루 출력 중입니다."
+        settings = load_settings()
+        pass_dev = role_device(settings, "passthrough_out")
+        pass_in = role_device(settings, "rec_in")
+        if not pass_dev or not pass_in:
+            return False, "하이퍼덱 입력 또는 패스스루 출력 포트가 비어 있습니다."
+        if not (decklink_output_available()
+                or "__test__" in (pass_dev, pass_in)):
+            return False, "이 ffmpeg에는 DeckLink 출력이 없습니다."
+        ok, msg = PASSTHROUGH_OUT.start(pass_in, pass_dev)
+        PASSTHROUGH_OUT.was_running = ok
+        return ok, msg
+    return COMMAND_GATE.execute("passthrough_output_start", _run)
+
+
+def passthrough_output_stop():
+    """패스스루 출력만 끈다. PGM 재생에 영향을 주지 않는다."""
+    def _run():
+        PASSTHROUGH_OUT.was_running = False
+        PASSTHROUGH_OUT.reconnecting = False
+        return PASSTHROUGH_OUT.stop()
+    return COMMAND_GATE.execute("passthrough_output_stop", _run)
+
+
+def program_onair(on=True):
+    """전체 출력 켜기/끄기 (옛 /api/output/start·stop 호환).
+
+    v2.3.4: 개별 출력은 pgm/pvw/passthrough_output_start/stop으로
+    독립 제어하고, 이 함수는 '전체' 명령일 때만 모든 출력을 다룬다.
+    스탠바이 ON/OFF는 이 함수를 쓰지 않는다.
+    """
+    def _run():
+        if on:
+            ok, msg = pgm_output_start()
+            if not ok:
+                return ok, msg
+            settings = load_settings()
+            if role_device(settings, "pvw_out"):
+                pvw_ok, pvw_msg = pvw_output_start()
+                msg += (f" · {role_port(settings, 'pvw_out')}번 PVW 출력도 켰습니다."
+                        if pvw_ok else
+                        " · PVW 출력은 시작하지 못했습니다: " + pvw_msg)
+            if role_device(settings, "passthrough_out") and \
+                    role_device(settings, "rec_in"):
+                pass_ok, pass_msg = passthrough_output_start()
                 msg += " · " + pass_msg if pass_ok else \
                     " · 패스스루 출력은 시작하지 못했습니다: " + pass_msg
             PROGRAM._cue_pvw_async(force=True)
+            return ok, msg
+        # 전체 종료: 모든 출력 + 재생 엔진 + 미리보기 피드 + 시계
+        pvw_output_stop()
+        passthrough_output_stop()
+        ok, msg = pgm_output_stop("disable")
+        st = MONITOR.status()
+        if st["running"] and st["source"] == "program":
+            MONITOR.stop()
+            msg += " · 모니터 출력(프로그램)도 멈췄습니다."
+        PROGRAM.stop()
+        try:
+            PROGRAM_FEED.stop()
+            PVW_FEED.stop()
+        except Exception:
+            pass
+        PROGRAM.stop_clock()
         return ok, msg
-    # 감시 스레드가 방금 끈 출력을 '죽었다'고 보고 다시 켜지 않게 먼저 내린다
-    PROGRAM_OUT.was_running = False
-    PROGRAM_OUT.reconnecting = False
-    PVW_OUT.was_running = False
-    PVW_OUT.reconnecting = False
-    PVW_OUT.stop()
-    PASSTHROUGH_OUT.was_running = False
-    PASSTHROUGH_OUT.stop()
-    ok, msg = PROGRAM_OUT.stop()
-    st = MONITOR.status()
-    if st["running"] and st["source"] == "program":
-        MONITOR.stop()
-        msg += " · 모니터 출력(프로그램)도 멈췄습니다."
-    PROGRAM.stop()
-    # 미리보기 ffmpeg도 같이 끝낸다 (남아 있으면 브라우저 미리보기가
-    # 검은 화면으로 계속 붙어 있고 앱 종료도 느려진다)
-    try:
-        PROGRAM_FEED.stop()
-        PVW_FEED.stop()
-    except Exception:
-        pass
-    # 송출이 꺼졌으면 프레임 시계도 멈춘다 (보낼 곳이 없는데 30fps로 도는 낭비)
-    PROGRAM.stop_clock()
-    return ok, msg
-
+    return COMMAND_GATE.execute("program_onair", _run)
 
 
 def standby_on(index=None):
-    """스탠바이 버튼 ON: 첫 화면을 올리고 덱링크(PGM) 출력도 켠다."""
-    ok, msg = PROGRAM.standby(index)
-    if not ok:
-        return ok, msg
-    if not PROGRAM_OUT.running:
-        ok2, msg2 = program_onair(True)
-        if not ok2:
-            PROGRAM.standby_off()
-            return False, f"스탠바이를 켜지 못했습니다 (덱링크 출력 시작 실패: {msg2})"
-        msg += " · 덱링크 출력 ON"
-    return True, msg
+    """스탠바이 ON: PGM 첫 화면 대기 + DeckLink PGM 출력만 켠다.
+
+    PVW·패스스루는 기존 상태를 유지한다. 실제 출력 시작 여부를
+    확인해 실패하면 스탠바이를 되돌린다.
+    """
+    def _run():
+        ok, msg = PROGRAM.standby(index)
+        if not ok:
+            return ok, msg
+        if not PROGRAM_OUT.running:
+            ok2, msg2 = pgm_output_start()
+            if not ok2 or not PROGRAM_OUT.running:
+                PROGRAM.standby_off()
+                return False, f"스탠바이를 켜지 못했습니다 (덱링크 출력 시작 실패: {msg2})"
+            msg += " · 덱링크 출력 ON"
+            if not PROGRAM_OUT.status().get("hardware"):
+                msg += " (SDI 장치 없이 화면 미리보기)"
+        else:
+            PROGRAM_OUT.black_mode = False
+        return True, msg
+    return COMMAND_GATE.execute("standby_on", _run)
 
 
 def standby_off_output():
-    """스탠바이 버튼 OFF: 덱링크(PGM) 출력 자체를 끈다 (블랙 신호도 내보내지 않음)."""
-    with PROGRAM.lock:
-        if PROGRAM.mode != "standby":
-            return False, "스탠바이 상태가 아닙니다."
-        item = PROGRAM.current_item()
-    ok, msg = program_onair(False)
-    name = (item or {}).get("name", "")
-    if not ok:
-        return ok, msg
-    return True, f"⏸ 스탠바이 OFF: {name} 대기를 취소했습니다 (덱링크 출력 OFF · 미리보기 블랙)."
+    """스탠바이 OFF: PGM 출력만 비활성화한다 (블랙 신호도 내보내지 않음).
+
+    PVW·패스스루·미리보기 피드·재생 엔진 전체는 끄지 않는다.
+    PGM 미리보기는 블랙 프레임이 계속 게시돼 검게 보인다.
+    """
+    def _run():
+        with PROGRAM.lock:
+            if PROGRAM.mode != "standby":
+                return False, "스탠바이 상태가 아닙니다."
+            item = PROGRAM.current_item()
+        ok, _msg = PROGRAM.standby_off()   # PVW 대기 유지, PGM 블랙 게시
+        if not ok:
+            return ok, _msg
+        ok, msg = pgm_output_stop("disable")
+        name = (item or {}).get("name", "")
+        if not ok:
+            return ok, msg
+        return True, f"⏸ 스탠바이 OFF: {name} 대기를 취소했습니다 (덱링크 출력 OFF · 미리보기 블랙)."
+    return COMMAND_GATE.execute("standby_off", _run)
+
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -6966,7 +7243,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "message": blocked,
                             "program": PROGRAM.status()})
                 return
-            self._program_post_locked(path, d, action)
+            COMMAND_GATE.execute("program:" + action,
+                                 lambda: self._program_post_locked(path, d, action))
 
     def _program_post_locked(self, path, d, action):
         try:
@@ -7257,6 +7535,9 @@ class Handler(BaseHTTPRequestHandler):
                 "source": mon["source"], "channel": mon["channel"],
                 "error": mon["error"]}
             status["program"] = PROGRAM_OUT.status()
+            status["pvw"] = PVW_OUT.status()
+            status["passthrough"] = PASSTHROUGH_OUT.status()
+            status["broadcast"] = broadcast_state()
             self._json(status)
         elif u.path == "/api/upload/status":
             self._json({"jobs": UPLOADER.status(),
@@ -7780,16 +8061,34 @@ class Handler(BaseHTTPRequestHandler):
                     ok, msg = MONITOR.start(None, settings["port_monitor_out"])
                     self._json({"ok": ok, "message": msg})
                     return
-                # 1번 포트(재생 출력)는 ProgramOut이 단독으로 맡는다
-                ok, msg = program_onair(True)
-            self._json({"ok": ok, "message": msg})
+                # v2.3.4: 출력별 독립 시작. kind=play/all은 옛 전체 켜기 호환.
+                starters = {"pgm": pgm_output_start, "pvw": pvw_output_start,
+                            "passthrough": passthrough_output_start}
+                if kind in starters:
+                    ok, msg = starters[kind]()
+                elif kind in ("play", "all"):
+                    ok, msg = program_onair(True)
+                else:
+                    ok, msg = False, "알 수 없는 출력 종류입니다."
+            self._json({"ok": ok, "message": msg,
+                        "broadcast": broadcast_state()})
         elif u.path == "/api/output/stop":
             d = self._body_json()
-            if d.get("kind", "play") == "monitor":
+            kind = d.get("kind", "play")
+            if kind == "monitor":
                 ok, msg = MONITOR.stop()
-            else:
+            elif kind == "pgm":
+                ok, msg = pgm_output_stop(d.get("mode") or "disable")
+            elif kind == "pvw":
+                ok, msg = pvw_output_stop()
+            elif kind == "passthrough":
+                ok, msg = passthrough_output_stop()
+            elif kind in ("play", "all"):
                 ok, msg = program_onair(False)
-            self._json({"ok": ok, "message": msg})
+            else:
+                ok, msg = False, "알 수 없는 출력 종류입니다."
+            self._json({"ok": ok, "message": msg,
+                        "broadcast": broadcast_state()})
         elif u.path == "/api/hyperdeck/connect":
             d = self._body_json()
             deck = d.get("deck", 1)
