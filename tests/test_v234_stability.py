@@ -215,12 +215,12 @@ def test_v234_keyboard_and_duplicate_guards_in_html():
     assert "progCmdRenderedSeq" in html
     assert "standbyBusy" in html
     assert "refreshPvwStill(st);" in html
-    assert "엔터키 = 스탠바이 ON/OFF, 스페이스바 = 재생" in html
+    assert "엔터키 = 스탠바이 ON/OFF, 스페이스바 = 재생, 송출 중 재생 중에는 TAKE" in html
 
 
 def test_v234_version_unified():
-    assert server.APP_VERSION == "2.3.5"
+    assert server.APP_VERSION == "2.3.6"
     root = Path(server.BASE)
     for rel in ("app/application.py", "app/bootstrap.py",
                 "installer/Play-Recoder.iss"):
-        assert "2.3.5" in (root / rel).read_text(encoding="utf-8"), rel
+        assert "2.3.6" in (root / rel).read_text(encoding="utf-8"), rel

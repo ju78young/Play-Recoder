@@ -1,0 +1,60 @@
+"""v2.3.6: 스탠바이 ON 후 재생 시 덱링크 송출 립싱크 어긋남 수정.
+
+미리보기는 맞고 송출만 어긋났다. 원인 두 가지:
+1) 출력 재시작 때 옛 영상(최대 4)·소리(최대 12) 조각이 큐에 남아
+   개수가 달라 새 ffmpeg가 어긋난 쌍부터 받았다.
+2) 스탠바이 시계가 도는 중에 출력 ffmpeg가 뜨면 시작 구간에서
+   큐가 차 쌍이 깨지고 빚 상한을 넘겼다.
+"""
+import inspect
+
+import server
+
+
+def test_clear_queues_empties_both():
+    out = server.ProgramOut(server.ProgramBus(), "PGM", "port_pgm_out")
+    for i in range(4):
+        out._frame_q.put_nowait((b"f", 0.0))
+    for i in range(12):
+        out._audio_q.put_nowait(b"a")
+    out._clear_queues()
+    assert out._frame_q.empty()
+    assert out._audio_q.empty()
+
+
+def test_start_clears_queues_before_threads():
+    src = inspect.getsource(server.ProgramOut._start)
+    assert src.index("self._clear_queues()") < src.index("threading.Thread")
+
+
+def test_feed_skips_pairs_while_starting():
+    src = inspect.getsource(server.ProgramOut._feed)
+    assert "if self._starting:" in src
+
+
+def test_standby_starts_output_before_standby():
+    src = inspect.getsource(server.standby_on)
+    assert src.index("pgm_output_start()") < src.index("PROGRAM.standby(index)")
+
+
+def test_pgm_output_start_cues_pvw():
+    src = inspect.getsource(server.pgm_output_start)
+    assert "PROGRAM._cue_pvw_async()" in src
+
+
+def test_space_is_take_while_onair_playing():
+    html = (server.BASE / "static" / "index.html").read_text(encoding="utf-8") \
+        if hasattr(server.BASE, "read_text") else open(
+            f"{server.BASE}/static/index.html", encoding="utf-8").read()
+    assert 'progState.onair && progState.mode === "play"' in html
+    assert "doTake();" in html
+
+
+def test_quit_endpoint_and_button_exist():
+    src = inspect.getsource(server.Handler.do_POST) \
+        if hasattr(server.Handler, "do_POST") else ""
+    html = open(f"{server.BASE}/static/index.html", encoding="utf-8").read()
+    assert 'id="btnQuit"' in html
+    assert "/api/quit" in html
+    server_src = open(f"{server.BASE}/server.py", encoding="utf-8").read()
+    assert '"/api/quit"' in server_src

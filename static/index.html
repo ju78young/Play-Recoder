@@ -352,9 +352,9 @@
   /* 자동 업데이트 */
   .verpill{background:#1e3a5f;color:#fff}
   .verpill.new{background:#d97706}
-  #btnUpdateCheck{font-size:15px;font-weight:700;padding:9px 16px;border:1px solid #c4cede;
+  #btnUpdateCheck,#btnQuit{font-size:15px;font-weight:700;padding:9px 16px;border:1px solid #c4cede;
                   border-radius:999px;background:#eef2f8;color:#33415e;cursor:pointer;min-height:40px}
-  #btnUpdateCheck:hover{background:#dbeafe}
+  #btnUpdateCheck:hover,#btnQuit:hover{background:#dbeafe}
   /* v1.9.0: 장치 점검 결과 */
   .devreport{margin-top:12px;font-size:15px;line-height:1.5}
   .devreport .drow{display:flex;gap:8px;padding:7px 0;border-bottom:1px solid #e2e8f0}
@@ -767,7 +767,7 @@
   .pill{background:rgba(255,255,255,.16);color:#eaf2fb}
   .pill.onair{background:#dc2626;color:#fff}
   .verpill{background:rgba(255,255,255,.16);color:#fff}
-  #btnUpdateCheck{background:#fff;color:#0d3c6b;border:0}
+  #btnUpdateCheck,#btnQuit{background:#fff;color:#0d3c6b;border:0}
   .clock{background:rgba(0,0,0,.28)}
   .tabs{padding:8px 14px 0;gap:6px;max-width:1920px;margin:0 auto;width:100%;box-sizing:border-box}
   .tabs button{background:#dbe5f1;color:#33475f;border:1px solid #c7d2e0;border-bottom:0;
@@ -1330,7 +1330,7 @@
   .pill{padding:5px 11px;font-size:14px}
   .clock{font-size:18px;padding:4px 10px}
   .clock .clocklbl{font-size:12px;margin-right:5px}
-  #btnUpdateCheck{padding:5px 11px;font-size:14px}
+  #btnUpdateCheck,#btnQuit{padding:5px 11px;font-size:14px}
   .tabs button{font-size:18px;padding:8px 30px}
 
   /* 녹화 탭 CH1·CH2 미리보기: 높이를 묶지 않고 16:9 그대로.
@@ -1614,7 +1614,7 @@
   <h1>플레이리스트 플레이어 · 녹화 · 유튜브 송출</h1>
   <span class="creator">제작: Jang Juyoung</span>
   <div class="rec-ind" id="recInd"><span class="rec-dot"></span>녹화 중 <span id="recElapsed">00:00:00</span></div>
-<div class="statusbar"><span class="pill verpill" id="pillVersion">v…</span><button id="btnUpdateCheck" title="GitHub에서 새 버전이 나왔는지 확인합니다">업데이트 확인</button><span class="pill" id="pillPlay">대기</span><span class="pill" id="pillRec">녹화 대기</span><span class="clock" title="현재 시각"><span class="clocklbl">현재 시각</span><span id="clock">--:--:--</span></span></div>
+<div class="statusbar"><span class="pill verpill" id="pillVersion">v…</span><button id="btnUpdateCheck" title="GitHub에서 새 버전이 나왔는지 확인합니다">업데이트 확인</button><button id="btnQuit" title="프로그램을 완전히 종료합니다 (백그라운드에 남지 않습니다)">종료</button><span class="pill" id="pillPlay">대기</span><span class="pill" id="pillRec">녹화 대기</span><span class="clock" title="현재 시각"><span class="clocklbl">현재 시각</span><span id="clock">--:--:--</span></span></div>
 </header>
 <div class="alertbar" id="alertBar" role="alert">
   <span class="amsg" id="alertMsg"></span>
@@ -5311,7 +5311,8 @@ function ensureOutputOn(){ /* 덱링크 출력은 스탠바이로만 켠다 */ }
 
 $("btnProgOn").onclick = () => msg("덱링크 출력은 스탠바이 ON/OFF로만 켜고 끕니다.");
 if ($("btnTake")) $("btnTake").onclick = () => doTake();
-/* 엔터키 = 스탠바이 ON/OFF, 스페이스바 = 재생. 입력 칸·다른 탭에서는 동작하지 않는다.
+/* 엔터키 = 스탠바이 ON/OFF, 스페이스바 = 재생, 송출 중 재생 중에는 TAKE.
+   입력 칸·다른 탭에서는 동작하지 않는다.
    스탠바이 없이 재생하면 미리보기만 나오고 덱링크 출력은 나가지 않는다. */
 document.addEventListener("keydown", e => {
   if (e.repeat || e.ctrlKey || e.altKey || e.metaKey) return;
@@ -5330,6 +5331,10 @@ document.addEventListener("keydown", e => {
             || (t.closest && t.closest("button, a, [role='button']")))) return;
   e.preventDefault();
   if (isEnter) standbySelected();
+  /* 송출 중 재생 중 스페이스바는 일시정지가 아니라 TAKE다.
+     스탠바이·수동 넘김 대기에서는 재생/다음 스탠바이로 동작한다. */
+  else if (progState.onair && progState.mode === "play"
+           && manualWaitingIdx() < 0) doTake();
   else if ($("btnPlay")) $("btnPlay").click();
 });
 
@@ -6898,6 +6903,14 @@ $("btnUpdateCheck").onclick = async () => {
   const d = await updatePost("/api/update/check");
   if (d && !d.update_available && d.state !== "checking")
     $("pillVersion").textContent = "v" + d.current + " · 최신";
+};
+if ($("btnQuit")) $("btnQuit").onclick = async () => {
+  if (!confirm("Play-Recoder를 완전히 종료할까요?\n송출·녹화가 모두 멈춥니다.")) return;
+  try {
+    await fetch("/api/quit", { method:"POST",
+      headers:{ "Content-Type":"application/json" }, body:"{}" });
+  } catch(e) {}
+  document.body.innerHTML = "<p style='font-size:20px;padding:40px'>종료했습니다. 창을 닫아 주세요.</p>";
 };
 let updateAutoInstall = false;
 async function startUpdateInstall(){

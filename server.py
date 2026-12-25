@@ -155,7 +155,7 @@ def is_installed_build(base=None, platform=None, frozen=None):
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.3.5")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.3.6")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -5243,8 +5243,21 @@ class ProgramOut:
             finally:
                 self._starting = False
 
+    def _clear_queues(self):
+        # v2.3.6: 재시작 때 옛 영상·소리 조각이 큐에 남으면 개수가 서로
+        # 달라(영상 최대 4, 소리 최대 12) 새 ffmpeg가 그만큼 어긋난 쌍부터
+        # 받아 송출 립싱크가 영구히 밀린다. 미리보기는 별도 피드라 맞고
+        # 덱링크 송출만 어긋나던 원인. 시작 전에 둘 다 비운다.
+        for q in (self._frame_q, self._audio_q):
+            while True:
+                try:
+                    q.get_nowait()
+                except Exception:
+                    break
+
     def _start(self, device=None, std=None):
         self.stop()
+        self._clear_queues()
         self.auto_retry_paused = False
         if device is None:
             device = load_settings().get(self.port_key, "")
@@ -5401,6 +5414,12 @@ class ProgramOut:
             if seq == last:
                 continue
             last = seq
+            if self._starting:
+                # v2.3.6: 출력 ffmpeg가 뜨는 동안(최대 0.8초) 시계가 이미
+                # 돌고 있으면 큐가 차서 쌍이 깨지고 빚 상한을 넘겨 송출
+                # 립싱크가 영구히 어긋난다. 시작이 끝난 뒤 첫 쌍부터
+                # 영상·소리를 같이 넣는다 (v2.3.2 상시 송출 때와 같은 조건).
+                continue
             if self.silent:
                 audio = bytes(len(audio))
             # 밀리면 영상·소리를 쌍으로 버린다 (따로 버리면 립싱크가 밀린다)
@@ -7016,6 +7035,7 @@ def pgm_output_start():
         _ensure_watchdog()
         if PROGRAM_OUT.running:
             PROGRAM_OUT.was_running = True
+            PROGRAM._cue_pvw_async()
             return True, "PGM 출력 중입니다."
         settings = load_settings()
         pgm_dev, preview_note, _sup, _detail, _names = \
@@ -7035,6 +7055,9 @@ def pgm_output_start():
             PROGRAM_OUT.was_running = True
             PROGRAM_OUT.black_mode = False
             PROGRAM.start_clock()
+            # v2.3.6: 출력이 켜진 뒤 PVW 다음 항목을 세운다. 스탠바이를
+            # 먼저 하면 출력 꺼짐 상태라 PVW 준비가 건너뛰어져 대기가 없었다.
+            PROGRAM._cue_pvw_async()
             if preview_note:
                 msg += " · " + preview_note
         return ok, msg
@@ -7181,19 +7204,25 @@ def standby_on(index=None):
     확인해 실패하면 스탠바이를 되돌린다.
     """
     def _run():
-        ok, msg = PROGRAM.standby(index)
-        if not ok:
-            return ok, msg
-        if not PROGRAM_OUT.running:
+        # v2.3.6: 덱링크 출력을 먼저 켜고 그 다음 첫 화면을 댄다.
+        # 반대 순서면 스탠바이 시계가 도는 중에 출력 ffmpeg가 떠서
+        # 시작 구간 쌍이 깨져 재생 때 송출 립싱크만 어긋났다.
+        was_running = PROGRAM_OUT.running
+        if not was_running:
             ok2, msg2 = pgm_output_start()
             if not ok2 or not PROGRAM_OUT.running:
-                PROGRAM.standby_off()
                 return False, f"스탠바이를 켜지 못했습니다 (덱링크 출력 시작 실패: {msg2})"
+        else:
+            PROGRAM_OUT.black_mode = False
+        ok, msg = PROGRAM.standby(index)
+        if not ok:
+            if not was_running:
+                pgm_output_stop("disable")
+            return ok, msg
+        if not was_running:
             msg += " · 덱링크 출력 ON"
             if not PROGRAM_OUT.status().get("hardware"):
                 msg += " (SDI 장치 없이 화면 미리보기)"
-        else:
-            PROGRAM_OUT.black_mode = False
         return True, msg
     return COMMAND_GATE.execute("standby_on", _run)
 
@@ -8191,6 +8220,13 @@ class Handler(BaseHTTPRequestHandler):
             self._json({**UPDATER.status(), "ok": ok, "message": msg})
             if ok:
                 schedule_server_shutdown()
+        elif u.path == "/api/quit":
+            # v2.3.6: 화면 [종료] 버튼. 창만 닫으면 서버가 백그라운드에
+            # 남아 작업관리자에 계속 보이므로, 미디어를 정리하고
+            # 프로세스까지 완전히 끝낸다.
+            self._body_json()
+            self._json({"ok": True, "message": "Play-Recoder를 종료합니다."})
+            schedule_server_shutdown()
         elif u.path == "/api/upload/retry":
             self._body_json()
             self._json({"ok": True, "retried": UPLOADER.retry_failed()})
@@ -8482,6 +8518,12 @@ def stop_all_media(timeout=4.0):
         t.join(max(0.0, end - time.time()))
     # 그래도 살아 있는 ffmpeg는 강제로 끝낸다 (파일 잠금 해제)
     leftover = [getattr(rec, "proc", None) for rec in RECORDERS.values()]
+    # v2.3.6: 출력·미리보기·모니터 ffmpeg도 남으면 강제 종료한다
+    for obj in (PROGRAM_OUT, PVW_OUT, PASSTHROUGH_OUT,
+                PROGRAM_FEED, PVW_FEED, MONITOR, STREAMER):
+        leftover.append(getattr(obj, "proc", None))
+    for dec in list(getattr(PROGRAM, "decoders", {}).values()):
+        leftover.append(getattr(dec, "proc", None))
     for kind in list(OUTPUTTER.status().keys()):
         info = OUTPUTTER.procs.get(kind) if hasattr(OUTPUTTER, "procs") else None
         if info:
