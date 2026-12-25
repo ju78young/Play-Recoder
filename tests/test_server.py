@@ -846,8 +846,8 @@ def _index_html():
 
 
 def test_app_version_is_2_3_2():
-    assert server.APP_VERSION == "2.3.8"
-    assert 'PLAYRECODER_VERSION", "2.3.8"' in (
+    assert server.APP_VERSION == "2.3.9"
+    assert 'PLAYRECODER_VERSION", "2.3.9"' in (
         Path(server.BASE) / "server.py").read_text(encoding="utf-8")
 
 
@@ -4565,7 +4565,7 @@ def test_v211_standby_button_puts_selected_still_on_pgm():
     assert "async function standbySelected()" in html
     assert 'progCmd("standby", { index: i })' in html
     assert '$("btnStandby").onclick' in html
-    assert "첫 화면이 PGM에 대기 중입니다. 재생을 누르면 시작합니다" in html
+    assert "⏸ PGM 대기: " in html
 
 
 def test_v212_pgm_meter_uses_server_peak_db():
@@ -4927,7 +4927,7 @@ def test_v217_standby_off_toggle():
     assert prog.current == 0, "선택 항목은 유지돼 다시 켤 수 있어야 한다"
     assert prog.standby_off()[0] is False, "꺼진 상태에서 또 끄면 거부"
     html = _index_html()
-    for token in ("standbyoff", "스탠바이 ON", "스탠바이 OFF", "standbyOn"):
+    for token in ("standbyoff", "스탠바이 ON", "스탠바이 OFF", "toggleStandbyOutput"):
         assert token in html, token
 
 
@@ -6666,5 +6666,5 @@ def test_v233_standby_on_off_controls_output_and_preview_black(monkeypatch):
     assert "스탠바이 ON · 출력 중" in html
     assert "스탠바이 OFF · 출력 꺼짐" in html
     assert "standbyOffBlack" in html
-    assert "엔터키 = 스탠바이 ON/OFF, 스페이스바 = 재생" in html
+    assert "엔터키 = PGM 대기 (송출 ON/OFF 안 함), 스페이스바 = 재생" in html
     assert "if (isEnter) standbySelected();" in html

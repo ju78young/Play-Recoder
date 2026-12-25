@@ -2768,9 +2768,7 @@ function showCtxMenu(i, x, y){
     menu.appendChild(b);
   };
   add("▶ 재생", () => play(i), excluded);
-  add(i === standbyIdx && i === current
-      ? "⏸ 스탠바이 끄기"
-      : "⏸ 이 아이템 스탠바이 (PGM 첫 화면 대기)", () => {
+  add("⏸ 이 아이템 스탠바이 (PGM 첫 화면 대기)", () => {
     selected = i;
     standbySelected();
   }, excluded);
@@ -3206,8 +3204,6 @@ function renderStandbyTag(){
   tag.textContent = on ? "⏸ 스탠바이 · " + items[standbyIdx].name : "";
   const sb = $("btnStandby");
   if (sb) {
-    sb.classList.toggle("on", !!on);
-    sb.setAttribute("aria-pressed", on ? "true" : "false");
     let outputOn = false, outputFault = false;
     try {
       const b = progState.broadcast || {};
@@ -3215,10 +3211,12 @@ function renderStandbyTag(){
       const dl = (b.decklink_state || {}).pgm || {};
       outputFault = outputOn && (dl.reconnecting || dl.healthy === false);
     } catch(e) {}
+    sb.classList.toggle("on", outputOn);
+    sb.setAttribute("aria-pressed", outputOn ? "true" : "false");
     /* 스탠바이 ON=PGM 첫 화면 대기+덱링크 출력. 서버 실제 상태로만 표시한다 */
     sb.textContent = on && outputFault ? "⏸ 스탠바이 ON · 출력 장애"
       : on && outputOn ? "⏸ 스탠바이 ON · 출력 중"
-      : on ? "⏸ 스탠바이 ON · 출력 꺼짐"
+      : on ? "⏸ 스탠바이 OFF · 출력 꺼짐 (PGM 대기)"
       : outputOn ? "⏸ 스탠바이 · 출력 중"
       : "⏸ 스탠바이 OFF · 출력 꺼짐";
   }
@@ -3244,42 +3242,64 @@ async function standbySelected(){
   }
 }
 async function standbySelectedInner(){
-  let i = (selected >= 0 && items[selected] && !isExcluded(items[selected]))
+  const i = standbyTarget();
+  if (i < 0) return;
+  selected = i;
+  standbyOffBlack = false;
+  if (!progState.onair) cueStandby(i);   /* 출력 꺼짐: 화면 미리보기에 첫 화면 */
+  const r = await progCmd("standby", { index: i });
+  if (r && r.ok) {
+    standbyIdx = i; current = i; render();
+    msg("⏸ PGM 대기: " + (i + 1) + "번 " + items[i].name + " · 스페이스바를 누르면 시작합니다.");
+  } else if (r && r.message) { msg(r.message); showAlert("⚠ " + r.message); }
+  pollProgram();
+}
+function standbyTarget(){
+  const i = (selected >= 0 && items[selected] && !isExcluded(items[selected]))
     ? selected : (current >= 0 && cur() && !isExcluded(cur())) ? current
     : playableFrom(0, 1);
   if (i < 0 || !items[i]) {
     msg(items.length ? "스탠바이할 항목이 없습니다. 제외를 해제해 주세요."
                      : "먼저 플레이리스트에 파일을 넣어 주세요.");
-    return;
+    return -1;
   }
-  selected = i;
-  /* 이미 이 항목이 스탠바이 ON이면 다시 눌러 OFF로 끈다 (덱링크 출력 OFF·미리보기 블랙).
-     다른 항목을 고른 상태면 그 항목으로 스탠바이를 옮긴다. */
-  const standbyOn = standbyIdx === i && current === i
-    && progState.mode === "standby";
-  if (standbyOn) {
-    const r = await progCmd("standbyoff");
-    if (r && r.ok) {
-      standbyIdx = -1; standbyOffBlack = true;
-      [videoA, videoB].forEach(el => {
-        try { el.pause(); el.muted = true; el.removeAttribute("src"); el.load(); } catch(e) {}
-      });
-      applyPreviewAudio();   /* 로컬 소리 잔류 방지 (PGM 송출 소리와 무관) */
-      render(); msg(r.message);
-    } else if (r && r.message) { msg(r.message); showAlert("⚠ " + r.message); }
-    pollProgram();
-    return;
-  }
-  const r = await progCmd("standby", { index: i });
-  if (r && r.ok) {
-    standbyOffBlack = false;
-    standbyIdx = i; current = i; render();
-    msg("⏸ 스탠바이 ON: " + (i + 1) + "번 " + items[i].name
-        + " 첫 화면이 PGM에 대기 중입니다. 재생을 누르면 시작합니다. (덱링크 출력 중)");
-  } else if (r && r.message) { msg(r.message); showAlert("⚠ " + r.message); }
-  pollProgram();
+  return i;
 }
-if ($("btnStandby")) $("btnStandby").onclick = () => standbySelected();
+/* 스탠바이 ON/OFF 버튼: 덱링크 송출을 켜고 끄는 유일한 곳 */
+async function toggleStandbyOutput(){
+  if (standbyBusy) return;
+  standbyBusy = true;
+  const sbBtn = $("btnStandby");
+  if (sbBtn) { sbBtn.disabled = true; sbBtn.textContent = "⏸ 스탠바이 처리 중…"; }
+  try {
+    let r = null;
+    if (progState.onair) {
+      r = await progCmd("standbyoff");
+      if (r && r.ok) {
+        standbyIdx = -1; standbyOffBlack = true;
+        [videoA, videoB].forEach(el => {
+          try { el.pause(); el.muted = true; el.removeAttribute("src"); el.load(); } catch(e) {}
+        });
+        applyPreviewAudio();
+        render();
+      }
+    } else {
+      const i = standbyTarget();
+      if (i < 0) return;
+      selected = i;
+      r = await progCmd("outputon", { index: i });
+      if (r && r.ok) { standbyOffBlack = false; standbyIdx = i; current = i; render(); }
+    }
+    if (r && r.message) msg(r.message);
+    if (r && r.ok === false) showAlert("⚠ " + r.message);
+    pollProgram();
+  } finally {
+    standbyBusy = false;
+    if (sbBtn) sbBtn.disabled = false;
+    renderStandbyTag();
+  }
+}
+if ($("btnStandby")) $("btnStandby").onclick = e => { e.currentTarget.blur(); toggleStandbyOutput(); };
 
 /* 홀드 수동 넘김: 켜면 Hold 항목이 끝나도 다음 첫 화면이 PGM으로 바로
    넘어오지 않고 끝 화면에서 기다린다. [다음 아이템 스탠바이]를 눌러야
@@ -4492,7 +4512,7 @@ function progCmd(action, body){
         /* 조작 직후 화면이 1초를 기다리지 않고 서버 상태로 바로 맞춰진다 */
         if (d && d.program && (progState.onair || action === "output"
                                || action === "manualhold" || action === "manualadvance"
-                               || action === "standby" || action === "standbyoff"
+                               || action === "standby" || action === "standbyoff" || action === "outputon"
                                || (body && body.on))) renderProgState(d.program);
       }
       return d;
@@ -5200,7 +5220,7 @@ function runStreamDeckAction(id){
   else if (id === "next-standby") nextItemStandby();
   else if (id === "take") doTake();
   else if (id === "manual-hold") setManualHold(!manualHold);
-  else if (id === "standby") standbySelected();
+  else if (id === "standby") toggleStandbyOutput();
   else return;
   msg("스트림덱: " + (SD_LABELS[id] || id));
 }
@@ -5291,27 +5311,28 @@ let outputOffByUser = false;      /* 이 화면에서 사용자가 송출을 끈
 let autoOutputTried = false;
 function ensureOutputOn(){ /* 덱링크 출력은 스탠바이로만 켠다 */ }
 
-$("btnProgOn").onclick = () => msg("덱링크 출력은 스탠바이 ON/OFF로만 켜고 끕니다.");
+$("btnProgOn").onclick = () => msg("덱링크 출력은 스탠바이 ON/OFF 버튼으로만 켜고 끕니다.");
 if ($("btnTake")) $("btnTake").onclick = () => doTake();
-/* 엔터키 = 스탠바이 ON/OFF, 스페이스바 = 재생, 송출 중 재생 중에는 TAKE.
-   입력 칸·다른 탭에서는 동작하지 않는다.
-   스탠바이 없이 재생하면 미리보기만 나오고 덱링크 출력은 나가지 않는다. */
+/* 엔터키 = PGM 대기 (송출 ON/OFF 안 함), 스페이스바 = 재생, 송출 중 재생 중에는 TAKE.
+   송출 ON/OFF는 스탠바이 버튼으로만 한다.
+   글자 입력 칸·다른 탭에서는 동작하지 않는다.
+   버튼에 포커스가 남아 있어도 버튼이 눌리지 않고 위 동작을 한다. */
 document.addEventListener("keydown", e => {
-  if (e.repeat || e.ctrlKey || e.altKey || e.metaKey) return;
+  if (e.ctrlKey || e.altKey || e.metaKey) return;
   if (document.hidden) return;
   if (typeof uiWindowLocked !== "undefined" && uiWindowLocked) return;
   const isSpace = e.code === "Space" || e.key === " ";
-  const isEnter = e.key === "Enter";
+  const isEnter = e.key === "Enter" && !e.isComposing;
   if (!isSpace && !isEnter) return;
   const page = $("pagePlay");
   if (!page || !page.classList.contains("on")) return;
   const t = e.target;
-  /* 입력 칸·버튼·링크 조작 중에는 전역 단축키를 실행하지 않는다.
-     버튼에 포커스가 있으면 Enter/Space는 그 버튼 클릭으로 한 번만 동작한다. */
-  if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA"
-            || t.tagName === "SELECT" || t.isContentEditable
-            || (t.closest && t.closest("button, a, [role='button']")))) return;
+  if (t && (t.isContentEditable || t.tagName === "TEXTAREA" || t.tagName === "SELECT"
+            || (t.tagName === "INPUT"
+                && !["checkbox","radio","range","button"].includes(t.type))
+            || (t.closest && t.closest("#ctxMenu, #exDrawer")))) return;
   e.preventDefault();
+  if (e.repeat) return;
   if (isEnter) standbySelected();
   /* 송출 중 재생 중 스페이스바는 일시정지가 아니라 TAKE다.
      스탠바이·수동 넘김 대기에서는 재생/다음 스탠바이로 동작한다. */

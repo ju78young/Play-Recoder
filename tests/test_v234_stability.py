@@ -208,19 +208,19 @@ def test_v234_passthrough_watchdog_reconnects(monkeypatch):
 def test_v234_keyboard_and_duplicate_guards_in_html():
     html = (Path(server.BASE) / "static" / "index.html").read_text(
         encoding="utf-8")
-    assert "e.repeat || e.ctrlKey || e.altKey || e.metaKey" in html
+    assert "if (e.repeat) return;" in html
     assert "document.hidden" in html
-    assert 't.closest("button, a, [role=\'button\']")' in html
+    assert 't.closest("#ctxMenu, #exDrawer")' in html
     assert "progCmdInFlight" in html
     assert "progCmdRenderedSeq" in html
     assert "standbyBusy" in html
     assert "refreshPvwStill(st);" in html
-    assert "엔터키 = 스탠바이 ON/OFF, 스페이스바 = 재생, 송출 중 재생 중에는 TAKE" in html
+    assert "엔터키 = PGM 대기 (송출 ON/OFF 안 함), 스페이스바 = 재생, 송출 중 재생 중에는 TAKE" in html
 
 
 def test_v234_version_unified():
-    assert server.APP_VERSION == "2.3.8"
+    assert server.APP_VERSION == "2.3.9"
     root = Path(server.BASE)
     for rel in ("app/application.py", "app/bootstrap.py",
                 "installer/Play-Recoder.iss"):
-        assert "2.3.8" in (root / rel).read_text(encoding="utf-8"), rel
+        assert "2.3.9" in (root / rel).read_text(encoding="utf-8"), rel

@@ -14,7 +14,7 @@
 ; 버전은 빌드 스크립트가 ISCC /DAppVersion=<version> 으로 넘긴다.
 
 #ifndef AppVersion
-  #define AppVersion "2.3.8"
+  #define AppVersion "2.3.9"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\dist\Play-Recoder"

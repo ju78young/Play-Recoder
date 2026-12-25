@@ -155,7 +155,7 @@ def is_installed_build(base=None, platform=None, frozen=None):
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.3.8")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.3.9")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -3242,6 +3242,11 @@ class RawDecoder:
         need = samples * 4               # 스테레오 s16 = 4바이트/샘플
         deadline = time.monotonic() + max(0.0, timeout)
         with self.cond:
+            # 앞서 무음으로 때운 분량이 뒤늦게 도착했으면 버려 화면과 다시 맞춘다
+            late = min(getattr(self, "_audio_late", 0), len(self.audio_buf))
+            if late:
+                del self.audio_buf[:late]
+                self._audio_late -= late
             while len(self.audio_buf) < need and not self.eof and self._run:
                 left = deadline - time.monotonic()
                 if left <= 0:
@@ -3250,6 +3255,8 @@ class RawDecoder:
             data = bytes(self.audio_buf[:need])
             del self.audio_buf[:need]
         if len(data) < need:
+            if not self.eof:
+                self._audio_late = getattr(self, "_audio_late", 0) + need - len(data)
             data += b"\x00" * (need - len(data))
         return data
 
@@ -3262,6 +3269,7 @@ class RawDecoder:
         with self.cond:
             self.frames.clear()
             self.audio_buf = bytearray()
+            self._audio_late = 0
             self.cond.notify_all()
 
     @property
@@ -4132,9 +4140,9 @@ class ProgramPlayer:
                             # 틱 수만큼 소리가 화면보다 앞서 영구히 어긋난다
                             # (실측 -33ms, 디코더가 느리면 그 이상). 첫 프레임이
                             # 나온 뒤에는 늦은 틱에도 소리를 그대로 흘려보낸다.
+                            # 화면이 멈춘 틱에는 소리도 꺼내지 않는다(무음).
+                            # 소리만 흘리면 늦은 프레임마다 33ms씩 영구히 앞선다.
                             frame = self._hold_or_black()
-                            if getattr(dec, "pgm_started", False):
-                                audio = dec.take_audio(samples, timeout=0)
                     else:
                         audio = dec.take_audio(samples)
                         # 첫 프레임이 나온 틱부터 소리와 짝을 맞춰 꺼낸다
@@ -5414,6 +5422,12 @@ class ProgramOut:
                 self._pair_state = {}
             # 프레임에 보낸 시각을 붙여 출력 대기 시간을 잰다 (프레임 내용은 그대로)
             stamped = (frame, time.monotonic()) if frame is not None else None
+            # 어느 한쪽 큐가 가득 차면 이번 쌍은 둘 다 넣지 않는다.
+            # 한쪽만 버려지면 영상·소리 개수가 어긋나 립싱크가 영구히 밀린다.
+            if self._frame_q.full() or self._audio_q.full():
+                with self.lock:
+                    self.dropped += 1
+                continue
             dropped = put_paired(self._frame_q, self._audio_q,
                                  stamped, audio, self._pair_state)
             if dropped:
@@ -7236,6 +7250,29 @@ def standby_off_output():
     return COMMAND_GATE.execute("standby_off", _run)
 
 
+def cue_pgm(index=None):
+    """PGM 대기만 한다. 덱링크 출력 ON/OFF는 건드리지 않는다."""
+    def _run():
+        ok, msg = PROGRAM.standby(index)
+        if ok:
+            PROGRAM._cue_pvw_async(force=True)   # 다음 항목을 PVW에 대기
+        return ok, msg
+    return COMMAND_GATE.execute("cue_pgm", _run)
+
+
+def output_off():
+    """스탠바이 버튼 OFF: 재생 중이어도 정지하고 덱링크 출력을 끈다."""
+    def _run():
+        with PROGRAM.lock:
+            mode = PROGRAM.mode
+        if mode == "standby":
+            return standby_off_output()
+        PROGRAM.stop()
+        ok, msg = pgm_output_stop("disable")
+        return ok, ("덱링크 출력 OFF" if ok else msg)
+    return COMMAND_GATE.execute("standby_off", _run)
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -7257,7 +7294,7 @@ class Handler(BaseHTTPRequestHandler):
         with _UPDATE_WORK_LOCK:
             blocked = update_guard_reason()
             starts = (action in ("play", "take", "next", "prev", "goto",
-                                 "seek", "seekrel", "standby", "skip")
+                                 "seek", "seekrel", "standby", "outputon", "skip")
                       or (action == "output" and bool(d.get("on", True))))
             if blocked and starts:
                 self._json({"ok": False, "message": blocked,
@@ -7278,9 +7315,11 @@ class Handler(BaseHTTPRequestHandler):
             elif action == "stop":
                 ok, msg = _program_command("stop", PROGRAM.stop)
             elif action == "standby":
+                ok, msg = cue_pgm(d.get("index"))
+            elif action == "outputon":
                 ok, msg = standby_on(d.get("index"))
             elif action == "standbyoff":
-                ok, msg = standby_off_output()
+                ok, msg = output_off()
             elif action == "manualhold":
                 ok, msg = PROGRAM.set_manual_hold(bool(d.get("on")))
             elif action == "manualadvance":
