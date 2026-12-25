@@ -1534,6 +1534,13 @@ def _program_reset():
         except Exception:
             pass
     server.PROGRAM.stop_clock()
+    # v2.3.10: stop()은 PVW 대기 디코더를 살려 두므로, 여기서 멈추지 않고
+    # 참조만 버리면 ffmpeg·스레드가 시험 사이에 쌓여 뒤 시험이 스레드 한도에서 깨진다.
+    with server.PROGRAM.lock:
+        leftover = [(slot, dec) for slot, dec in server.PROGRAM.decoders.items()
+                    if dec is not None]
+        server.PROGRAM.decoders = {"A": None, "B": None}
+    server.PROGRAM._stop_decs(leftover)
     with server.PROGRAM.lock:
         server.PROGRAM.items = []
         server.PROGRAM.mode = "stop"

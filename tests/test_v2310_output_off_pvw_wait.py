@@ -61,13 +61,17 @@ def _reset():
             pass
     server.PROGRAM.stop_clock()
     with server.PROGRAM.lock:
+        leftover = [(slot, dec) for slot, dec in server.PROGRAM.decoders.items()
+                    if dec is not None]
+        server.PROGRAM.decoders = {"A": None, "B": None}
+    server.PROGRAM._stop_decs(leftover)
+    with server.PROGRAM.lock:
         server.PROGRAM.items = []
         server.PROGRAM.mode = "stop"
         server.PROGRAM.play_mode = "news"
         server.PROGRAM.current = -1
         server.PROGRAM.position = 0
         server.PROGRAM.active = "A"
-        server.PROGRAM.decoders = {"A": None, "B": None}
         server.PROGRAM._clear_pvw_locked()
         server.PROGRAM.pvw_shown = None
         server.PROGRAM._last_audio = b""
