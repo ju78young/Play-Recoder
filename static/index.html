@@ -854,6 +854,62 @@
                   font-size:15px;font-weight:700;color:#123;padding:9px 10px;border-radius:7px;cursor:pointer}
   #ctxMenu button:hover{background:#e3ecf7}
   #ctxMenu button:disabled{color:#9db2c8;cursor:default;background:none}
+  #ctxMenu .sep{height:1px;background:#dbe3ee;margin:4px 2px}
+  #ctxMenu button.ctxdanger{color:#b91c1c}
+  #ctxMenu button.ctxdanger:hover{background:#fee2e2}
+  /* v2.3.9: E-VCR 큐시트 불러오기·빈 슬롯 */
+  .evcrrow{display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:nowrap}
+  .evcrrow button{flex:1 1 0;min-height:34px;padding:5px 6px;font-size:12.5px;font-weight:800;
+    border:2px solid #b9c9dc;border-radius:8px;background:#fff;color:#0d3c6b;cursor:pointer;white-space:nowrap}
+  .evcrrow button:hover{background:#e3ecf7}
+  .evcrrow button .cnt{display:inline-block;min-width:20px;padding:0 6px;border-radius:999px;
+    background:#f59e0b;color:#111827;font-size:11.5px;font-weight:900}
+  .evcrrow button.on{background:#fde68a;border-color:#d97706}
+  #pagePlay #list li.slot-empty{background:repeating-linear-gradient(135deg,#fffdf5,#fffdf5 10px,#fff7e0 10px,#fff7e0 20px);
+    border:2px dashed #d97706;box-shadow:none;opacity:1}
+  #pagePlay #list li.slot-empty .name{color:#92400e;font-weight:800;text-decoration:none}
+  #pagePlay #list li.slot-empty .sub{color:#b45309}
+  #pagePlay #list li.slot-empty .thumb.empty{display:flex;align-items:center;justify-content:center;
+    background:#fef3c7;border:1px dashed #d97706;border-radius:6px;font-size:16px;width:52px;height:32px}
+  #pagePlay #list li.slot-empty .trimline{display:none}
+  #pagePlay #list li.slot-empty .st.slot{background:#d97706;color:#fff;font-size:10px;border-radius:6px;
+    padding:2px 2px;white-space:normal;line-height:1.15;word-break:keep-all;overflow-wrap:anywhere}
+  #pagePlay #list li.slot-empty .durcell{color:#b45309}
+  #pagePlay #list li.slot-missing{background:#fff1f2;border:2px dashed #dc2626}
+  #pagePlay #list li.slot-missing .st.slot{background:#dc2626;color:#fff}
+  #pagePlay #list li.slot-missing .name{color:#b91c1c}
+  .evcr-modal .box{max-width:1000px}
+  .evcr-modal h3{margin:12px 0 4px;font-size:16px}
+  .evcr-modal .row{margin-top:8px;align-items:center}
+  .evcr-modal label{font-size:13px;font-weight:800;color:#33475f;white-space:nowrap}
+  .evcr-modal input[type=text],.evcr-modal input[type=password],.evcr-modal input[type=date]{font-size:15px;padding:8px 10px;border:1px solid #b9c4d8;border-radius:8px;min-width:0}
+  .evcr-modal .row button{font-size:15px;padding:9px 14px}
+  .evcr-modal .hint{font-size:12.5px;color:#64748b;line-height:1.45}
+  .evcr-modal .status{margin-top:8px;font-size:14px;font-weight:700;color:#33475f;min-height:20px}
+  .evcr-modal .status.err{color:#b91c1c}.evcr-modal .status.ok{color:#15803d}
+  .evcr-list{max-height:300px;overflow:auto;margin-top:8px;border:1px solid #dbe3ee;border-radius:10px;display:none}
+  .evcr-list.on{display:block}
+  .evcr-item{display:flex;gap:10px;align-items:center;padding:8px 10px;border-bottom:1px solid #eef2f7;font-size:14px}
+  .evcr-item:last-child{border-bottom:0}
+  .evcr-item .num{flex:0 0 28px;font-weight:900;color:#33475f;text-align:center}
+  .evcr-item .ttl{flex:1 1 34%;min-width:0;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .evcr-item .clip{flex:1 1 40%;min-width:0;font-size:12.5px;color:#475569;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .evcr-item .badge{flex:0 0 auto;font-size:12px;font-weight:800;border-radius:999px;padding:3px 9px}
+  .evcr-item .badge.assigned{background:#dcfce7;color:#166534}
+  .evcr-item .badge.empty{background:#fef3c7;color:#92400e}
+  .evcr-item .badge.missing{background:#fee2e2;color:#b91c1c}
+  .clipmodal .box{max-width:780px}
+  .clipmodal .cliplist{max-height:340px;overflow:auto;margin-top:10px;border:1px solid #dbe3ee;border-radius:10px}
+  .clipmodal .cliprow{display:flex;gap:10px;align-items:center;width:100%;text-align:left;border:0;border-bottom:1px solid #eef2f7;background:#fff;padding:9px 12px;font-size:14px;cursor:pointer}
+  .clipmodal .cliprow:hover{background:#e3ecf7}
+  .clipmodal .cliprow .nm{flex:1 1 auto;min-width:0;font-weight:800;color:#0f2a4a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .clipmodal .cliprow .dr{flex:0 0 78px;font-family:Consolas,monospace;font-size:13px;color:#1d4ed8;text-align:right}
+  .clipmodal .cliprow .pt{flex:0 1 38%;min-width:0;font-size:11.5px;color:#64748b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .clipmodal .cliprow.suggest{background:#eff6ff}
+  .clipmodal .row input[type=text]{font-size:15px;padding:8px 10px;border:1px solid #b9c4d8;border-radius:8px;flex:1;min-width:0}
+  .clipmodal .row button{font-size:14px;padding:9px 12px}
+  .clipmodal .hint{font-size:12.5px;color:#64748b;margin-top:4px}
+  .clipmodal .box>h2{margin-bottom:4px}
   .bulkrow{display:flex;gap:7px;align-items:center;margin-top:8px;flex-wrap:wrap}
   .bulkrow .lbl{font-size:13px;font-weight:800;color:#33475f}
   .bulkrow button{flex:1;min-height:40px;font-size:14px;font-weight:800;
@@ -1772,6 +1828,11 @@
         <button class="codecbadge" id="codecBadge" title="누르면 녹화 탭 코덱 설정으로 이동합니다">H.264</button>
         <button class="standbybtn" id="btnStandby" aria-pressed="false" title="선택한 항목의 첫 화면 스틸을 PGM에 올려 놓고 대기합니다. 스탠바이 ON이면 덱링크 출력이 나가고, 다시 눌러 OFF로 끄면 덱링크 출력이 꺼지고 미리보기는 블랙이 됩니다.">⏸ 스탠바이 OFF · 출력 꺼짐</button>
 </div>
+      <div class="evcrrow" aria-label="E-VCR 큐시트 불러오기와 빈 슬롯 채우기">
+        <button id="btnEvcrImport" title="Auto-News(뉴스데스크)에서 내보낸 evcr-playlist JSON 파일이나 Auto-News 서버의 큐시트를 불러와 플레이리스트로 만듭니다">📥 E-VCR 큐시트</button>
+        <button id="btnFillEmpty" title="빈 슬롯(클립 미지정)을 차례로 골라 클립을 등록합니다 — 하나 채우면 다음 빈 슬롯으로 넘어갑니다">⛳ 빈 슬롯만 채우기 <span class="cnt" id="fillEmptyCount">0</span></button>
+        <button id="btnEmptyOnly" aria-pressed="false" title="빈 슬롯(클립 미지정·클립 없음)만 골라서 봅니다">☐ 빈 슬롯만 보기</button>
+      </div>
       <div class="plhead"><span>번호</span><span>썸네일</span><span>파일명</span><span>길이</span><span title="지금 기준으로 이 클립이 시작되는 예정 시각">예정 시작</span><span>상태</span><span></span></div><ul id="list"></ul>
       <div class="summary"><span class="nowclock" id="sumNow" title="현재 시각">현재 --:--:--</span><span id="sumCount">0개</span><span id="sumTotal">전체 0:00:00</span><span id="sumLeft">남은 목록 0:00:00</span><span id="sumEndClock" title="지금 시간 기준으로 목록이 끝나는 예정 시각">종료 예정 --:--:--</span></div>
       <div class="bulkrow excluderow" aria-label="재생 방식 일괄 적용과 선택 항목 제외">
@@ -2133,6 +2194,16 @@
         <div id="uploadJobs"><div class="note">아직 업로드한 파일이 없습니다.</div></div>
         <button class="wide" id="btnRetry" style="background:#475569">실패한 업로드 다시 시도</button>
       </div>
+      <div class="card" id="evcrSettingsCard">
+        <h2>🔌 E-VCR (Auto-News) 연동</h2>
+        <div class="note">Auto-News 뉴스데스크의 <b>E-VCR 클립 연동</b>이 조회하는 클립 목록입니다. 이 PC의 <b>http://&lt;이 PC IP&gt;:8780/api/clips</b> 가 자동으로 열립니다(읽기 전용 · LAN).</div>
+        <label class="f">클립 라이브러리 폴더 (여러 개는 ; 로 구분 — 비우면 업로드·녹화 폴더만)</label>
+        <input type="text" class="full" id="clipLibraryDirs" placeholder="예: D:\VTR;E:\클립">
+        <label class="f">Auto-News 서버 주소 (선택 — 'E-VCR 큐시트' 창의 기본값)</label>
+        <input type="text" class="full" id="evcrAutoNewsUrl" placeholder="예: http://192.168.0.10:8780">
+        <button class="wide" id="btnEvcrSettingsSave">E-VCR 설정 저장</button>
+        <div class="note" id="evcrSettingsNote"></div>
+      </div>
     </div>
   </section>
 </main>
@@ -2379,6 +2450,67 @@
     </div>
   </div>
 </div>
+<div class="hdmodal evcr-modal" id="evcrModal" role="dialog" aria-label="E-VCR 큐시트 불러오기">
+  <div class="box">
+    <h2>📥 E-VCR 큐시트 불러오기 <span style="font-size:13px;color:#64748b;font-weight:600">(Auto-News evcr-playlist/1.0)</span></h2>
+    <div class="hint">Auto-News 뉴스데스크 큐시트에서 클립을 미리 지정한 항목은 자동으로 연결하고, <b>비워 둔 항목은 빈 슬롯(클립 미지정)</b>으로 그대로 가져와 여기서 채웁니다. 불러오면 지금 플레이리스트는 이 큐시트로 바뀝니다.</div>
+    <h3>1) Auto-News 서버에서 직접 불러오기</h3>
+    <div class="row">
+      <label for="evcrUrl">Auto-News 주소</label>
+      <input type="text" id="evcrUrl" placeholder="http://192.168.0.10:8780">
+    </div>
+    <div class="row">
+      <label for="evcrDate">날짜</label>
+      <input type="date" id="evcrDate">
+      <label for="evcrNews">뉴스 ID</label>
+      <input type="text" id="evcrNews" placeholder="news1" style="max-width:140px">
+      <label for="evcrToken">토큰(선택)</label>
+      <input type="password" id="evcrToken" placeholder="로그인 토큰" autocomplete="off" style="max-width:170px">
+      <button id="btnEvcrFetch" class="primary">서버에서 불러오기</button>
+    </div>
+    <div class="hint">이 PC의 E-VCR 클립 API 주소는 <b id="evcrClipApi">http://&lt;이 PC IP&gt;:8780/api/clips</b> 입니다 — Auto-News <b>설정 → E-VCR 클립 연동</b>의 서버 주소에 넣으세요. 토큰은 이 요청에만 쓰고 저장하지 않습니다.</div>
+    <h3>2) Auto-News에서 내보낸 JSON 파일 가져오기</h3>
+    <div class="row">
+      <input type="file" id="evcrFile" accept=".json,application/json" style="font-size:14px">
+    </div>
+    <div class="status" id="evcrStatus"></div>
+    <div class="evcr-list" id="evcrResult"></div>
+    <div class="row" style="justify-content:flex-end;margin-top:12px">
+      <button id="btnEvcrApply" class="primary" disabled>플레이리스트에 적용</button>
+      <button id="btnEvcrModalClose" style="background:#475569;color:#fff">닫기</button>
+    </div>
+  </div>
+</div>
+<div class="hdmodal clipmodal" id="clipModal" role="dialog" aria-label="클립 등록·교체">
+  <div class="box">
+    <h2 id="clipModalTitle">🎞 클립 등록</h2>
+    <div class="hint" id="clipModalSub"></div>
+    <div class="row" style="margin-top:8px">
+      <input type="text" id="clipSearch" placeholder="클립 이름 찾기">
+      <button id="btnClipReload">🔄 새로고침</button>
+    </div>
+    <div class="cliplist" id="clipList"><div class="hint" style="padding:10px">클립 목록을 불러오는 중…</div></div>
+    <div class="row" style="margin-top:10px">
+      <input type="text" id="clipDirectPath" placeholder="라이브러리에 없는 파일 경로 직접 입력 (예: D:\VTR\clip.mxf)">
+      <button id="btnClipDirect">이 파일 사용</button>
+    </div>
+    <div class="row" style="justify-content:flex-end;margin-top:10px">
+      <button id="btnClipClear" style="background:#b45309;color:#fff">클립 비우기 (빈 슬롯으로)</button>
+      <button id="btnClipModalClose" style="background:#475569;color:#fff">닫기</button>
+    </div>
+  </div>
+</div>
+<div class="hdmodal" id="itemEditModal" role="dialog" aria-label="제목·메모 수정">
+  <div class="box" style="max-width:560px">
+    <h2>✏ 제목·메모 수정</h2>
+    <div class="row" style="margin-top:8px"><label for="itemEditTitle" style="font-weight:800;color:#33475f">제목</label><input type="text" id="itemEditTitle"></div>
+    <div class="row" style="margin-top:8px"><label for="itemEditNote" style="font-weight:800;color:#33475f">메모</label><input type="text" id="itemEditNote"></div>
+    <div class="row" style="justify-content:flex-end;margin-top:12px">
+      <button id="btnItemEditSave" class="primary">저장</button>
+      <button id="btnItemEditClose" style="background:#475569;color:#fff">취소</button>
+    </div>
+  </div>
+</div>
 <div id="ctxMenu" role="menu"></div>
 <script>
 const $ = id => document.getElementById(id);
@@ -2516,6 +2648,14 @@ if ($("btnPreviewMute")) $("btnPreviewMute").onclick = e => {
   setPreviewMuted(!previewMuted);
 };
 let items = [];        // {path,name,duration,codec,width,height,excluded}
+/* v2.3.9: E-VCR(빈 슬롯·큐시트·클립 등록) 상태 */
+let emptyOnlyFilter = false;   // 빈 슬롯만 보기
+let fillEmptyMode = false;     // 빈 슬롯만 채우기: 하나 채우면 다음 빈 슬롯으로 넘어감
+let clipModalCtx = { index: -1, chain: false };
+let itemClipboard = null;      // 우클릭 메뉴 복사/붙여넣기
+let clipLibrary = null;        // /api/clips 결과
+let evcrPendingResult = null;  // E-VCR 불러오기 결과 (적용 대기)
+let itemEditIndex = -1;
 let current = -1;
 let selected = -1;     // 목록에서 한 번 눌러 선택한 항목 (스킵하면 재생 제외)
 let offset = 0;        // 스트림 시작 지점(초)
@@ -2574,8 +2714,23 @@ function updateCodecBadge(){
 }
 function cur(){ return items[current]; }
 /* 재생 제외(스킵 표시): 선택한 항목에서 다음 스킵을 누르면 excluded=true.
-   제외 항목은 연속 재생·이전/다음·시간 계산·예정 시작에서 모두 빠진다. */
-function isExcluded(it){ return !!(it && it.excluded); }
+   제외 항목은 연속 재생·이전/다음·시간 계산·예정 시작에서 모두 빠진다.
+   v2.3.9: E-VCR 빈 슬롯(클립 미지정)은 자리만 지키고 재생 대상이 아니다. */
+function isEmptySlot(it){ return !!(it && it.empty && !it.path); }
+function slotStatusOf(it){
+  if (!it) return "";
+  if (isEmptySlot(it)) return it.slot_status === "missing" ? "missing" : "empty";
+  return it.slot_status || (it.path ? "assigned" : "empty");
+}
+function itemTitle(it){
+  if (!it) return "";
+  return it.title || it.name || "빈 슬롯";
+}
+function isExcluded(it){
+  if (!it) return false;
+  if (isEmptySlot(it)) return true;
+  return !!it.excluded;
+}
 /* 항목 끝 동작: hold=끝나면 다음 클립 첫 화면에서 대기 / next=연속 자동 재생.
    명시가 없으면 Hold가 기본이다. 연속은 항목 토글·전체 연속으로 바꾼다. */
 function endActionOf(it){
@@ -2718,11 +2873,18 @@ function scheduledStarts(){
     startIdx = current + 1;
     blocked = !!(endActionOf(cur()) === "hold" || cur().loop);
     for (let i = 0; i < current; i++)
-      out[i] = isExcluded(items[i])
+      out[i] = isEmptySlot(items[i])
+        ? { text: "빈 슬롯", blocked: true, title: "빈 슬롯 — 클립을 등록하면 재생됩니다" }
+        : isExcluded(items[i])
         ? { text: "제외", blocked: true, title: "스킵으로 재생에서 제외된 항목" }
         : { text: "지남", blocked: true, title: "이미 지난 항목" };
   }
   for (let i = startIdx; i < items.length; i++) {
+    if (isEmptySlot(items[i])) {
+      out[i] = { text: "빈 슬롯", blocked: true,
+                 title: "빈 슬롯 — 클립을 등록하면 재생됩니다" };
+      continue;
+    }
     if (isExcluded(items[i])) {
       out[i] = { text: "제외", blocked: true,
                  title: "스킵으로 재생에서 제외된 항목" };
@@ -2755,37 +2917,53 @@ function hideCtxMenu(){ $("ctxMenu").classList.remove("on"); }
 function showCtxMenu(i, x, y){
   const it = items[i]; if (!it) return;
   const menu = $("ctxMenu");
-  const excluded = isExcluded(it);
+  const empty = isEmptySlot(it);
+  const missing = empty && slotStatusOf(it) === "missing";
+  const excluded = !empty && isExcluded(it);
   menu.innerHTML = "";
   const head = document.createElement("div");
   head.className = "ctxhead";
-  head.textContent = (i + 1) + "번 · " + it.name;
+  head.textContent = (i + 1) + "번 · " + itemTitle(it)
+    + (empty ? (missing ? " (빈 슬롯 · 클립 없음)" : " (빈 슬롯 · 클립 미지정)") : "");
   menu.appendChild(head);
-  const add = (label, fn, disabled) => {
+  const add = (label, fn, disabled, cls) => {
     const b = document.createElement("button");
     b.textContent = label; b.disabled = !!disabled;
+    if (cls) b.className = cls;
     b.onclick = () => { hideCtxMenu(); fn(); };
     menu.appendChild(b);
+    return b;
   };
-  add("▶ 재생", () => play(i), excluded);
+  const sep = () => {
+    const d = document.createElement("div"); d.className = "sep"; menu.appendChild(d);
+  };
+  add("▶ 재생", () => play(i), empty || excluded);
+  add("📺 PVW에 바로 올리기 (Cue)", () => cueToPvw(i), empty || excluded);
   add("⏸ 이 아이템 스탠바이 (PGM 첫 화면 대기)", () => {
     selected = i;
     standbySelected();
-  }, excluded);
-  add("⏸ PVW에 세우기 (다음 화면 대기)", () => {
-    cueStandby(i);
-    progCmd("pvw", { index: i }).then(r => { if (r && r.message) msg(r.message); });
-  }, excluded);
+  }, empty || excluded);
+  sep();
+  add(empty ? "🎞 클립 등록 (빈 슬롯 채우기)" : "🎞 클립 교체",
+      () => openClipPicker(i, { chain: false }));
+  add("🗂 클립 비우기 (빈 슬롯 유지)", () => clearSlotClip(i), empty || i === current);
+  add("✏ 제목·메모 수정", () => openItemEdit(i));
+  add("📁 파일 위치 열기", () => revealItem(i), empty);
+  sep();
+  add("📋 복사", () => copyItem(i));
+  add("📋 붙여넣기 (바로 아래)", () => pasteItem(i), !itemClipboard);
+  add("⧉ 복제 (바로 아래)", () => duplicateItem(i));
+  sep();
+  add("⤵ 다음 순서로 보내기", () => moveItemToNext(i), i === current || items.length < 2);
+  add("↑ 위로 이동", () => moveItem(i, i - 1), i <= 0);
+  add("↓ 아래로 이동", () => moveItem(i, i + 1), i >= items.length - 1);
+  add("⤒ 맨 위로", () => moveItem(i, 0), i <= 0);
+  add("⤓ 맨 아래로", () => moveItem(i, items.length - 1), i >= items.length - 1);
+  sep();
   add(i === current ? "⏭ 스킵 (다음 파일로)"
       : excluded ? "⏭ 스킵 해제" : "⏭ 스킵 (재생에서 제외)",
-      () => skipItem(i));
-  add("목록에서 빼기", () => {
-    items.splice(i, 1);
-    if (current > i) current--; else if (current === i) current = -1;
-    if (standbyIdx > i) standbyIdx--; else if (standbyIdx === i) standbyIdx = -1;
-    if (selected > i) selected--; else if (selected === i) selected = -1;
-    render();
-  });
+      () => skipItem(i), empty && i !== current);
+  add("🗑 삭제", () => deleteItem(i), false, "ctxdanger");
   menu.classList.add("on");
   const r = menu.getBoundingClientRect();
   /* 화면 배율(zoom)이 걸려 있으면 위치 좌표도 같은 비율로 나눠 준다 */
@@ -2807,28 +2985,34 @@ function render(){
   ul.innerHTML = "";
   const starts = scheduledStarts();
   const nextIdx = nextPlayable(current);   /* 제외 항목은 다음 표시에서도 빠진다 */
-  items.forEach((it, i) => {
+  const visIdx = [];
+  items.forEach((it, i) => { if (!emptyOnlyFilter || isEmptySlot(it)) visIdx.push(i); });
+  visIdx.forEach(i => {
+    const it = items[i];
+    const empty = isEmptySlot(it);
+    const slot = slotStatusOf(it);
     const li = document.createElement("li");
     li.draggable = true; li.dataset.i = i;
     li.className = [i === current ? "playing" : i === nextIdx ? "next" : "",
                     i === selected ? "selected" : "",
-                    isExcluded(it) ? "excluded" : "",
+                    empty ? (slot === "missing" ? "slot-empty slot-missing" : "slot-empty")
+                          : (isExcluded(it) ? "excluded" : ""),
                     endActionOf(it) === "hold" ? "end-hold" : "end-next"].filter(Boolean).join(" ");
-    const st = isExcluded(it) ? '<span class="st excluded">제외</span>'
+    const st = empty
+      ? '<span class="st slot">' + (slot === "missing" ? "빈 슬롯 · 클립 없음" : "빈 슬롯 · 클립 미지정") + '</span>'
+      : isExcluded(it) ? '<span class="st excluded">제외</span>'
       : i === standbyIdx && i === current ? '<span class="st standby">⏸ 준비중</span>'
       : i === current ? '<span class="st play">▶ 재생중</span>'
       : i === nextIdx ? '<span class="st next">다음</span>'
       : '<span class="st wait">대기</span>';
     /* 코덱(H.264·H.265·HD422 등)은 썸네일 위 배지 대신 해상도 옆에 표시해 썸네일을 가리지 않는다 */
     const codecText = codecLabel(it);
-    li.innerHTML = `<span class="grip">${i+1}</span>
-      <div class="thumb"><span aria-hidden="true">🎞</span>
-        <img alt="" loading="lazy" decoding="async"></div>
-      <div class="meta"><div class="name"></div>
-      <div class="sub">${channelOf(it) ? '<span class="listch">CH'+channelOf(it)+'</span>' : ""}${it.width ? '<span class="dims">'+it.width+"×"+it.height+'</span>' : ""}${codecText ? (it.width ? '<span class="sep">·</span>' : "") + '<span class="codecmeta">' + codecText + '</span>' : ""}</div></div>
-      <span class="durcell" title="${hasTrim(it) ? "구간 길이 (전체 " + fmt(it.duration) + ")" : ""}">${it.live ? "LIVE" : fmt(segDur(it))}</span><span class="startcell${starts[i] && starts[i].blocked ? " blocked" : ""}" title="${starts[i] ? starts[i].title : ""}">${starts[i] ? starts[i].text : "--:--:--"}</span>${st}
-      <button class="del" title="목록에서 빼기">✕</button>
-      <div class="trimline" title="재생 길이를 1초 단위로 조절 (누르면 바로 적용)">
+    const title = itemTitle(it);
+    const subExtra = (it.title && it.name && it.title !== it.name)
+      ? '<span class="evcrfile">' + escHtml(it.name) + '</span>' : "";
+    const noteBit = it.note ? '<span class="evcrnote">📝 ' + escHtml(it.note) + '</span>' : "";
+    const durHtml = empty ? "--:--:--" : (it.live ? "LIVE" : fmt(segDur(it)));
+    const trimHtml = empty ? "" : `<div class="trimline" title="재생 길이를 1초 단위로 조절 (누르면 바로 적용)">
         <span class="tlbl">길이</span>
         <button class="trimstep" data-lenstep="-1"
           aria-label="${i+1}번 길이 1초 줄이기" title="길이 1초 줄이기">-1초</button>
@@ -2839,23 +3023,47 @@ function render(){
         <button class="endbtn ${endActionOf(it)}" data-endbtn="1"
           title="끝 동작 전환: Hold=끝나면 다음 클립 첫 화면에서 대기 / 연속=다음 클립 자동 재생">${endActionOf(it) === "hold" ? "⏸ Hold" : "▶▶ 연속"}</button>
       </div>`;
-    li.querySelector(".name").textContent = it.name;
-    const thumbImg = li.querySelector(".thumb img");
-    thumbImg.addEventListener("error", () => thumbImg.remove());
-    thumbImg.src = "/thumbnail?path=" + encodeURIComponent(it.path)
-      + "&v=" + encodeURIComponent(it.size || "");
-    li.title = it.name + (isExcluded(it)
+    li.innerHTML = `<span class="grip">${i+1}</span>
+      ${empty ? '<div class="thumb empty" aria-hidden="true">📭</div>'
+              : '<div class="thumb"><span aria-hidden="true">🎞</span>\n        <img alt="" loading="lazy" decoding="async"></div>'}
+      <div class="meta"><div class="name"></div>
+      <div class="sub">${empty
+        ? '<span class="evcrsub">' + escHtml(slot === "missing"
+            ? "지정 클립을 찾지 못했습니다 · 우클릭 → 클립 교체"
+            : "클립 미지정 · 우클릭/더블클릭 → 클립 등록") + '</span>'
+        : subExtra
+          + (channelOf(it) ? '<span class="listch">CH'+channelOf(it)+'</span>' : "")
+          + (it.width ? '<span class="dims">'+it.width+"×"+it.height+'</span>' : "")
+          + (codecText ? (it.width ? '<span class="sep">·</span>' : "") + '<span class="codecmeta">' + codecText + '</span>' : "")
+          + noteBit}</div></div>
+      <span class="durcell" title="${hasTrim(it) ? "구간 길이 (전체 " + fmt(it.duration) + ")" : ""}">${durHtml}</span><span class="startcell${starts[i] && starts[i].blocked ? " blocked" : ""}" title="${starts[i] ? starts[i].title : ""}">${starts[i] ? starts[i].text : "--:--:--"}</span>${st}
+      <button class="del" title="목록에서 빼기">✕</button>
+      ${trimHtml}`;
+    li.querySelector(".name").textContent = title;
+    if (!empty) {
+      const thumbImg = li.querySelector(".thumb img");
+      thumbImg.addEventListener("error", () => thumbImg.remove());
+      thumbImg.src = "/thumbnail?path=" + encodeURIComponent(it.path)
+        + "&v=" + encodeURIComponent(it.size || "");
+    }
+    li.title = title + (empty
+      ? (slot === "missing" ? " · 빈 슬롯(지정 클립 없음) — 우클릭 → 클립 교체"
+                            : " · 빈 슬롯(클립 미지정) — 우클릭 → 클립 등록")
+      : isExcluded(it)
       ? " · 재생 제외됨 (선택하고 '제외 / 해제'를 누르면 해제)"
       : " · 한 번 눌러 선택하고 '제외 / 해제'를 누르면 재생에서 제외");
     li.addEventListener("click", () => {
       selected = i;
       document.querySelectorAll("#list li[data-i]").forEach(x =>
         x.classList.toggle("selected", Number(x.dataset.i) === selected));
-      msg((i + 1) + "번 " + it.name + " 선택됨 · " + (isExcluded(it)
+      msg((i + 1) + "번 " + title + " 선택됨 · " + (empty
+        ? "빈 슬롯입니다 — 우클릭 → '클립 등록' 또는 더블클릭으로 클립을 채우세요."
+        : isExcluded(it)
         ? "'제외 / 해제'를 누르면 제외가 풀립니다."
         : "⏸ 스탠바이를 누르면 PGM에 첫 화면이 대기하고, 재생을 누르면 시작합니다."));
     });
     li.addEventListener("dblclick", () => {
+      if (empty) { openClipPicker(i, { chain: false }); return; }
       /* 송출 중에는 더블클릭해도 곧바로 송출(PGM)하지 않고 PVW에만
          세운다 — 방송 중에 잘못 눌렀다고 화면이 바뀌면 안 된다. 송출은 TAKE로. */
       if (progState.onair) {
@@ -2958,10 +3166,11 @@ function render(){
   // 파일이 적거나 없어도 기본 칸이 채워져 보이게 빈 행을 채운다.
   const MIN_PLAYLIST_ROWS = 10;
   for (let i = items.length; i < MIN_PLAYLIST_ROWS; i++) {
+    if (emptyOnlyFilter && i >= visIdx.length) break;   /* 빈 슬롯만 보기: 보이는 칸까지만 채운다 */
     const li = document.createElement("li");
     li.className = "empty-slot";
     li.setAttribute("aria-hidden", "true");
-    li.innerHTML = `<span class="grip">${i+1}</span>
+    li.innerHTML = `<span class="grip">${emptyOnlyFilter ? "" : (i+1)}</span>
       <div class="thumb empty" aria-hidden="true">🎞</div>
       <div class="meta"><div class="name">빈 칸</div><div class="sub">끌어다 놓으세요</div></div>
       <span class="durcell">--:--:--</span><span class="startcell blocked">--:--:--</span><span class="st wait">대기</span><span></span>
@@ -2990,9 +3199,21 @@ function render(){
     .reduce((a,x)=>a+segDur(x),0);
   if (cur() && !isExcluded(cur()))
     left = Math.max(0, left - Math.max(0, pos() - trimStart(cur())));
-  const excludedCount = items.filter(isExcluded).length;
+  const excludedCount = items.filter(x => isExcluded(x) && !isEmptySlot(x)).length;
+  const emptyCount = items.filter(isEmptySlot).length;
   $("sumCount").textContent = items.length + "개"
-    + (excludedCount ? " (제외 " + excludedCount + "개)" : "");
+    + (excludedCount ? " (제외 " + excludedCount + "개)" : "")
+    + (emptyCount ? " (빈 슬롯 " + emptyCount + "개)" : "");
+  const fec = $("fillEmptyCount"); if (fec) fec.textContent = String(emptyCount);
+  const beo = $("btnEmptyOnly");
+  if (beo) {
+    beo.classList.toggle("on", emptyOnlyFilter);
+    beo.setAttribute("aria-pressed", emptyOnlyFilter ? "true" : "false");
+    beo.textContent = (emptyOnlyFilter ? "☑ 빈 슬롯만 보기" : "☐ 빈 슬롯만 보기")
+      + (emptyCount ? " (" + emptyCount + ")" : "");
+  }
+  const bfe = $("btnFillEmpty");
+  if (bfe) bfe.classList.toggle("on", fillEmptyMode);
   $("sumTotal").textContent = "전체 " + fmt(total);
   $("sumLeft").textContent = "남은 목록 " + fmt(current>=0?left:total);
   updateEndClock();
@@ -3028,6 +3249,11 @@ function streamUrl(it, start, tag){
 function play(i, startAt, keepPaused){
   const opts = arguments[3] || {};
   if (i < 0 || i >= items.length) return;
+  if (isEmptySlot(items[i])) {
+    msg((i + 1) + "번 " + itemTitle(items[i])
+        + " : 빈 슬롯입니다. 우클릭 → '클립 등록'·더블클릭으로 클립을 채운 뒤 재생하세요.");
+    return;
+  }
   if (isExcluded(items[i])) {
     msg((i + 1) + "번 " + items[i].name
         + " : 재생에서 제외된 항목입니다. 선택하고 '제외 / 해제'를 누르면 해제됩니다.");
@@ -3378,6 +3604,11 @@ renderManualHold();
 function toggleExcludeAt(i){
   const it = items[i];
   if (!it) return;
+  if (isEmptySlot(it)) {
+    msg((i + 1) + "번 " + itemTitle(it)
+        + " : 빈 슬롯은 재생 제외 대상이 아닙니다. 클립을 등록해 주세요.");
+    return;
+  }
   if (isExcluded(it)) {
     it.excluded = false;
     render();
@@ -4540,9 +4771,10 @@ function sendProgSync(){
   progSyncPending = false;
   if (!items.length) return Promise.resolve(null);
   progSyncPromise = progCmd("load", { items: items.map(it => ({
-    path: it.path, name: it.name, duration: it.duration || 0,
+    path: it.path, name: it.name, title: it.title || "", duration: it.duration || 0,
     trimStart: it.trimStart || 0, trimEnd: it.trimEnd == null ? null : it.trimEnd,
-    stopAfter: endActionOf(it) === "hold", endAction: endActionOf(it), loop: !!it.loop, excluded: !!it.excluded })), current });
+    stopAfter: endActionOf(it) === "hold", endAction: endActionOf(it), loop: !!it.loop, excluded: !!it.excluded,
+    empty: !!it.empty, slot_status: slotStatusOf(it) })), current });
   return progSyncPromise;
 }
 /* 아직 안 올라간 목록 변경이 있으면 지금 바로 올린다 (재생·TAKE 같은 명령 앞에서) */
@@ -5667,12 +5899,415 @@ $("btnPlSave").onclick = async () => {
   if (!name) { msg("플레이리스트 이름을 넣어 주세요."); return; }
   const r = await fetch("/api/playlist/save", { method:"POST",
     headers:{"Content-Type":"application/json"},
-    body:JSON.stringify({ name, paths:items.map(x=>x.path),
-      items:items.map(x=>({ path:x.path, stopAfter:endActionOf(x) === "hold", endAction:endActionOf(x), loop:!!x.loop, excluded:!!x.excluded, trimStart:trimStart(x), trimEnd:(x.trimEnd != null ? x.trimEnd : null) })) }) });
+    body:JSON.stringify({ name, paths:items.map(x=>x.path || ""),
+      items:items.map(x=>({ path:x.path || "", title:x.title || "", note:x.note || "",
+        empty:isEmptySlot(x) || undefined, slot_status:slotStatusOf(x),
+        evcr_clip:x.evcr_clip || undefined, evcr_order:x.evcr_order, evcr_article_id:x.evcr_article_id,
+        evcr_item_type:x.evcr_item_type, evcr_status:x.evcr_status, evcr_duration:x.evcr_duration,
+        title_match_key:x.title_match_key, suggest_clip:x.suggest_clip, evcr_requested:x.evcr_requested,
+        evcr_missing_reason:x.evcr_missing_reason,
+        stopAfter:endActionOf(x) === "hold", endAction:endActionOf(x), loop:!!x.loop, excluded:!!x.excluded,
+        trimStart:trimStart(x), trimEnd:(x.trimEnd != null ? x.trimEnd : null) })) }) });
   const d = await r.json(); msg(d.message); refreshPlaylists();
 };
 $("btnPlLoad").onclick = () => loadPlaylistByName($("plList").value);
 refreshPlaylists();
+
+/* ================= v2.3.9: E-VCR 큐시트 불러오기·빈 슬롯·클립 등록 ================= */
+function cueToPvw(i){
+  const it = items[i]; if (!it || isEmptySlot(it)) return;
+  cueStandby(i);
+  progCmd("pvw", { index: i }).then(r => { if (r && r.message) msg(r.message); });
+}
+function insertItemAt(at, item){
+  const playingItem = cur() || null, selectedItem = items[selected] || null,
+        standbyItem = items[standbyIdx] || null;
+  at = Math.max(0, Math.min(at, items.length));
+  items.splice(at, 0, item);
+  current = playingItem ? items.indexOf(playingItem) : -1;
+  standbyIdx = standbyItem ? items.indexOf(standbyItem) : -1;
+  selected = items.indexOf(item);
+  render(); scrollListTo(selected);
+  return selected;
+}
+function deleteItem(i){
+  if (!items[i]) return;
+  const name = itemTitle(items[i]);
+  const playingItem = cur() || null, selectedItem = items[selected] || null,
+        standbyItem = items[standbyIdx] || null;
+  items.splice(i, 1);
+  current = playingItem ? items.indexOf(playingItem) : (i === current ? -1 : current);
+  selected = selectedItem ? items.indexOf(selectedItem) : -1;
+  standbyIdx = standbyItem ? items.indexOf(standbyItem) : -1;
+  render();
+  msg("삭제했습니다: " + name);
+}
+function moveItem(from, to){
+  if (from < 0 || from >= items.length) return;
+  to = Math.max(0, Math.min(to, items.length - 1));
+  if (to === from) return;
+  const playingItem = cur() || null, standbyItem = items[standbyIdx] || null;
+  const [moved] = items.splice(from, 1);
+  items.splice(to, 0, moved);
+  current = playingItem ? items.indexOf(playingItem) : -1;
+  standbyIdx = standbyItem ? items.indexOf(standbyItem) : -1;
+  selected = items.indexOf(moved);
+  render(); scrollListTo(selected);
+  msg("이동했습니다: " + itemTitle(moved) + " → " + (selected + 1) + "번");
+}
+function moveItemToNext(i){
+  const it = items[i]; if (!it) return;
+  const curItem = (current >= 0 && items[current]) ? items[current] : null;
+  if (curItem === it) { msg("지금 재생·대기 중인 항목입니다."); return; }
+  let to = 0;
+  if (curItem) {
+    to = items.indexOf(curItem) + 1;
+    if (i < to) to -= 1;
+  }
+  moveItem(i, to);
+  msg("다음 순서(" + (selected + 1) + "번)로 보냈습니다: " + itemTitle(it));
+}
+function copyItem(i){
+  if (!items[i]) return;
+  itemClipboard = JSON.parse(JSON.stringify(items[i]));
+  msg("복사했습니다: " + itemTitle(items[i]) + " — 우클릭 → '붙여넣기 (바로 아래)'");
+}
+function pasteItem(i){
+  if (!itemClipboard) { msg("복사한 항목이 없습니다."); return; }
+  const clone = JSON.parse(JSON.stringify(itemClipboard));
+  const at = insertItemAt(i + 1, clone);
+  msg("바로 아래(" + (at + 1) + "번)에 붙여넣었습니다: " + itemTitle(clone));
+}
+function duplicateItem(i){
+  if (!items[i]) return;
+  const clone = JSON.parse(JSON.stringify(items[i]));
+  const at = insertItemAt(i + 1, clone);
+  msg("바로 아래(" + (at + 1) + "번)에 복제했습니다: " + itemTitle(clone));
+}
+async function revealItem(i){
+  const it = items[i];
+  if (!it || !it.path) { msg("파일이 없는 빈 슬롯입니다."); return; }
+  try {
+    const r = await fetch("/api/reveal", { method: "POST",
+      headers: {"Content-Type": "application/json"}, body: JSON.stringify({ path: it.path }) });
+    const d = await r.json();
+    msg(d.message || (d.ok ? "파일 위치를 열었습니다." : "파일 위치를 열지 못했습니다."));
+    if (!d.ok) showAlert("⚠ " + d.message);
+  } catch(e) { msg("파일 위치를 열지 못했습니다."); }
+}
+/* 빈 슬롯(클립 미지정) — 큐시트 줄·제목·순서는 남기고 영상 파일만 뗀다 */
+function clearSlotClip(i){
+  const it = items[i]; if (!it) return;
+  if (i === current) { msg("지금 재생·대기 중인 항목은 비울 수 없습니다."); return; }
+  if (isEmptySlot(it)) { msg("이미 빈 슬롯입니다."); return; }
+  const title = itemTitle(it);
+  it.empty = true; it.slot_status = "empty";
+  it.title = title; it.name = title;
+  it.path = ""; it.duration = 0; it.size = 0; it.codec = "";
+  it.width = 0; it.height = 0; it.excluded = false;
+  it.evcr_clip = null; it.clip_id = "";
+  it.trimStart = 0; it.trimEnd = null;
+  delete it.suggest_clip; delete it.evcr_requested; delete it.evcr_missing_reason;
+  render();
+  msg((i + 1) + "번 클립을 비웠습니다 — 빈 슬롯(클립 미지정)으로 남습니다: " + title);
+}
+function findFirstEmptySlot(){
+  for (let k = 0; k < items.length; k++) if (isEmptySlot(items[k])) return k;
+  return -1;
+}
+function findNextEmptySlot(from){
+  for (let k = from + 1; k < items.length; k++) if (isEmptySlot(items[k])) return k;
+  for (let k = 0; k <= from && k < items.length; k++) if (isEmptySlot(items[k])) return k;
+  return -1;
+}
+/* 제목·메모 수정 */
+function openItemEdit(i){
+  const it = items[i]; if (!it) return;
+  itemEditIndex = i;
+  $("itemEditTitle").value = it.title || "";
+  $("itemEditTitle").placeholder = it.name || "";
+  $("itemEditNote").value = it.note || "";
+  $("itemEditModal").classList.add("on");
+  $("itemEditTitle").focus();
+}
+function saveItemEdit(){
+  const it = items[itemEditIndex];
+  $("itemEditModal").classList.remove("on");
+  if (!it) return;
+  const t = $("itemEditTitle").value.trim();
+  const n = $("itemEditNote").value.trim();
+  if (t) it.title = t; else delete it.title;
+  if (isEmptySlot(it)) it.name = t || it.name;
+  if (n) it.note = n; else delete it.note;
+  render();
+  msg((itemEditIndex + 1) + "번 제목·메모를 저장했습니다: " + itemTitle(it));
+}
+$("btnItemEditSave").onclick = saveItemEdit;
+$("btnItemEditClose").onclick = () => $("itemEditModal").classList.remove("on");
+$("itemEditNote").addEventListener("keydown", e => { if (e.key === "Enter") saveItemEdit(); });
+/* 클립 선택 창: /api/clips 목록에서 고르거나 파일 경로를 직접 입력 */
+async function loadClipLibrary(force){
+  const box = $("clipList");
+  if (!clipLibrary || force) {
+    box.innerHTML = '<div class="hint" style="padding:10px">클립 목록을 불러오는 중…</div>';
+    try {
+      const r = await fetch("/api/clips");
+      const d = await r.json();
+      clipLibrary = (d && d.clips) || [];
+    } catch(e) { clipLibrary = []; }
+  }
+  renderClipList();
+}
+function renderClipList(){
+  const box = $("clipList");
+  const q = ($("clipSearch").value || "").trim().toLowerCase();
+  const cur0 = items[clipModalCtx.index] || {};
+  const sug = cur0.suggest_clip || null;
+  const list = (clipLibrary || []).filter(c =>
+    !q || (c.name || "").toLowerCase().includes(q) || (c.path || "").toLowerCase().includes(q));
+  box.innerHTML = "";
+  if (!list.length) {
+    box.innerHTML = '<div class="hint" style="padding:10px">' +
+      ((clipLibrary && clipLibrary.length)
+        ? "검색과 같은 클립이 없습니다."
+        : "클립이 없습니다. 설정 → E-VCR 클립 폴더에 클립이 있는 폴더를 넣거나, 아래에 파일 경로를 직접 입력하세요.") + '</div>';
+    return;
+  }
+  list.slice(0, 300).forEach(c => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "cliprow" + (sug && sug.path === c.path ? " suggest" : "");
+    b.innerHTML = '<span class="nm"></span><span class="pt"></span><span class="dr"></span>';
+    b.querySelector(".nm").textContent = (sug && sug.path === c.path ? "⭐ 추천 · " : "") + c.name;
+    b.querySelector(".pt").textContent = c.path;
+    b.querySelector(".dr").textContent = fmt(c.duration_s || 0);
+    b.title = c.path;
+    b.onclick = () => chooseClipForSlot(c);
+    box.appendChild(b);
+  });
+}
+function openClipPicker(index, opts){
+  const it = items[index]; if (!it) return;
+  clipModalCtx = { index, chain: !!(opts && opts.chain) };
+  const empty = isEmptySlot(it);
+  $("clipModalTitle").textContent = (empty ? "🎞 빈 슬롯 클립 등록 — " : "🎞 클립 교체 — ")
+    + (index + 1) + "번";
+  const sug = it.suggest_clip;
+  $("clipModalSub").textContent = "제목: " + itemTitle(it)
+    + (it.title_match_key ? " · 매칭 힌트: " + it.title_match_key : "")
+    + (sug ? " · 추천 클립: " + sug.name : "")
+    + (clipModalCtx.chain ? " · 채우면 다음 빈 슬롯으로 넘어갑니다" : "");
+  $("clipSearch").value = "";
+  $("clipDirectPath").value = "";
+  $("btnClipClear").style.display = empty ? "none" : "";
+  $("clipModal").classList.add("on");
+  try { $("clipSearch").focus(); } catch(e) {}
+  loadClipLibrary(true);
+}
+function closeClipPicker(){
+  $("clipModal").classList.remove("on");
+  clipModalCtx = { index: -1, chain: false };
+}
+async function chooseClipForSlot(clip){
+  const index = clipModalCtx.index;
+  const it = items[index];
+  if (!it || !clip || !clip.path) return;
+  const keepTitle = it.title || (isEmptySlot(it) ? it.name : "");
+  let info = null;
+  try {
+    const r = await fetch("/api/probe?path=" + encodeURIComponent(clip.path));
+    const d = await r.json();
+    if (d && d.path) info = d;
+  } catch(e) {}
+  if (!info) {
+    info = { path: clip.path, name: (clip.path || "").split(/[\\/]/).pop() || clip.name,
+             duration: Number(clip.duration_s) || 0, codec: "", width: 0, height: 0,
+             size: Number(clip.size) || 0 };
+  }
+  const next = Object.assign({}, it, info);
+  next.empty = false;
+  next.slot_status = "assigned";
+  next.evcr_clip = { id: clip.id || "", name: clip.name || info.name, path: clip.path,
+                     duration_s: Number(clip.duration_s) || 0, status: "assigned" };
+  next.clip_id = clip.id || "";
+  if (keepTitle && keepTitle !== next.name) next.title = keepTitle;
+  else if (!keepTitle) delete next.title;
+  delete next.suggest_clip; delete next.evcr_requested; delete next.evcr_missing_reason;
+  if (typeof next.excluded !== "boolean") next.excluded = false;
+  items[index] = next;
+  selected = index;
+  render();
+  msg((index + 1) + "번에 클립을 등록했습니다: " + (clip.name || info.name));
+  const chain = clipModalCtx.chain || fillEmptyMode;
+  const nextEmpty = findNextEmptySlot(index);
+  if (chain && nextEmpty >= 0) { openClipPicker(nextEmpty, { chain: true }); return; }
+  closeClipPicker();
+  if (chain) { fillEmptyMode = false; render(); msg("빈 슬롯을 모두 채웠습니다."); }
+}
+$("btnClipModalClose").onclick = closeClipPicker;
+$("btnClipReload").onclick = () => loadClipLibrary(true);
+$("clipSearch").addEventListener("input", renderClipList);
+$("clipSearch").addEventListener("keydown", e => {
+  if (e.key === "Enter") {
+    const first = $("clipList").querySelector(".cliprow");
+    if (first) first.click();
+  }
+});
+$("btnClipClear").onclick = () => { const k = clipModalCtx.index; closeClipPicker(); clearSlotClip(k); };
+$("btnClipDirect").onclick = async () => {
+  const path = $("clipDirectPath").value.trim();
+  if (!path) { msg("파일 경로를 입력해 주세요."); return; }
+  try {
+    const r = await fetch("/api/probe?path=" + encodeURIComponent(path));
+    const d = await r.json();
+    if (!d || !d.path) { msg("파일을 찾을 수 없습니다: " + path); return; }
+    const nm = String(d.name || "").replace(/\.[^.]+$/, "");
+    chooseClipForSlot({ id: "", name: nm || d.name, path: d.path,
+                        duration_s: d.duration || 0, size: d.size || 0 });
+  } catch(e) { msg("파일을 찾을 수 없습니다: " + path); }
+};
+/* E-VCR 큐시트 불러오기 창 */
+function evcrSetStatus(text, cls){
+  const el = $("evcrStatus");
+  el.textContent = text || "";
+  el.className = "status" + (cls ? " " + cls : "");
+}
+function evcrShowResult(d, lead){
+  evcrPendingResult = d;
+  const s = d.summary || {};
+  const total = s.total != null ? s.total : (d.files || []).length;
+  const parts = ["총 " + total + "개"];
+  if (s.matched != null) parts.push("지정 연결 " + s.matched + "개");
+  if (s.missing) parts.push("클립 없음 " + s.missing + "개");
+  if (s.empty) parts.push("빈 슬롯 " + s.empty + "개");
+  const label = [d.date, d.news_name || d.news_id, d.title].filter(Boolean).join(" · ");
+  evcrSetStatus((lead ? lead + " — " : "") + (label ? label + " · " : "") + parts.join(" / "), "ok");
+  const box = $("evcrResult");
+  box.innerHTML = ""; box.classList.add("on");
+  (d.files || []).forEach((f, k) => {
+    const slot = f.slot_status || (f.empty ? "empty" : "assigned");
+    const badge = slot === "assigned" ? "지정 연결됨" : slot === "missing" ? "클립 없음 · 빈 슬롯" : "빈 슬롯 · 미지정";
+    const badgeCls = slot === "assigned" ? "assigned" : slot === "missing" ? "missing" : "empty";
+    const clipText = slot === "assigned"
+      ? ((f.evcr_clip && (f.evcr_clip.name || f.evcr_clip.path)) || f.name)
+      : slot === "missing"
+        ? ("지정: " + ((f.evcr_requested && (f.evcr_requested.name || f.evcr_requested.path)) || "-"))
+        : (f.suggest_clip ? ("⭐ 추천: " + f.suggest_clip.name) : "—");
+    const row = document.createElement("div");
+    row.className = "evcr-item";
+    row.innerHTML = '<span class="num"></span><span class="ttl"></span><span class="clip"></span><span class="badge ' + badgeCls + '"></span>';
+    row.querySelector(".num").textContent = String(f.evcr_order || (k + 1));
+    row.querySelector(".ttl").textContent = f.title || f.name || "";
+    row.querySelector(".clip").textContent = clipText;
+    row.querySelector(".badge").textContent = badge;
+    box.appendChild(row);
+  });
+  $("btnEvcrApply").disabled = !(d.files && d.files.length);
+}
+async function evcrFetchFromServer(){
+  const url = $("evcrUrl").value.trim();
+  const date = $("evcrDate").value;
+  const news = $("evcrNews").value.trim();
+  const token = $("evcrToken").value;
+  if (!url) { evcrSetStatus("Auto-News 서버 주소를 넣어 주세요.", "err"); return; }
+  try { localStorage.setItem("playRecoderEvcrAutoNewsUrl", url); } catch(e) {}
+  fetch("/api/settings", { method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({ evcr_autonews_url: url }) }).catch(() => {});
+  evcrSetStatus("Auto-News에서 큐시트를 불러오는 중…", "");
+  evcrPendingResult = null; $("btnEvcrApply").disabled = true;
+  $("evcrResult").classList.remove("on"); $("evcrResult").innerHTML = "";
+  try {
+    const r = await fetch("/api/evcr/fetch", { method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({ url, date, news, token }) });
+    const d = await r.json();
+    if (!d || !d.ok) { evcrSetStatus((d && d.message) || "불러오지 못했습니다.", "err"); return; }
+    evcrShowResult(d, "Auto-News 서버에서 불러왔습니다.");
+  } catch(e) { evcrSetStatus("Auto-News 서버에 연결할 수 없습니다.", "err"); }
+}
+async function evcrImportFile(file){
+  if (!file) return;
+  evcrSetStatus("JSON 파일을 읽는 중…", "");
+  evcrPendingResult = null; $("btnEvcrApply").disabled = true;
+  try {
+    const text = await file.text();
+    let payload;
+    try { payload = JSON.parse(text); } catch(e) { evcrSetStatus("JSON 파일이 아닙니다: " + e.message, "err"); return; }
+    evcrSetStatus("evcr-playlist를 플레이리스트 항목으로 바꾸는 중…", "");
+    const r = await fetch("/api/evcr/import", { method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({ playlist: payload }) });
+    const d = await r.json();
+    if (!d || !d.ok) { evcrSetStatus((d && d.message) || "가져오지 못했습니다.", "err"); return; }
+    evcrShowResult(d, "JSON 파일에서 불러왔습니다.");
+  } catch(e) { evcrSetStatus("파일을 읽지 못했습니다: " + e.message, "err"); }
+}
+function evcrApplyResult(){
+  const d = evcrPendingResult;
+  if (!d || !d.files) return;
+  if (items.length && !confirm("지금 플레이리스트 " + items.length + "개를 E-VCR 큐시트 " + d.files.length + "개로 바꿀까요?")) return;
+  items = d.files.map(x => Object.assign({}, x));
+  current = -1; selected = -1; standbyIdx = -1;
+  emptyOnlyFilter = false; fillEmptyMode = false;
+  $("evcrModal").classList.remove("on");
+  const s = d.summary || {};
+  render();
+  const firstEmpty = findFirstEmptySlot();
+  if (firstEmpty >= 0) { selected = firstEmpty; render(); scrollListTo(firstEmpty); }
+  msg("E-VCR 큐시트를 플레이리스트에 넣었습니다 — " + items.length + "개"
+      + (s.empty ? " · 빈 슬롯 " + s.empty + "개는 '⛳ 빈 슬롯만 채우기'로 채우세요." : ""));
+}
+$("btnEvcrImport").onclick = () => {
+  $("evcrModal").classList.add("on");
+  $("evcrStatus").textContent = ""; $("evcrStatus").className = "status";
+  $("evcrResult").classList.remove("on"); $("evcrResult").innerHTML = "";
+  $("btnEvcrApply").disabled = true; evcrPendingResult = null;
+  if (!$("evcrDate").value) {
+    const d = new Date();
+    $("evcrDate").value = d.getFullYear() + "-" + String(d.getMonth()+1).padStart(2,"0") + "-" + String(d.getDate()).padStart(2,"0");
+  }
+  if (!$("evcrUrl").value) {
+    try { $("evcrUrl").value = localStorage.getItem("playRecoderEvcrAutoNewsUrl") || ""; } catch(e) {}
+  }
+  fetch("/api/health").then(r => r.json()).then(h => {
+    const port = (h && h.evcr_clips_port) || 8780;
+    $("evcrClipApi").textContent = "http://<이 PC IP>:" + port + "/api/clips";
+  }).catch(() => {});
+  if (!$("evcrUrl").value) {
+    fetch("/api/settings").then(r => r.json()).then(d => {
+      if (d && d.evcr_autonews_url && !$("evcrUrl").value) $("evcrUrl").value = d.evcr_autonews_url;
+    }).catch(() => {});
+  }
+};
+$("btnEvcrModalClose").onclick = () => $("evcrModal").classList.remove("on");
+$("btnEvcrFetch").onclick = evcrFetchFromServer;
+$("btnEvcrApply").onclick = evcrApplyResult;
+$("evcrFile").onchange = e => { const f = e.target.files && e.target.files[0]; if (f) evcrImportFile(f); };
+$("btnFillEmpty").onclick = () => {
+  const first = findFirstEmptySlot();
+  if (first < 0) { msg("빈 슬롯이 없습니다. '📥 E-VCR 큐시트'로 빈 슬롯이 있는 큐시트를 불러오세요."); return; }
+  fillEmptyMode = true;
+  render();
+  openClipPicker(first, { chain: true });
+};
+$("btnEmptyOnly").onclick = () => {
+  emptyOnlyFilter = !emptyOnlyFilter;
+  render();
+  msg(emptyOnlyFilter
+    ? "빈 슬롯만 보기: 클립 미지정 빈 슬롯 " + items.filter(isEmptySlot).length + "개"
+    : "전체 플레이리스트 보기");
+};
+$("btnEvcrSettingsSave") && ($("btnEvcrSettingsSave").onclick = async () => {
+  const dirs = $("clipLibraryDirs").value.split(/[;\n]+/).map(s => s.trim()).filter(Boolean);
+  const r = await fetch("/api/settings", { method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({ clip_library_dirs: dirs,
+                          evcr_autonews_url: $("evcrAutoNewsUrl").value.trim() }) });
+  const d = await r.json();
+  const note = $("evcrSettingsNote");
+  if (note) note.textContent = d.ok ? "E-VCR 설정을 저장했습니다." : (d.message || "저장하지 못했습니다.");
+  msg(d.ok ? "E-VCR 설정을 저장했습니다." : (d.message || "저장하지 못했습니다."));
+  clipLibrary = null;
+});
+document.querySelectorAll(".hdmodal").forEach(m =>
+  m.addEventListener("click", e => { if (e.target === m) m.classList.remove("on"); }));
 
 /* 드라이브 설정/업로드 상태 */
 async function loadSettings(){
@@ -5701,6 +6336,9 @@ async function loadSettings(){
   if (d.xdcam_user) $("xdUser").value = d.xdcam_user;
   if (d.xdcam_download_folder) $("xdDownloadFolder").value = d.xdcam_download_folder;
   if (d.xdcam_backup_folder) $("xdBackupFolder").value = d.xdcam_backup_folder;
+  if ($("clipLibraryDirs")) $("clipLibraryDirs").value = Array.isArray(d.clip_library_dirs)
+    ? d.clip_library_dirs.join("; ") : (d.clip_library_dirs || "");
+  if ($("evcrAutoNewsUrl")) $("evcrAutoNewsUrl").value = d.evcr_autonews_url || "";
   [1, 2].forEach(i => {
     $("hyperTogether" + i).checked = !!d["hyperdeck" + i + "_record_together"];
     setHyperPreviewChannel(i, d["hyperdeck" + i + "_preview_channel"] || i, false);

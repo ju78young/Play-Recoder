@@ -797,7 +797,8 @@ def test_standby_and_context_menu():
     # 우클릭 메뉴: 스탠바이·스킵
     assert 'addEventListener("contextmenu"' in html
     assert "function showCtxMenu(i, x, y)" in html
-    assert "⏸ PVW에 세우기 (다음 화면 대기)" in html
+    # v2.3.9: 우클릭 메뉴 개편 — PVW에 바로 올리기(Cue), 클립 등록·교체·비우기, 복제·이동 등
+    assert "📺 PVW에 바로 올리기 (Cue)" in html
     assert "function skipItem(i)" in html
     # 글자 압축(fitFixedPages)은 쓰지 않는다. v1.8.4의 화면 배율은 1600×900 기준을 비율로만 키우는 방식
     assert "fitFixedPages" not in html
