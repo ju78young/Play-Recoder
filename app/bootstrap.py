@@ -19,7 +19,7 @@ from .application import BroadcastApplication
 _LOCK = threading.RLock()
 _APP = None
 
-DEFAULT_VERSION = "2.3.7"
+DEFAULT_VERSION = "2.3.8"
 
 
 def create_application(app_version=None, disk_path=None, event_bus=None):

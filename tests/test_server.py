@@ -621,8 +621,11 @@ def test_seek_does_not_skip_to_next_file():
     # 길이가 0인 항목도 -10초/+10초가 처음으로 되돌아가지 않는다
     assert "function itemDuration(it, el)" in html
     assert "길이를 모르면 상한 없이" in html
-    # 길이 -1초(끝 줄이기)는 스트림을 다시 열지 않아 바로 적용된다
-    assert "needReload" in html and "streamEnd" in html
+    # 길이 ±1초는 시간만 바꾼다: 스트림을 다시 열지 않는다 (v2.3.7)
+    # 구간 끝을 스트림에 넘기지 않으므로 streamEnd는 항상 null이고,
+    # 옛 needReload 재오픈 경로는 없어야 한다.
+    assert "needReload" not in html
+    assert "streamEnd = null" in html
     # 버튼 클릭이 행 드래그에 씹히지 않는다
     assert "guardButton" in html and "pointerdown" in html
     # 재로딩 중 온 옛 스트림의 ended는 무시하고, 재생이 시작되면 가드를 푼다
@@ -843,8 +846,8 @@ def _index_html():
 
 
 def test_app_version_is_2_3_2():
-    assert server.APP_VERSION == "2.3.7"
-    assert 'PLAYRECODER_VERSION", "2.3.7"' in (
+    assert server.APP_VERSION == "2.3.8"
+    assert 'PLAYRECODER_VERSION", "2.3.8"' in (
         Path(server.BASE) / "server.py").read_text(encoding="utf-8")
 
 
