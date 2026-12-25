@@ -156,7 +156,7 @@ def is_installed_build(base=None, platform=None, frozen=None):
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.3.9")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.3.10")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -3771,9 +3771,15 @@ class ProgramPlayer:
                 self._set_alert(f"하이퍼덱 1 큐잉 실패: {e}")
 
     def _cue_pvw_async(self, index=None, force=False):
-        # 송출 중에만 PVW를 미리 열어 둔다 (꺼져 있으면 디코더만 생긴다)
-        if not force and not PROGRAM_OUT.running:
-            return
+        # v2.3.10: 덱링크 송출 OFF에서도 엔터(스탠바이)·스페이스(재생)로 운용하므로
+        # 출력이 꺼져 있다는 이유만으로 PVW 예약을 건너뛰지 않는다 (그러면 다음
+        # 아이템이 PVW 창에 대기하지 않는다). 출력도 꺼져 있고 모드도 정지(stop)일
+        # 때만 미룬다 (아무것도 안 할 때 꺼져 있으면 디코더만 생긴다).
+        if not force:
+            with self.lock:
+                active = self.mode != "stop"
+            if not (PROGRAM_OUT.running or active):
+                return
         with self.lock:
             epoch = self._epoch
         def run():

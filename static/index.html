@@ -4959,14 +4959,16 @@ function renderSwitcher(st){
     $("pvwState").textContent = st.pvw_error;
   } else {
     pvwBadge.textContent = "대기 없음";
-    $("pvwState").textContent = st.onair ? "다음 항목 없음" : "송출 꺼짐";
+    /* v2.3.10: 스탠바이·재생 중이면 송출 OFF여도 '송출 꺼짐'이 아니라 다음 항목 없음 */
+    $("pvwState").textContent = (st.onair || st.mode !== "stop") ? "다음 항목 없음" : "송출 꺼짐";
   }
   $("pvwNo").textContent = pvwIdx >= 0 ? (pvwIdx + 1) + "번" : "-";
   $("pvwName").textContent = st.pvw_item || "없음";
   $("pvwName").title = st.pvw_path || "";
   if (box){
     box.classList.toggle("ready", !!(pvwIdx >= 0 && st.pvw_ready));
-    box.classList.toggle("hasvideo", !!(st.onair && pvwIdx >= 0));
+    /* v2.3.10: PVW 창은 송출 OFF에서도 다음 항목 스틸을 보여 준다 (빈 안내문으로 덮지 않음) */
+    box.classList.toggle("hasvideo", pvwIdx >= 0);
   }
   /* 미리보기 아래 현재 파일 줄: 재생 중이면 항목 번호·파일명·상태, 없을 때만 안내문 */
   const now = $("nowTitle");
