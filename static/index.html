@@ -3021,8 +3021,9 @@ function render(){
 /* 스트림 주소: 같은 주소를 브라우저가 캐시에서 재사용하면 처음부터 재생되는
    것처럼 보이므로 열 때마다 일련번호를 붙여 주소를 다르게 한다. */
 function streamUrl(it, start, tag){
+  /* 구간 끝은 스트림에 넘기지 않는다. 넘기면 길이 +1초 때 스트림을
+     다시 열어 화면이 끊긴다. 끝 종료는 timeupdate 검사가 처리한다. */
   return "/stream?path=" + encodeURIComponent(it.path) + "&t=" + start
-    + (it.trimEnd != null ? "&end=" + trimEnd(it) : "")
     + "&r=" + tag;
 }
 
@@ -3072,7 +3073,7 @@ function play(i, startAt, keepPaused){
   beginSeekGuard();
   streamBase = 0;
   video._base = 0;
-  streamEnd = it.trimEnd != null ? trimEnd(it) : null;
+  streamEnd = null;
   applyPreviewAudio();
   video.classList.add("live");
   video.src = streamUrl(it, offset, (++streamSeq) + "-" + Date.now());
@@ -3150,7 +3151,7 @@ function swapPlayback(i){
   current = i;
   standbyIdx = -1;
   offset = trimStart(it);
-  streamEnd = it.trimEnd != null ? trimEnd(it) : null;
+  streamEnd = null;
   streamBase = next._base || 0;
   $("nowTitle").textContent = it.name;
   $("nowTitle").title = it.name;
@@ -3816,9 +3817,6 @@ function commitTrim(i, st, en){
   const it = items[i]; if (!it) return;
   const d = itemDuration(it);
   const wasCurrent = i === current && video.src;
-  const wasPaused = video.paused;
-  const at = wasCurrent ? pos() : null;
-  const oldStart = trimStart(it);
   const beforeLen = segDur(it);
   it.trimStart = st <= 0.01 ? 0 : st;
   it.trimEnd = (en != null && en < d - 0.01) ? en : null;
@@ -3827,27 +3825,12 @@ function commitTrim(i, st, en){
   msg((i + 1) + "번 길이 " + fmtMS(beforeLen) + " → " + fmtMS(segDur(it))
       + " (" + (segDur(it) > beforeLen ? "+1초" : "-1초") + " 적용됨)");
   render();
-  if (progState.onair) return;   /* 송출 중에는 서버 trim 결과만 따른다 */
-  if (wasCurrent) {
-    updateTimeDisplays();
-    const newEnd = trimEnd(it) != null ? trimEnd(it) : d;
-    /* 끝만 줄이는 경우(보통의 -1초)는 스트림을 다시 열 필요가 없다.
-       다시 열면 화면이 끊기고 처음부터 재생되는 것처럼 보여 적용이
-       안 된 것으로 느껴진다. 새 끝에서 멈추는 것은 timeupdate의
-       구간 종료 검사가 처리한다. 다시 여는 경우는 두 가지뿐이다:
-       시작이 바뀐 경우, 그리고 서버 스트림 끝(streamEnd)보다 길게
-       늘린 경우(안 열면 옛 끝에서 스트림이 끝나 버린다). */
-    const needReload = Math.abs(trimStart(it) - oldStart) > 0.01
-      || (streamEnd != null && newEnd > streamEnd + 0.01);
-    if (needReload) {
-      const target = Math.min(Math.max(at, trimStart(it)),
-                              Math.max(trimStart(it), newEnd - 0.1));
-      play(current, target, wasPaused);
-    }
-  }
+  /* 길이는 시간만 바꾼다: 스트림을 다시 열지 않는다.
+     새 끝에서 멈추는 것은 timeupdate의 구간 종료 검사가 처리한다. */
+  if (wasCurrent) updateTimeDisplays();
 }
 /* 목록 행에서 길이를 1초 단위 +/- 로 바로 변경 (재생 중에도, 누르면 즉시 적용).
-   줄일 때는 끝을 앞당기고, 늘릴 때는 끝을 늦추다가 파일 끝에 닿으면 시작을 앞당긴다. */
+   줄일 때는 끝을 앞당기고, 늘릴 때는 끝만 늦춘다 (시작·재생 위치는 건드리지 않는다). */
 async function stepLength(i, delta){
   const it = items[i]; if (!it) return;
   if (!itemDuration(it)) {
@@ -3871,7 +3854,6 @@ async function stepLength(i, delta){
     en -= 1;
   } else {
     if (en < d) en = Math.min(d, en + 1);
-    else if (st > 0) st = Math.max(0, st - 1);
     else { msg((i+1) + "번은 이미 전체 길이입니다. -1초로 줄인 뒤 +1초로 늘릴 수 있습니다."); return; }
   }
   commitTrim(i, st, en >= d - 0.01 ? null : en);

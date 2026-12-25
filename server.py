@@ -155,7 +155,7 @@ def is_installed_build(base=None, platform=None, frozen=None):
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.3.6")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.3.7")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -3954,7 +3954,6 @@ class ProgramPlayer:
             delta = float(delta)
         except (TypeError, ValueError):
             return False, "바꿀 초를 숫자로 넣어 주세요."
-        reopen = False
         with self.lock:
             if not (0 <= index < len(self.items)):
                 return False, "항목을 찾을 수 없습니다."
@@ -3978,16 +3977,10 @@ class ProgramPlayer:
                 if self.position >= total:
                     self.position = max(0, total - 1)
                 self._state_seq += 1
-                # 늘린 경우 디코더가 예전 끝(-t)에서 먼저 끝나 버리므로
-                # 지금 위치에서 같은 자리로 다시 연다 (화면은 마지막 프레임 유지)
-                reopen = (self.mode == "play" and end is not None
-                          and new_end > end + 0.01)
+                # 디코더를 다시 열지 않는다 (길이는 시간만 바꾼다)
             name = item["name"]
-            position = self.position
             adjusted = (item["trimEnd"] if item["trimEnd"] is not None
                         else dur)
-        if reopen:
-            self._open_decoder(index, position, self.active)
         with self.lock:
             same_pvw = (index == self.pvw_index and self.pvw_ready)
             if same_pvw:
@@ -4269,8 +4262,11 @@ class ProgramPlayer:
         if end is not None and offset >= end:
             offset = max(start, end - 0.1)
         info = probe(item.get("path", "")) or {}
+        # 구간 끝(end)은 디코더에 넘기지 않는다. 넘기면 길이 +1초 때
+        # 디코더를 다시 열어야 해 화면이 끊긴다. 끝 종료는 시계가
+        # position >= item_frames에서 처리한다 (길이는 시간만 바꾼다).
         dec = RawDecoder(f"{slot}:{index}", clip_decoder_args(item["path"],
-                                                             offset, end),
+                                                             offset, None),
                          std, has_audio=bool(info.get("audio")),
                          info=info)
         dec.deinterlace = should_deinterlace_source(std, info)
@@ -4846,7 +4842,6 @@ class ProgramPlayer:
 
     def trim(self, index, trim_start=None, trim_end=None):
         """구간 시작/끝을 바꾸다. 끝만 바뀌면 재생을 끊지 않고 그대로 이어진다."""
-        reopen = False
         with self.lock:
             if not (0 <= index < len(self.items)):
                 return False, "항목을 찾을 수 없습니다."
@@ -4866,15 +4861,7 @@ class ProgramPlayer:
                 if self.position >= total:
                     self.position = max(0, total - 1)
                 self._state_seq += 1
-                # 끝을 늘렸으면 디코더가 예전 끝에서 먼저 끝나므로 지금 위치에서 다시 연다
-                reopen = bool(self.mode == "play" and new_end is not None
-                              and (old_end is None or new_end > old_end + 0.01))
-                idx = index
-                position = self.position
-            else:
-                idx = None
-        if reopen:
-            self._open_decoder(idx, position, self.active)
+                # 끝만 바뀌면 디코더를 다시 열지 않는다 (길이는 시간만 바꾼다)
         self._cue_pvw_async()
         return True, f"{name} 구간을 바꿨습니다."
 
