@@ -2663,6 +2663,7 @@ let streamBase = 0;    // 새 스트림 첫 currentTime (0이 아닐 수 있어 
 let streamSeq = 0;     // 스트림 주소 캐시 방지용 일련번호
 let streamEnd = null;  // 지금 스트림을 열 때 서버에 준 구간 끝(초, null이면 끝까지)
 let standbyIdx = -1;  // 스탠바이: 첫 화면을 띄워 놓고 대기 중인 항목
+let holdSeq = 0;       // v2.3.11: 스탠바이 첫 화면 가드(holdStill) 세대 — 재생을 시작하면 옛 가드가 멈추지 않게
 let standbyOffBlack = false;  // 스탠바이 OFF 뒤 미리보기 블랙 유지
 let loopMode = "off";  // 루프 재생: off 끄기 / all 전체 반복 / one 한 파일 반복
 try {
@@ -3308,13 +3309,18 @@ function play(i, startAt, keepPaused){
        클립이 바로 재생돼 버렸다(홀드 수동 넘김을 누르자마자 플레이).
        이제 재생을 아예 시작하지 않고, 혹시 재생이 시작돼도 즉시 멈춘다.
        재생은 스페이스바(▶ 재생)를 눌러야 시작된다. */
-    const holdStill = () => { if (standbyIdx === i) video.pause(); };  /* 스페이스바로 시작하면 standbyIdx가 풀려 멈추지 않는다 */
+    /* v2.3.11: 재생을 시작하면(스페이스바 등) _holdKey가 풀려 늦게 온 옛 스탠바이 응답이
+       standbyIdx를 다시 세워도 이 가드가 로컬 <video>를 멈추지 않는다 */
+    const holdKey = ++holdSeq;
+    const holdStill = () => { if (standbyIdx === i && video._holdKey === holdKey) video.pause(); };
     if (video._holdStill) ["loadeddata","canplay","playing"].forEach(ev => video.removeEventListener(ev, video._holdStill));
     video._holdStill = holdStill;
+    video._holdKey = holdKey;
     ["loadeddata","canplay","playing"].forEach(ev => video.addEventListener(ev, holdStill));
     video.pause();
     video.load();
   } else {
+    video._holdKey = 0;
     video.play().catch(()=>{});
   }
   /* 사용자가 직접 고른 경우에만 서버(1번 SDI)도 같은 클립·지점으로 보낸다 */
@@ -3473,7 +3479,12 @@ async function standbySelectedInner(){
   selected = i;
   standbyOffBlack = false;
   if (!progState.onair) cueStandby(i);   /* 출력 꺼짐: 화면 미리보기에 첫 화면 */
-  const r = await progCmd("standby", { index: i });
+  const req = progCmd("standby", { index: i });
+  const intent = playoutIntentSeq;   /* v2.3.11: 이 스탠바이 명령까지의 조작 세대 */
+  const r = await req;
+  /* v2.3.11: 스탠바이 응답을 기다리는 동안(≈1초) 스페이스(재생·TAKE)·정지 같은 새 조작이
+     나갔으면 늦게 온 이 응답으로 standbyIdx·메시지를 되돌리지 않는다 */
+  if (intent !== playoutIntentSeq) return;
   if (r && r.ok) {
     standbyIdx = i; current = i; render();
     msg("⏸ PGM 대기: " + (i + 1) + "번 " + items[i].name + " · 스페이스바를 누르면 시작합니다.");
@@ -3706,7 +3717,13 @@ $("btnPlay").onclick = () => {
     return;
   }
   if (!video.src) play(current, offset);
-  else if (!video.paused && !video.ended) { video.pause(); progCmd("pause"); }
+  else if (!video.paused && !video.ended) {
+    video.pause();
+    progCmd("pause").then(d => {
+      if (d && d.message) msg(d.message);
+      pollProgram();
+    });
+  }
   else if (cur().stopAfter && (video.ended || atEndScreen())) {
     /* 멈춤 항목이 마지막 화면에서 멈춘 뒤 ▶ 재생을 누르면 다음 항목부터 (없으면 처음부터) */
     const nxt = nextPlayable(current);
@@ -3718,7 +3735,17 @@ $("btnPlay").onclick = () => {
     } else play(current);
     render();
   }
-  else { standbyIdx = -1; applyPreviewAudio(); video.play(); progCmd("play"); render(); }
+  else {
+    /* v2.3.11: 스탠바이 첫 화면 가드를 풀고 재생을 시작한다. 서버 재생 응답 메시지로
+       화면 문구를 맞춰 늦게 온 스탠바이 응답의 'PGM 대기' 문구가 남지 않게 한다 */
+    standbyIdx = -1; video._holdKey = 0; applyPreviewAudio(); video.play();
+    progCmd("play").then(d => {
+      if (d && d.message) msg(d.message);
+      if (d && d.ok === false) showAlert("⚠ " + d.message);
+      pollProgram();
+    });
+    render();
+  }
 };
 function stopPlayback(){
   standbyIdx = -1;
@@ -4721,11 +4748,15 @@ let progStatusAt = 0;
    기다린다(연속 클릭·중복 명령 방지). 응답은 보낸 순서 번호가 최신일
    때만 화면에 반영해 늦게 도착한 옛 응답이 최신 상태를 덮지 않는다. */
 let progCmdSeq = 0, progCmdRenderedSeq = 0;
+/* v2.3.11: 목록 동기화(load)를 뺀 조작 명령 세대. 응답을 기다리는 사이 새 조작이 나갔으면
+   (예: 엔터 스탠바이 응답 전에 스페이스 재생) 늦게 온 옛 응답으로 화면·메시지를 덮지 않는다. */
+let playoutIntentSeq = 0;
 const progCmdInFlight = new Map();
 function progCmd(action, body){
   const key = action + ":" + JSON.stringify(body || {});
   if (progCmdInFlight.has(key)) return progCmdInFlight.get(key);
   const seq = ++progCmdSeq;
+  const intent = (action === "load") ? playoutIntentSeq : ++playoutIntentSeq;
   /* 목록에 기대는 명령은 서버에 목록이 올라간 뒤에 보낸다 (안 그러면 '재생할 항목 없음') */
   const needSync = !["load", "output", "playmode"].includes(action);
   const send = () => {
@@ -4738,7 +4769,8 @@ function progCmd(action, body){
       body: JSON.stringify(body || {}) })
     .then(r => r.json())
     .then(d => {
-      if (seq >= progCmdRenderedSeq) {
+      /* v2.3.11: 그 사이 새 조작이 나갔으면(intent가 바뀌었으면) 이 응답은 낡았다 */
+      if (intent === playoutIntentSeq && seq >= progCmdRenderedSeq) {
         progCmdRenderedSeq = seq;
         /* 조작 직후 화면이 1초를 기다리지 않고 서버 상태로 바로 맞춰진다 */
         if (d && d.program && (progState.onair || action === "output"
@@ -5430,9 +5462,11 @@ let pollProgramBusy = false;
 async function pollProgram(){
   if (pollProgramBusy) return;   /* v2.3.5: 폴링이 쌓여 서버·화면을 막지 않게 */
   pollProgramBusy = true;
+  const intent = playoutIntentSeq;   /* v2.3.11: 받는 사이 새 조작이 나가면 이 옛 상태로 되돌리지 않는다 */
   try {
     const r = await fetch("/api/program/status");
-    renderProgState(await r.json());
+    const st = await r.json();
+    if (intent === playoutIntentSeq) renderProgState(st);
     ensureOutputOn();
   } catch(e) {}
   finally { pollProgramBusy = false; }
