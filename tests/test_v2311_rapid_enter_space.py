@@ -160,8 +160,8 @@ def test_local_play_pause_shows_server_message():
 
 
 def test_v2311_version_unified():
-    assert server.APP_VERSION == "2.3.11"
+    assert server.APP_VERSION == "2.3.12"
     root = Path(server.BASE)
     for rel in ("app/application.py", "app/bootstrap.py",
                 "installer/Play-Recoder.iss"):
-        assert "2.3.11" in (root / rel).read_text(encoding="utf-8"), rel
+        assert "2.3.12" in (root / rel).read_text(encoding="utf-8"), rel
