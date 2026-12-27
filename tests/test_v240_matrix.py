@@ -143,8 +143,16 @@ def _run_js_modules(script_body, tmp_path):
     pwlibs = "/workspace/.pwlibs/root/usr/lib/x86_64-linux-gnu"
     if os.path.isdir(pwlibs):
         env["LD_LIBRARY_PATH"] = pwlibs + ":" + env.get("LD_LIBRARY_PATH", "")
-    cmd = [chrome, "--no-sandbox", "--disable-gpu", "--allow-file-access-from-files",
-           "--virtual-time-budget=3000", "--dump-dom", html.as_uri()]
+    # chrome-headless-shell 은 그 자체가 headless 지만, CI 우분투에 깔린 google-chrome 은
+    # DISPLAY 가 없으면 "The platform failed to initialize" 로 죽는다 — --headless=new 필수.
+    is_headless_shell = "headless-shell" in os.path.basename(chrome).lower()
+    cmd = [chrome]
+    if not is_headless_shell:
+        cmd.append("--headless=new")
+    cmd += ["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
+            "--user-data-dir=" + str(tmp_path / "chrome-profile"),
+            "--allow-file-access-from-files",
+            "--virtual-time-budget=3000", "--dump-dom", html.as_uri()]
     proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=60)
     m = re.search(r"<pre id=['\"]out['\"]>(.*?)</pre>", proc.stdout, re.S)
     assert m, ("harness 결과 없음", proc.returncode, proc.stderr[-400:])
