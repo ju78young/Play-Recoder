@@ -7,6 +7,16 @@ VCR 개념의 동영상 플레이리스트 플레이어 + 덱링크 녹화 프�
 
 ## 기능
 
+### v2.3.13 — 송출 OFF 동일화(TAKE·PVW)·설치형 자동 업데이트·항상 보이는 종료 버튼
+- **스탠바이 ON/OFF는 덱링크 출력만 선택**: `⏸ 스탠바이 OFF · 출력 꺼짐`(덱링크 출력 OFF) 상태에서도 송출 ON과 똑같이 PGM/PVW 스위처가 동작합니다.
+  - **TAKE 버튼**이 `pvw_ready`만 보고 활성화됩니다(예전에는 `st.onair`를 요구해 출력 OFF에서 회색 비활성이었습니다).
+  - **스페이스바**: 재생 중이면 출력 ON/OFF와 무관하게 TAKE합니다(예전에는 출력 OFF에서 일시정지로 빠졌습니다).
+  - **TAKE 응답 즉시 반영**: `progCmd()`가 `take` 응답의 서버 상태를 1초 폴링을 기다리지 않고 화면에 바로 그립니다.
+  - **TAKE 뒤 화면 미리보기**: 출력 OFF에서는 로컬 `<video>`가 새 PGM 항목으로 넘어가 처음부터 재생하고, 서버는 다음 항목을 PVW에 자동으로 스탠바이합니다.
+  - **서버 PVW 예약**: `take()`가 `cue_pgm()`처럼 `force=True`로 PVW를 예약하고, 예약 스레드가 세대(`_epoch`) 불일치로 취소돼도 `pvw_pending`만 남아 멈추지 않도록 새 세대로 다시 예약합니다.
+- **설치형(Setup.exe) 자동 업데이트**: `install_mode == "installed"`에서도 [업데이트] 버튼이 동작합니다. 릴리즈의 `Play-Recoder-Setup-v<ver>.exe` 와 `Play-Recoder-Setup-v<ver>.manifest.json` 을 임시 폴더(`.update`)에 내려받아 sha256·크기·버전을 확인하고 `downloading → ready` 진행률을 표시합니다(매니페스트가 없으면 GitHub 자산의 size·digest로 확인하고 안내). 재시작하면 현재 프로세스를 안전하게 내린 뒤 PowerShell 스크립트가 새 Setup.exe를 `/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS /SP-` 로 조용히 설치하고(기존 설치 경로·데이터 유지) 새 `Play-Recoder.exe`를 다시 켭니다. 설치 파일이 없거나 검증이 실패하면 명확한 오류를 화면에 표시합니다.
+- **헤더·탭 줄 고정**: 헤더(버전·업데이트 확인·종료·현재 시각)와 탭 줄을 sticky 묶음(`.topwrap`)으로 묶어, 화면이 낮거나 스크롤해도 `종료`·`업데이트 확인` 버튼이 항상 보입니다.
+
 ### v2.3.12 — 립싱크 핵심 4종 수정 (초기 오프셋·버퍼 경합·드롭 추적·수동 딜레이)
 - **영상 `setpts=PTS-STARTPTS`**: 디코더 영상 필터(progressive·1080i 통과·BFF·yadif 모두) 맨 앞에 넣어, 첫 프레임 시작 시각이 0이 아닌 클립에서 남던 초기 A/V 오프셋을 없앴습니다. 1kHz 비프+흰 플래시 합성 클립 실측에서 영상만 +100ms 늦게 시작하는 클립의 차이가 101.1ms → 1.0ms로 줄었습니다.
 - **`_audio_late` 락·리셋**: `take_audio()`의 `_audio_late` 갱신을 `with self.cond:` 안으로 옮겨 스레드 간 경합을 막고, `__init__`·`clear_audio()`·`flush()`에서 0으로 초기화합니다.

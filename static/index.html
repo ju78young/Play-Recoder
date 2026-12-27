@@ -1654,6 +1654,11 @@
   .hdcliplist.tiles .hdclipbtns{display:flex;gap:4px;flex-wrap:wrap}
   .hdcliplist.tiles .hdclipbtns button{flex:1;padding:4px 2px;font-size:12px;min-height:30px}
 
+  /* ===================== v2.3.13 ===================== */
+  /* 헤더(종료·업데이트 확인·버전·현재 시각)와 탭 줄은 스크롤해도 화면 위에 남는다.
+     화면이 낮거나 조금만 스크롤해도 '종료' 버튼이 화면 밖으로 사라지지 않게.
+     (모달 80 · 우클릭 메뉴 200 아래에 둔다) */
+  .topwrap{position:sticky;top:0;z-index:60;background:#eef1f7}
 </style>
 </head>
 <body>
@@ -1666,6 +1671,8 @@
     <button type="button" id="btnUiTakeover">이 창에서 사용하기</button>
   </div>
 </div>
+<!-- v2.3.13: 헤더와 탭 줄을 한 줄기로 묶어 스크롤해도 화면 위에 남긴다 (종료·업데이트 확인이 숨지 않게) -->
+<div class="topwrap" id="topWrap">
 <header>
   <img class="appicon" src="/icon.png" alt="UBC E-VCR" width="48" height="48">
   <h1>플레이리스트 플레이어 · 녹화 · 유튜브 송출</h1>
@@ -1673,6 +1680,15 @@
   <div class="rec-ind" id="recInd"><span class="rec-dot"></span>녹화 중 <span id="recElapsed">00:00:00</span></div>
 <div class="statusbar"><span class="pill verpill" id="pillVersion">v…</span><button id="btnUpdateCheck" title="GitHub에서 새 버전이 나왔는지 확인합니다">업데이트 확인</button><button id="btnQuit" title="프로그램을 완전히 종료합니다 (백그라운드에 남지 않습니다)">종료</button><span class="pill" id="pillPlay">대기</span><span class="pill" id="pillRec">녹화 대기</span><span class="clock" title="현재 시각"><span class="clocklbl">현재 시각</span><span id="clock">--:--:--</span></span></div>
 </header>
+<div class="tabs">
+  <button id="tabPlay" class="on">▶ 재생</button>
+  <button id="tabRec">● 녹화</button>
+  <button id="tabHyper1">⏺ 하이퍼덱 1</button>
+  <button id="tabHyper2">⏺ 하이퍼덱 2</button>
+  <button id="tabXdcam">⏏ 소니 XDCAM</button>
+  <button id="tabSettings">⚙ 설정</button>
+</div>
+</div>
 <div class="alertbar" id="alertBar" role="alert">
   <span class="amsg" id="alertMsg"></span>
   <button id="btnAlertClose">닫기</button>
@@ -1686,14 +1702,6 @@
     <button id="btnUpdateRestart">↻ 지금 재시작해서 교체</button>
     <button id="btnUpdateLater">나중에</button>
   </div>
-</div>
-<div class="tabs">
-  <button id="tabPlay" class="on">▶ 재생</button>
-  <button id="tabRec">● 녹화</button>
-  <button id="tabHyper1">⏺ 하이퍼덱 1</button>
-  <button id="tabHyper2">⏺ 하이퍼덱 2</button>
-  <button id="tabXdcam">⏏ 소니 XDCAM</button>
-  <button id="tabSettings">⚙ 설정</button>
 </div>
 <main class="tabpage on" id="pagePlay">
   <section class="left">
