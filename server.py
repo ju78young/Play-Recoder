@@ -3943,8 +3943,18 @@ class ProgramPlayer:
         def run():
             # 큐에 있는 사이 정지·모드 전환·다른 조작으로 세대가 바뀌었으면 버린다
             with self.lock:
-                if self._epoch != epoch:
-                    return
+                stale = (self._epoch != epoch)
+                # v2.3.13: TAKE는 엔진을 바꿔 끼운 직후(pvw_index=-1, pvw_pending=True)에
+                # 이 예약을 건다. 세대가 바뀌어 이 스레드가 취소되면 '준비 중' 표시만
+                # 켜진 채 PVW가 영영 비므로, 그 상태가 남아 있으면 새 세대로 다시 예약한다.
+                redo = bool(stale and self.pvw_pending and self.pvw_index < 0
+                            and not self.pvw_ready)
+                if redo:
+                    self.pvw_pending = False
+            if stale:
+                if redo:
+                    self._cue_pvw_async(index=index, force=force)
+                return
             try:
                 self.cue_pvw(index, epoch=epoch)
             except Exception as e:
@@ -3999,7 +4009,9 @@ class ProgramPlayer:
             name = (self.current_item() or {}).get("name", "")
             idx = self.current
         self.start_clock()
-        self._cue_pvw_async()
+        # v2.3.13: cue_pgm()과 같이 force=True — 덱링크 출력이 꺼져 있어도 TAKE 뒤
+        # 다음 항목이 PVW에 자동으로 선다.
+        self._cue_pvw_async(force=True)
         return True, f"TAKE: {idx + 1}번 {name}을 PGM으로 올렸습니다."
 
     def _switch_to_pvw(self, in_tick=False):

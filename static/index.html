@@ -4788,6 +4788,7 @@ function progCmd(action, body){
         if (d && d.program && (progState.onair || action === "output"
                                || action === "manualhold" || action === "manualadvance"
                                || action === "standby" || action === "standbyoff" || action === "outputon"
+                               || action === "take"
                                || (body && body.on))) renderProgState(d.program);
       }
       return d;
@@ -5042,13 +5043,14 @@ function renderSwitcher(st){
     }
   }
   const take = $("btnTake");
-  const canTake = !!(st.onair && st.pvw_ready);
+  /* v2.3.13: TAKE는 덱링크 출력(스탠바이 ON/OFF)과 무관하다 — PVW에 다음 항목이
+     준비되면 출력이 꺼져 있어도 송출 중과 똑같이 올릴 수 있다. */
+  const canTake = !!(st.pvw_ready && pvwIdx >= 0);
   if (take){
     take.disabled = !canTake;
     take.title = canTake
       ? ("PVW " + (pvwIdx + 1) + "번 " + (st.pvw_item || "") + "을 PGM으로 올립니다 (스페이스바)")
-      : (st.onair ? "PVW가 준비되면 TAKE할 수 있습니다 (지금은 준비 중) "
-                  : "PGM SDI 송출을 먼저 켜 주세요");
+      : "PVW가 준비되면 TAKE할 수 있습니다 (지금은 준비 중)";
   }
 }
 
@@ -5345,6 +5347,15 @@ function stopPvwPreview(){
 /* TAKE: PVW에 대기 중인 항목을 PGM으로 올린다 (준비 완료일 때만) */
 async function doTake(){
   const d = await progCmd("take");
+  /* v2.3.13: 덱링크 출력 OFF에서도 TAKE는 송출 ON과 똑같이 동작한다.
+     서버가 PGM을 PVW 항목으로 바꿨으니 화면 미리보기(로컬 <video>)도 그 항목을
+     처음부터 재생한다 (서버에는 이미 올라갔으므로 goto는 다시 보내지 않는다). */
+  if (d && d.ok && d.program && !d.program.onair
+      && d.program.mode === "play" && d.program.current >= 0
+      && items[d.program.current]) {
+    standbyIdx = -1;
+    play(d.program.current, trimStart(items[d.program.current]), false, { user:false });
+  }
   if (d) msg(d.message);
   pollProgram();
   return d;
@@ -5614,9 +5625,10 @@ document.addEventListener("keydown", e => {
   e.preventDefault();
   if (e.repeat) return;
   if (isEnter) standbySelected();
-  /* 송출 중 재생 중 스페이스바는 일시정지가 아니라 TAKE다.
-     스탠바이·수동 넘김 대기에서는 재생/다음 스탠바이로 동작한다. */
-  else if (progState.onair && progState.mode === "play"
+  /* v2.3.13: 재생 중 스페이스바는 TAKE다 — 덱링크 출력(스탠바이 ON/OFF)이 꺼져
+     있어도 송출 중과 똑같이 동작한다. 스탠바이·수동 넘김 대기에서는
+     재생/다음 스탠바이로 동작한다. */
+  else if (progState.mode === "play"
            && manualWaitingIdx() < 0) doTake();
   else if ($("btnPlay")) $("btnPlay").click();
 });
