@@ -5970,13 +5970,29 @@ async function refreshPlaylists(){
     });
   }
 }
+/* 플레이리스트 불러오기: 받은 항목으로 플레이리스트 목록(#list)을 바로 채운다.
+   v2.4.0: 불러오기 전에 재생·대기하던 자리와 로컬 <video> 스트림을 정리해서
+   옛 목록의 클립이 새 목록 위에서 계속 흐르지 않게 한다 (목록은 통째로 교체). */
 async function loadPlaylistByName(name){
   if (!name) { msg("불러올 플레이리스트가 없습니다."); return; }
   const r = await fetch("/api/playlist/load?name=" + encodeURIComponent(name));
   const d = await r.json();
   if (d.error) { msg(d.error); return; }
-  items = d.files; current = -1; selected = -1; render();
-  msg(name + " 불러왔습니다." + (d.missing.length ? " 없는 파일 " + d.missing.length + "개는 뺐습니다." : ""));
+  standbyIdx = -1; pendingManualIdx = -1;
+  if (!progState.onair && video && video.src) {
+    releasePreload();
+    [videoA, videoB].forEach(el => {
+      try { el.pause(); el.removeAttribute("src"); el.load(); } catch(e) {}
+      el.classList.remove("live");
+    });
+    video = videoA; videoA.classList.add("live");
+  }
+  items = Array.isArray(d.files) ? d.files : [];
+  current = -1; selected = -1;
+  render();
+  scrollListTo(0);
+  msg(name + " 불러왔습니다." + (items.length ? "" : " (항목이 없습니다)")
+      + ((d.missing && d.missing.length) ? " 없는 파일 " + d.missing.length + "개는 뺐습니다." : ""));
 }
 $("btnPlSave").onclick = async () => {
   const name = $("plName").value.trim();

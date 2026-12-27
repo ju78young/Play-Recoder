@@ -8300,6 +8300,11 @@ class Handler(BaseHTTPRequestHandler):
                 if info:
                     info["stopAfter"] = bool(
                         ed.get("stopAfter"))
+                    # v2.4.0: 저장한 재생 모드(전체 홀드/전체 연속 endAction)를 그대로 복원한다.
+                    # 예전에는 endAction 을 안 담아 전체 연속 목록도 불러오면 Hold 가 됐다.
+                    info["endAction"] = (
+                        "next" if str(ed.get("endAction") or "").lower() == "next"
+                        and not ed.get("stopAfter") else "hold")
                     info["loop"] = bool(
                         ed.get("loop"))
                     info["excluded"] = bool(
