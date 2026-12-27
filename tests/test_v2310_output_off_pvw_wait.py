@@ -197,4 +197,5 @@ def test_ui_pvw_still_not_covered_when_output_off():
     """웹 UI PVW 창: 송출 OFF여도 다음 항목 스틸이 빈 안내문에 덮이지 않는다."""
     html = (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
     assert 'box.classList.toggle("hasvideo", !!(st.onair && pvwIdx >= 0));' not in html
-    assert 'box.classList.toggle("hasvideo", pvwIdx >= 0);' in html
+    # v2.3.14: TAKE 직후 다음 항목 준비 중(pending)에도 방금 스틸을 들고 있으므로 hasvideo 유지
+    assert 'box.classList.toggle("hasvideo", pvwIdx >= 0 || !!st.pvw_pending);' in html

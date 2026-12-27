@@ -847,8 +847,8 @@ def _index_html():
 
 
 def test_app_version_is_2_3_2():
-    assert server.APP_VERSION == "2.3.13"
-    assert 'PLAYRECODER_VERSION", "2.3.13"' in (
+    assert server.APP_VERSION == "2.3.14"
+    assert 'PLAYRECODER_VERSION", "2.3.14"' in (
         Path(server.BASE) / "server.py").read_text(encoding="utf-8")
 
 
@@ -4772,8 +4772,11 @@ def test_v216_mute_silences_every_preview_audio_path():
     assert "an.connect(meterCtx.destination)" not in meter
     assert "playMeterGains.set(el, g);" in meter
     # 전환하면 옛 화면은 그 순간 음소거된다 (300ms 겹침 소리 방지)
-    swap = _section(html, "function swapPlayback(i){", "function advanceTo(i){")
+    # v2.3.14: 미리 받기 스왑과 TAKE 콜드 스왑이 swapToElement 하나를 쓴다
+    swap = _section(html, "function swapToElement(next, i, at){", "function swapPlayback(i){")
     assert "video = next;" in swap and "applyPreviewAudio();" in swap
+    assert "swapToElement(next, i, trimStart(it));" in _section(
+        html, "function swapPlayback(i){", "function advanceTo(i){")
     # 송출 중 로컬 음소거는 게인까지 0으로
     mute = _section(html, "function muteLocalVideos(){", "function startProgPreview(){")
     assert "g.gain.value = 0;" in mute
