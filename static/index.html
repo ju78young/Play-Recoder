@@ -1653,6 +1653,7 @@
   .hdcliplist.tiles .name{white-space:normal;word-break:break-all;font-size:13px}
   .hdcliplist.tiles .hdclipbtns{display:flex;gap:4px;flex-wrap:wrap}
   .hdcliplist.tiles .hdclipbtns button{flex:1;padding:4px 2px;font-size:12px;min-height:30px}
+
 </style>
 </head>
 <body>
@@ -7566,6 +7567,7 @@ function renderUpdate(d){
   $("updateBar").classList.toggle("on", !!show);
   if (!show) return;
   $("updateTitle").textContent = d.state === "restarting" ? "설치하고 있어요…"
+    : (d.state === "error" && !lastFail) ? "업데이트를 준비하지 못했어요 (지금 v" + d.current + ")"
     : showError
     ? (lastFail ? "업데이트 교체에 실패했어요 (지금 v" + d.current + ")"
                 : "업데이트를 확인하지 못했어요 (지금 v" + d.current + ")")
@@ -7574,9 +7576,13 @@ function renderUpdate(d){
   if (lastFail) text = "파일 교체가 안 됐습니다. 프로그램을 완전히 끄고 " +
     "다시 실행한 뒤 업데이트를 다시 눌러 주세요. " +
     "계속 안 되면 프로그램을 완전히 끄고 다시 실행한 뒤 업데이트를 다시 눌러 주세요.";
-  if (d.state === "available" && d.asset_size)
-    text += " 받을 파일 " + (d.asset_name || "업데이트 zip") +
-            " (" + fmtBytes(d.asset_size) + "). 설정과 녹화 파일은 그대로 둡니다.";
+  /* v2.3.13: 설치형(Setup.exe)은 받을 파일이 zip 이 아니라 Play-Recoder-Setup-v*.exe */
+  const dlAsset = (d.install_mode === "installed" && d.installer_asset && d.installer_asset.size)
+    ? d.installer_asset
+    : (d.asset_size ? { name: d.asset_name, size: d.asset_size } : null);
+  if (d.state === "available" && dlAsset)
+    text += " 받을 파일 " + (dlAsset.name || "업데이트 zip") +
+            " (" + fmtBytes(dlAsset.size) + "). 설정과 녹화 파일은 그대로 둡니다.";
   if (d.state === "ready")
     text += " 곧 자동으로 재시작해서 새 버전으로 교체됩니다.";
   $("updateMsg").textContent = text;

@@ -11316,6 +11316,36 @@ def pick_installer_asset(assets):
     return best
 
 
+def pick_installer_manifest_asset(assets, version=None):
+    """릴리즈 자산 중 설치형 매니페스트(Play-Recoder-Setup-v*.manifest.json)를 고른다.
+
+    manifest.json 에는 설치 파일의 size·sha256·version 이 들어 있다 (v2.3.13).
+    version 을 주면 그 버전의 매니페스트만 고른다 (다른 버전 매니페스트로
+    해시를 확인하지 않는다). 없으면 None → GitHub 자산의 size/digest 로 확인.
+    """
+    want = str(version or "").lstrip("vV")
+    best = None
+    best_ver = None
+    for a in (assets or []):
+        if not isinstance(a, dict) or not a.get("browser_download_url"):
+            continue
+        name = str(a.get("name") or "")
+        m = re.match(r"^Play-Recoder-Setup-v?([0-9]+(?:\.[0-9]+)*)\.manifest\.json$",
+                     name, re.IGNORECASE)
+        if not m:
+            continue
+        ver = parse_version(m.group(1))
+        if not ver:
+            continue
+        if want:
+            if str(m.group(1)) == want:
+                return a
+            continue
+        if best is None or ver > best_ver:
+            best, best_ver = a, ver
+    return best
+
+
 def update_asset_matches_platform(asset, platform=None, machine=None):
     """받아 둔 파일 이름이 이 PC 의 OS·아키텍처에 맞는지 한 번 더 확인한다."""
     if not asset:
@@ -11405,6 +11435,7 @@ class Updater:
                              if is_installed_build(self.base, self.platform, self.frozen)
                              else "portable")
         self.installer_asset = None
+        self.installer_manifest_asset = None
         # 맥 .app 은 꾸러미 안에 쓸 수 없어 작업 폴더를 사용자 폴더에 둔다
         if work_root is not None:
             self.work_root = Path(work_root)
@@ -11442,6 +11473,8 @@ class Updater:
                 "install_requires_setup": self.install_mode == "installed",
                 "installer_asset": (dict(self.installer_asset)
                                     if self.installer_asset else None),
+                "installer_manifest_asset": (dict(self.installer_manifest_asset)
+                                             if self.installer_manifest_asset else None),
                 "release_url": self.release_url,
                 "asset_name": (self.asset or {}).get("name", ""),
                 "asset_size": (self.asset or {}).get("size", 0),
@@ -11577,6 +11610,7 @@ class Updater:
             asset = pick_update_asset(data.get("assets"), self.platform,
                                       getattr(self, "machine", None))
             installer_asset = pick_installer_asset(data.get("assets"))
+            installer_manifest = pick_installer_manifest_asset(data.get("assets"), tag)
             avail = version_newer(tag, self.current)
             with self.lock:
                 if gen is not None and (gen != self._gen or self.state != "checking"):
@@ -11585,6 +11619,7 @@ class Updater:
                 self.release_url = data.get("html_url") or UPDATE_PAGE_URL
                 self.asset = asset
                 self.installer_asset = installer_asset
+                self.installer_manifest_asset = installer_manifest
                 self.checked_at = time.time()
                 self.error = ""
                 self.state = "available" if avail else "idle"
@@ -11613,17 +11648,20 @@ class Updater:
                 return True, "업데이트 준비가 끝났습니다. 재시작하면 교체됩니다."
             if not (self.latest and version_newer(self.latest, self.current)):
                 return False, "새 버전이 없습니다. 먼저 업데이트 확인을 눌러 주세요."
-            if not self.asset:
+            installed = (self.install_mode == "installed")
+            if installed:
+                # v2.3.13: 설치형(Setup.exe)도 앱 안에서 새 설치 파일을 받아 검증한다.
+                # (예전에는 여기서 False 로 멈춰 버려 버튼을 눌러도 아무 일이 없었다)
+                if not ((self.installer_asset or {}).get("browser_download_url")):
+                    msg = ("이 릴리즈에 Windows 설치 파일(Play-Recoder-Setup-v"
+                           f"{self.latest}.exe)이 없습니다. GitHub 릴리즈에서 직접 "
+                           f"내려받아 실행해 주세요: {self.release_url}")
+                    self.state = "error"
+                    self.error = msg
+                    self.message = msg
+                    return False, msg
+            elif not self.asset:
                 return False, "업데이트 파일을 찾지 못했습니다. 잠시 뒤 다시 눌러 주세요."
-            if self.install_mode == "installed":
-                # 설치형(onedir + _internal)은 앱 안에서 zip 을 덮어쓰지 않는다.
-                url = ((self.installer_asset or {}).get("browser_download_url")
-                       or self.release_url)
-                self.message = (
-                    f"설치형으로 설치되어 있습니다. 앱 안에서 파일을 바꾸지 않고 "
-                    f"새 설치 파일(Play-Recoder-Setup-v{self.latest}.exe)을 실행해 "
-                    f"업데이트합니다: {url}")
-                return False, self.message
             busy = self._busy()
             if busy:
                 return False, busy
@@ -11632,12 +11670,22 @@ class Updater:
             self.state = "downloading"
             self.progress = 0
             self.error = ""
-            self.message = f"v{self.latest} 받는 중…"
-        threading.Thread(target=self._download, args=(gen,), daemon=True).start()
+            self.message = (f"v{self.latest} 설치 파일 받는 중…" if installed
+                            else f"v{self.latest} 받는 중…")
+        threading.Thread(target=(self._download_installed if installed
+                                 else self._download),
+                         args=(gen,), daemon=True).start()
         return True, self.message
 
-    def _download_file(self, url, dest, total_hint=0, gen=None):
-        """파일을 받아 해시·크기를 확인한다."""
+    def _download_file(self, url, dest, total_hint=0, gen=None, *,
+                       want_sha256="", include_asset_digest=True,
+                       label="업데이트 파일"):
+        """파일을 받아 해시·크기를 확인한다.
+
+        want_sha256: 확인할 해시(없으면 릴리즈 자산의 digest 사용).
+        include_asset_digest: False 면 자산 digest 대신 want_sha256 만 본다
+        (설치형 Setup.exe 는 zip 자산과 다른 파일이므로).
+        """
         total = int(total_hint or 0)
         digest = hashlib.sha256()
         got = 0
@@ -11654,12 +11702,100 @@ class Updater:
                 got += len(chunk)
                 if total:
                     self._set_if(gen, progress=min(99, int(got / total * 100)))
-        want = str((self.asset or {}).get("digest") or "")
-        if want.startswith("sha256:") and digest.hexdigest() != want[7:]:
-            raise ValueError("받은 파일이 릴리즈와 다릅니다(해시 불일치). 다시 시도해 주세요.")
+        want = want_sha256
+        if not want and include_asset_digest:
+            want = str((self.asset or {}).get("digest") or "")
+        if want.startswith("sha256:"):
+            want = want[7:]
+        if want and digest.hexdigest() != want.lower():
+            raise ValueError(f"받은 {label}이(가) 릴리즈와 다릅니다(해시 불일치). 다시 시도해 주세요.")
         if total and got != total:
             raise ValueError("다운로드가 중간에 끊겼습니다. 다시 시도해 주세요.")
         return dest
+
+    def _download_installed(self, gen=None):
+        """설치형(Setup.exe) 업데이트: 새 설치 파일과 매니페스트를 받아 검증한다.
+
+        1) Play-Recoder-Setup-v<ver>.manifest.json 이 있으면 sha256·size·버전 확인
+        2) 없으면 GitHub 자산의 size(와 있으면 digest)로 확인하고 안내에 남긴다
+        3) 받아 둔 Setup.exe 를 조용히 설치하고 다시 켜는 PowerShell 스크립트를 준비
+        """
+        try:
+            info = self.installer_asset or {}
+            url = str(info.get("browser_download_url") or "")
+            name = str(info.get("name") or f"Play-Recoder-Setup-v{self.latest}.exe")
+            if not url:
+                raise ValueError("Windows 설치 파일(Play-Recoder-Setup-v"
+                                 f"{self.latest}.exe)이 없습니다. "
+                                 f"GitHub 릴리즈에서 직접 내려받아 실행해 주세요: {self.release_url}")
+            manifest_asset = self.installer_manifest_asset or {}
+            man_url = str(manifest_asset.get("browser_download_url") or "")
+            work = self.work_root / ".update"
+            shutil.rmtree(work, ignore_errors=True)
+            work.mkdir(parents=True, exist_ok=True)
+            want_sha = ""
+            want_size = int(info.get("size") or 0)
+            note = ""
+            if man_url:
+                # 1) 매니페스트: sha256·크기·버전이 이 릴리즈와 맞는지 확인한다
+                man_path = work / "setup.manifest.json"
+                if gen is None:
+                    self._download_file(man_url, man_path,
+                                        int(manifest_asset.get("size") or 0),
+                                        include_asset_digest=False,
+                                        label="설치 매니페스트")
+                else:
+                    self._download_file(man_url, man_path,
+                                        int(manifest_asset.get("size") or 0), gen=gen,
+                                        include_asset_digest=False,
+                                        label="설치 매니페스트")
+                try:
+                    man = json.loads(man_path.read_text(encoding="utf-8"))
+                except Exception as e:
+                    raise ValueError(f"설치 매니페스트를 읽지 못했습니다: {e}")
+                mver = str(man.get("version") or "").lstrip("vV")
+                if mver and mver != str(self.latest).lstrip("vV"):
+                    raise ValueError("설치 매니페스트 버전이 새 버전과 다릅니다 "
+                                     f"(매니페스트 v{mver} · 새 버전 v{self.latest}).")
+                minst = str(man.get("installer") or "")
+                if minst and minst != name:
+                    raise ValueError("설치 매니페스트의 파일 이름이 자산과 다릅니다 "
+                                     f"({minst} ≠ {name}).")
+                want_sha = str(man.get("sha256") or "").strip().lower()
+                if len(want_sha) != 64:
+                    raise ValueError("설치 매니페스트에 올바른 sha256이 없습니다.")
+                if man.get("size"):
+                    want_size = int(man["size"])
+                note = "매니페스트 sha256·크기 확인됨"
+            else:
+                # 2) 매니페스트 자산이 없으면 GitHub 자산의 size(·digest)로 확인
+                dig = str(info.get("digest") or "")
+                if dig.startswith("sha256:"):
+                    want_sha = dig[7:].strip().lower()
+                    note = "GitHub 자산 해시·크기 확인됨 (매니페스트 없음)"
+                elif want_size:
+                    note = "GitHub 자산 크기 확인됨 (매니페스트 없음)"
+                else:
+                    raise ValueError("설치 파일의 크기·해시를 확인할 정보가 없습니다. "
+                                     f"GitHub 릴리즈에서 직접 내려받아 실행해 주세요: {self.release_url}")
+            # 3) 설치 파일 내려받기 (진행률은 상태에 반영된다 → downloading → ready)
+            dest = work / name
+            kw = dict(want_sha256=want_sha, include_asset_digest=False,
+                      label="설치 파일")
+            if gen is None:
+                self._download_file(url, dest, want_size, **kw)
+            else:
+                self._download_file(url, dest, want_size, gen=gen, **kw)
+            if not self.is_current(gen):
+                return
+            script = self._write_installed_updater_script(work, dest)
+            self._set_if(gen, state="ready", progress=100, script=script,
+                         message=(f"v{self.latest} 설치 파일을 받았습니다 ({note}). "
+                                  f"재시작하면 새 설치 파일({name})로 업데이트하고 다시 켭니다. "
+                                  "설치 경로와 설정·녹화 파일은 그대로 둡니다."))
+        except Exception as e:
+            self._set_if(gen, state="error", progress=0, error=str(e),
+                         message=f"업데이트 실패: {e}")
 
     def _download(self, gen=None):
         try:
@@ -12108,6 +12244,106 @@ Log "relaunch started=$started"
                 f'cd "{self.base}" && nohup {start} >> "{log}" 2>&1 &\n',
                 encoding="utf-8")
             script.chmod(0o755)
+        return script
+
+    def _write_installed_updater_script(self, work, setup_exe):
+        """설치형(Setup.exe) 업데이트용 PowerShell 스크립트 (v2.3.13).
+
+        - 옛 앱 프로세스가 완전히 꺼질 때까지 기다린 뒤(방송 중이면 취소) 정리하고,
+        - 받아 둔 Play-Recoder-Setup-v<ver>.exe 를 조용히 실행한다:
+          /SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS
+          /RESTARTAPPLICATIONS /SP-
+          (설치형 [Setup] 은 UsePreviousAppDir=yes → 같은 설치 경로에 업그레이드하고
+           기존 데이터는 지우지 않는다)
+        - Inno Setup 은 /SILENT 일 때 [Run] postinstall(skipifsilent)을 건너뛰므로
+          스크립트가 새 버전(Play-Recoder.exe)을 직접 다시 켠다.
+        """
+        pid = os.getpid()
+        log = work / "update.log"
+        result = self.base / ".update-result.txt"
+        exe = self.base / "Play-Recoder.exe"
+        latest = str(self.latest or "")
+
+        def q(x):
+            return "'" + str(x).replace("'", "''") + "'"
+
+        ps = f"""$ErrorActionPreference = 'Continue'
+$log = {q(log)}
+$result = {q(result)}
+$setup = {q(setup_exe)}
+$base = {q(self.base)}
+$exe = {q(exe)}
+function Log($m) {{ "[$(Get-Date -Format o)] $m" | Out-File -Append -Encoding utf8 $log }}
+Log "setup update start (old pid {pid})"
+# 1) 옛 프로그램이 완전히 꺼질 때까지 최대 15초 기다린다 (그래도 남아 있으면 강제 종료)
+$tries = 0
+while ((Get-Process -Id {pid} -ErrorAction SilentlyContinue) -and $tries -lt 30) {{
+  Start-Sleep -Milliseconds 500
+  $tries++
+}}
+if (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{
+  # 방송 중(녹화·송출·SDI 출력·재생)이면 강제 종료하지 않고 업데이트를 취소한다
+  $busy = $false
+  try {{
+    $h = Invoke-RestMethod -Uri 'http://127.0.0.1:{PORT}/api/health' -TimeoutSec 2
+    if ($h.busy) {{ $busy = $true }}
+  }} catch {{}}
+  if ($busy) {{
+    Log 'on air -> abort update (old app kept)'
+    "fail busy" | Out-File -Encoding utf8 $result
+    exit 0
+  }}
+  Log "old process {pid} still alive -> Stop-Process"
+  Stop-Process -Id {pid} -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Seconds 1
+}}
+Get-Process -Name 'Play-Recoder' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 800
+# 2) 새 설치 파일을 조용히 실행한다 (기존 설치 경로로 업그레이드 · 사용자 데이터 유지)
+if (-not (Test-Path -LiteralPath $setup)) {{
+  Log "setup missing: $setup"
+  "fail missing setup" | Out-File -Encoding utf8 $result
+  if (Test-Path -LiteralPath $exe) {{ Start-Process -FilePath $exe -WorkingDirectory $base }}
+  exit 0
+}}
+$setupArgs = @('/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CLOSEAPPLICATIONS', '/RESTARTAPPLICATIONS', '/SP-')
+$rc = -1
+try {{
+  $p = Start-Process -FilePath $setup -ArgumentList $setupArgs -PassThru -Wait
+  $rc = $p.ExitCode
+}} catch {{
+  Log "setup start failed: $_"
+}}
+Log "setup exit=$rc"
+# Inno Setup 종료 코드: 0 성공 · 3010 성공(재부팅 필요)
+if ($rc -ne 0 -and $rc -ne 3010) {{
+  "fail setup $rc" | Out-File -Encoding utf8 $result
+  Log 'setup failed -> relaunch old app'
+  if (Test-Path -LiteralPath $exe) {{ Start-Process -FilePath $exe -WorkingDirectory $base }}
+  exit 0
+}}
+# 3) 새 버전을 다시 켠다 — 바로 죽으면 몇 번 더 시도
+if (-not (Test-Path -LiteralPath $exe)) {{
+  "fail missing exe" | Out-File -Encoding utf8 $result
+  Log "installed exe missing: $exe"
+  exit 0
+}}
+$started = $false
+for ($try = 0; $try -lt 3 -and -not $started; $try++) {{
+  if ($try -gt 0) {{ Start-Sleep -Seconds 2 }}
+  $env:PYINSTALLER_RESET_ENVIRONMENT = '1'
+  Start-Process -FilePath $exe -WorkingDirectory $base
+  Start-Sleep -Seconds 3
+  if (Get-Process -Name 'Play-Recoder' -ErrorAction SilentlyContinue) {{ $started = $true }}
+  else {{ Log "relaunch try=$try exited early" }}
+}}
+Log "relaunch started=$started"
+if ($started) {{ "ok v{latest}" | Out-File -Encoding utf8 $result }}
+else {{ "fail relaunch" | Out-File -Encoding utf8 $result }}
+"""
+        script = work / "apply-update.ps1"
+        # PowerShell이 한글 경로를 제대로 읽게 UTF-8 BOM으로 저장
+        script.write_bytes(b"\xef\xbb\xbf" + ps.encode("utf-8"))
         return script
 
     def restart(self):

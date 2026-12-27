@@ -163,7 +163,16 @@ def test_pick_installer_asset_prefers_highest_setup_version():
     assert server.pick_installer_asset([]) is None
 
 
-def test_updater_installed_mode_guides_to_setup_exe_instead_of_overwrite(tmp_path):
+def test_updater_installed_mode_now_downloads_setup_exe_instead_of_stopping(tmp_path):
+    """v2.3.13: 설치형(Setup.exe)도 이제 앱 안에서 새 Setup.exe 를 받아 설치를 준비한다.
+
+    (예전에는 apply_async() 가 False 로 멈춰 버려 버튼이 반응하지 않았다)
+    """
+    import hashlib
+    import json
+    import os
+    import time
+
     (tmp_path / ".installed-by-setup").write_text("v2.2.8", encoding="utf-8")
     up = server.Updater(base=tmp_path, current="2.2.8", platform="win32",
                         frozen=True, busy_check=lambda: "")
@@ -171,24 +180,68 @@ def test_updater_installed_mode_guides_to_setup_exe_instead_of_overwrite(tmp_pat
     st = up.status()
     assert st["install_mode"] == "installed"
     assert st["install_requires_setup"] is True
+
     up.latest = "2.3.0"
     up.asset = {"name": "Play-Recoder-windows.zip",
                 "browser_download_url": "https://x/win.zip"}
     up.release_url = "https://x/release"
-    up.installer_asset = {"name": "Play-Recoder-Setup-v2.3.0.exe",
-                          "browser_download_url": "https://x/setup-230"}
     up.state = "available"
-    ok, msg = up.apply_async()
-    assert ok is False
-    assert "설치형" in msg and "Play-Recoder-Setup-v2.3.0.exe" in msg
-    assert "https://x/setup-230" in msg
-    assert up.state == "available"          # 다운로드·덮어쓰기를 시작하지 않는다
-    assert up.status()["installer_asset"]["name"] == "Play-Recoder-Setup-v2.3.0.exe"
-
-    # Setup 자산이 없으면 릴리즈 페이지를 안내한다
+    # Setup 자산이 없으면 릴리즈 페이지를 안내하고 오류로 표시한다
     up.installer_asset = None
     ok, msg = up.apply_async()
-    assert ok is False and "https://x/release" in msg
+    assert ok is False and "https://x/release" in msg and "설치 파일" in msg
+    assert up.state == "error"
+
+    # Setup 자산(과 매니페스트)이 있으면 내려받아 검증하고 설치 스크립트를 준비한다
+    payload = b"MZ" + os.urandom(32)
+    man = json.dumps({"version": "2.3.0",
+                      "installer": "Play-Recoder-Setup-v2.3.0.exe",
+                      "size": len(payload),
+                      "sha256": hashlib.sha256(payload).hexdigest()}).encode()
+    up.installer_asset = {"name": "Play-Recoder-Setup-v2.3.0.exe",
+                          "size": len(payload),
+                          "browser_download_url": "https://x/setup-230"}
+    up.installer_manifest_asset = {
+        "name": "Play-Recoder-Setup-v2.3.0.manifest.json",
+        "size": len(man), "browser_download_url": "https://x/setup-230.json"}
+    routes = {"setup-230.json": man, "setup-230": payload}
+
+    class _Resp:
+        def __init__(self, data):
+            self._d, self._p = data, 0
+            self.headers = {"Content-Length": str(len(data))}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self, n=None):
+            out = self._d[self._p:] if n is None else self._d[self._p:self._p + n]
+            self._p += len(out)
+            return out
+
+    def fake_open(url, timeout=20):
+        for k, v in routes.items():
+            if k in url:
+                return _Resp(v)
+        raise OSError(url)
+
+    up._open = fake_open
+    up.state = "available"
+    up.progress = 0
+    ok, _msg = up.apply_async()
+    assert ok is True
+    end = time.time() + 8
+    while time.time() < end and up.status()["state"] not in ("ready", "error"):
+        time.sleep(0.02)
+    st = up.status()
+    assert st["state"] == "ready" and st["progress"] == 100, st
+    assert st["installer_asset"]["name"] == "Play-Recoder-Setup-v2.3.0.exe"
+    assert (tmp_path / ".update" / "Play-Recoder-Setup-v2.3.0.exe").read_bytes() == payload
+    ps = Path(up.script).read_bytes().decode("utf-8-sig")
+    assert "/SILENT" in ps and "/CLOSEAPPLICATIONS" in ps and "/RESTARTAPPLICATIONS" in ps
 
     # 같은 zip 이라도 포터블(표식 없음)은 예전 자동 업데이트 경로를 그대로 쓴다
     portable_dir = tmp_path / "portable"
