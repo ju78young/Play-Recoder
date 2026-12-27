@@ -2899,6 +2899,15 @@ def _v2_setup(folder, names=(("a.mp4", 4), ("b.mp4", 3), ("c.mp4", 3))):
     return clips
 
 
+def _all_continuous(prog=None):
+    """v2.4.0 2×2: 전체 연속(Hold OFF)으로 맞춘다 — TAKE·자동 종료가 즉시 재생된다."""
+    prog = prog or server.PROGRAM
+    with prog.lock:
+        for it in prog.items:
+            it["endAction"] = "next"
+            it["stopAfter"] = False
+
+
 def test_v200_port_roles_defaults_and_overlap_warning():
     """1번 PGM, 2번 하이퍼덱 입력, 3번 패스스루, 4번 예비가 기본 역할이다."""
     assert "port_pgm_out" in server.DEFAULT_SETTINGS
@@ -2947,6 +2956,7 @@ def test_v200_take_gate_and_engine_swap():
         server.SETTINGS_FILE = Path(folder) / "settings.json"
         server.save_settings({"port_pgm_out": "__test__", "port_pvw_out": "__test__"})
         _v2_setup(folder)
+        _all_continuous()      # v2.4.0 2×2: 전체 연속에서 TAKE는 즉시 재생
         assert server.program_onair(True)[0]
         assert server.PROGRAM.play()[0]
         # 첫 항목이 PGM, PVW는 아직 준비 전일 수 있다 → 준비 전 TAKE는 거부
@@ -3715,6 +3725,7 @@ def test_v203_mode_switch_stops_playback_and_news_starts_at_first_item():
         server.SETTINGS_FILE = Path(folder) / "settings.json"
         server.save_settings({"port_pgm_out": "__test__", "port_pvw_out": "__test__"})
         _v2_setup(folder, names=(("a.mp4", 3), ("b.mp4", 3), ("c.mp4", 3)))
+        _all_continuous()      # v2.4.0 2×2: 전체 연속에서 TAKE는 즉시 재생
         assert server.program_onair(True)[0]
         assert server.PROGRAM.play()[0]
         end = time.time() + 8
@@ -6379,6 +6390,7 @@ def test_v227_rapid_keys_and_mode_switches_keep_single_engine():
         server.SETTINGS_FILE = Path(folder) / "settings.json"
         server.save_settings({"port_pgm_out": "__test__", "port_pvw_out": "__test__"})
         _v2_setup(folder, names=(("a.mp4", 5), ("b.mp4", 4)))
+        _all_continuous()      # v2.4.0 2×2: 전체 연속에서 TAKE는 즉시 재생
         assert server.program_onair(True)[0]
         assert server.PROGRAM.play()[0]
         end = time.time() + 6

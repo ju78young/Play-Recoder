@@ -3977,7 +3977,10 @@ function bindPlayVideo(el){
     if (el !== video) return;
     if (progState.onair) return;   /* 자동 넘김·반복은 서버만 결정한다 (goto 금지) */
     if (seeking) return;
-    if (cur() && endActionOf(cur()) === "hold"
+    /* v2.4.0 2×2: 전체 홀드(Hold ON)면 자동 종료 때 다음 클립을 PGM 첫 화면에서
+       정지(스탠바이)로, 전체 연속(Hold OFF)이면 바로 이어 재생한다. */
+    const endOut = PRSwitcherState.computeEndOutcome(currentSwitchState());
+    if (cur() && endOut.mode === "standby"
         && !(loopMode === "one" || cur().loop)) {
       /* Hold: 끝나면 다음 클립 첫 화면을 띄워 놓고 대기한다 (TAKE 불필요).
          다음이 없으면 마지막 화면을 잡고 멈춘다. */
@@ -5041,7 +5044,7 @@ function renderSwitcher(st){
   const take = $("btnTake");
   /* v2.3.13: TAKE는 덱링크 출력(스탠바이 ON/OFF)과 무관하다 — PVW에 다음 항목이
      준비되면 출력이 꺼져 있어도 송출 중과 똑같이 올릴 수 있다. */
-  const canTake = !!(st.pvw_ready && pvwIdx >= 0);
+  const canTake = PRSwitcherState.canTake({ pvwReady: st.pvw_ready, pvwIndex: pvwIdx });
   if (take){
     take.disabled = !canTake;
     take.title = canTake
@@ -5322,16 +5325,55 @@ async function openProgPreview(){
 }
 /* PVW #pvwStill 스틸(Image onload+decode 교체·유지)은 static/js/preview-ab.js 에 있다. */
 /* TAKE: PVW에 대기 중인 항목을 PGM으로 올린다 (준비 완료일 때만) */
+/* v2.4.0 2×2 상태 머신(static/js/switcher-state.js)에 넘길 지금 상태.
+   덱링크 출력 ON이면 서버 PGM 모드가, OFF면 로컬 <video> 상태가 기준이다.
+   output(덱링크 출력 토글)은 규칙 계산에 쓰이지 않는다 — ON/OFF 결과가 늘 같다. */
+function currentSwitchState(){
+  let phase = PRSwitcherState.PHASE.STOPPED;
+  if (progState.onair) {
+    phase = progState.mode === "play" ? PRSwitcherState.PHASE.PLAYING
+          : progState.mode === "standby" ? PRSwitcherState.PHASE.STANDBY
+          : progState.mode === "pause" ? PRSwitcherState.PHASE.PAUSED
+          : PRSwitcherState.PHASE.STOPPED;
+  } else if (video && video.src) {
+    if (standbyIdx >= 0 && standbyIdx === current && video.paused && !video.ended)
+      phase = PRSwitcherState.PHASE.STANDBY;
+    else if (!video.paused && !video.ended) phase = PRSwitcherState.PHASE.PLAYING;
+    else if (video.ended) phase = PRSwitcherState.PHASE.ENDED;
+    else phase = PRSwitcherState.PHASE.PAUSED;
+  }
+  const pvwIdx = Number.isInteger(progState.pvw_index) ? progState.pvw_index : -1;
+  return {
+    hold: PRSwitcherState.isHoldMode(items),   /* 전체 홀드 ON / 전체 연속 */
+    output: !!progState.onair,                 /* 덱링크 출력 토글 — 규칙은 출력과 무관 */
+    phase: phase,
+    pvwReady: !!progState.pvw_ready,
+    pvwIndex: pvwIdx,
+    manualWait: manualWaitingIdx() >= 0,
+  };
+}
+/* TAKE: PVW에 대기 중인 항목을 PGM으로 올린다 (준비 완료일 때만).
+   v2.4.0 2×2: 전체 홀드(Hold ON)면 다음 클립은 PGM 첫 화면에서 정지(스탠바이),
+   전체 연속(Hold OFF)이면 즉시 재생한다. 덱링크 출력 ON/OFF와 무관하게 같다. */
 async function doTake(){
+  const outcome = PRSwitcherState.computeTakeOutcome(currentSwitchState());
   const d = await progCmd("take");
   /* v2.3.13: 덱링크 출력 OFF에서도 TAKE는 송출 ON과 똑같이 동작한다.
-     서버가 PGM을 PVW 항목으로 바꿨으니 화면 미리보기(로컬 <video>)도 그 항목을
-     처음부터 재생한다 (서버에는 이미 올라갔으므로 goto는 다시 보내지 않는다). */
+     서버가 PGM을 PVW 항목으로 바꿨으니 화면 미리보기(로컬 <video>)도 그 항목으로
+     넘긴다 (서버에는 이미 올라갔으므로 goto는 다시 보내지 않는다).
+     홀드면 첫 화면 정지(keepPaused), 연속이면 즉시 재생이다. */
   if (d && d.ok && d.program && !d.program.onair
-      && d.program.mode === "play" && d.program.current >= 0
-      && items[d.program.current]) {
-    standbyIdx = -1;
-    play(d.program.current, trimStart(items[d.program.current]), false, { user:false });
+      && d.program.current >= 0 && items[d.program.current]) {
+    const idx = d.program.current;
+    const nextMode = (d.program.mode === "standby" || d.program.mode === "play")
+      ? d.program.mode : outcome.mode;
+    if (nextMode === "standby") {
+      standbyIdx = idx;
+      play(idx, trimStart(items[idx]), true, { user:false });
+    } else {
+      standbyIdx = -1;
+      play(idx, trimStart(items[idx]), false, { user:false });
+    }
   }
   if (d) msg(d.message);
   pollProgram();
@@ -5602,12 +5644,17 @@ document.addEventListener("keydown", e => {
   e.preventDefault();
   if (e.repeat) return;
   if (isEnter) standbySelected();
-  /* v2.3.13: 재생 중 스페이스바는 TAKE다 — 덱링크 출력(스탠바이 ON/OFF)이 꺼져
-     있어도 송출 중과 똑같이 동작한다. 스탠바이·수동 넘김 대기에서는
-     재생/다음 스탠바이로 동작한다. */
-  else if (progState.mode === "play"
-           && manualWaitingIdx() < 0) doTake();
-  else if ($("btnPlay")) $("btnPlay").click();
+  /* v2.4.0 2×2 상태 머신 — 스페이스바 한 번의 동작은 여기서만 정한다.
+     전체 홀드: 재생 중 Space → 다음 클립 PGM 첫 화면 정지(스탠바이) /
+                첫 화면 정지에서 Space → 재생 시작 + 그다음 PVW 스탠바이
+     전체 연속: 재생 중 Space → 다음 클립 즉시 재생 + 그다음 PVW 스탠바이
+     덱링크 출력(스탠바이 ON/OFF)과 무관하게 같은 규칙이다 (v2.3.13 동등). */
+  else {
+    const act = PRSwitcherState.computeSpaceAction(currentSwitchState());
+    if (act.action === "standby-next") nextItemStandby();
+    else if (act.action === "take") doTake();
+    else if (act.action === "play") $("btnPlay").click();
+  }
 });
 
 

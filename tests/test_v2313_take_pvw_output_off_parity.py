@@ -55,9 +55,11 @@ def clip_items(tmp_path_factory):
     a = _make_clip(folder, "a.mp4", 8, 440)
     b = _make_clip(folder, "b.mp4", 8, 660)
     c = _make_clip(folder, "c.mp4", 8, 880)
-    return [{"path": a, "name": "a.mp4"},
-            {"path": b, "name": "b.mp4"},
-            {"path": c, "name": "c.mp4"}]
+    # v2.4.0: 이 시험은 '전체 연속(Hold OFF)'의 TAKE 즉시 재생·PVW 자동 스탠바이를 본다
+    # (전체 홀드 Hold ON의 TAKE → 첫 화면 정지는 tests/test_v240_matrix.py 가 본다).
+    return [{"path": a, "name": "a.mp4", "endAction": "next", "stopAfter": False},
+            {"path": b, "name": "b.mp4", "endAction": "next", "stopAfter": False},
+            {"path": c, "name": "c.mp4", "endAction": "next", "stopAfter": False}]
 
 
 def _reset():
@@ -138,7 +140,8 @@ def test_ui_take_enabled_without_decklink_output():
     """TAKE 버튼은 덱링크 출력(onair)이 아니라 PVW 준비(pvw_ready)만 본다."""
     html = _html()
     assert "const canTake = !!(st.onair && st.pvw_ready);" not in html
-    assert "const canTake = !!(st.pvw_ready && pvwIdx >= 0);" in html
+    # v2.4.0: TAKE 가능 여부는 2×2 상태 머신 canTake(출력 무관)가 정한다
+    assert "const canTake = PRSwitcherState.canTake({ pvwReady: st.pvw_ready, pvwIndex: pvwIdx });" in html
     assert "PGM SDI 송출을 먼저 켜 주세요" not in html
     # TAKE 버튼이 회색으로 남는 이유였던 onair 요구가 없어야 한다
     start = html.index("function renderSwitcher(st){")
@@ -148,14 +151,16 @@ def test_ui_take_enabled_without_decklink_output():
 
 
 def test_ui_space_bar_takes_while_playing_in_output_off():
-    """스페이스바 TAKE 조건에서 progState.onair를 뺀다 (재생 중이면 언제나 TAKE)."""
+    """스페이스바 TAKE 조건에서 progState.onair를 뺀다 (재생 중이면 언제나 TAKE).
+    v2.4.0: 스페이스바 동작은 2×2 상태 머신 computeSpaceAction 하나가 정한다."""
     html = _html()
     assert "progState.onair && progState.mode === \"play\"" not in html
     key = html.index('document.addEventListener("keydown", e => {', html.index("/* 엔터키 = PGM 대기"))
     block = html[key:html.index("});", key)]
     assert "if (isEnter) standbySelected();" in block
-    assert "else if (progState.mode === \"play\"\n           && manualWaitingIdx() < 0) doTake();" in block
-    assert block.index("progState.mode === \"play\"") < block.index("doTake()")
+    assert "const act = PRSwitcherState.computeSpaceAction(currentSwitchState());" in block
+    assert 'else if (act.action === "take") doTake();' in block
+    assert block.index("computeSpaceAction") < block.index("doTake()")
 
 
 def test_ui_take_response_renders_immediately():
@@ -169,15 +174,19 @@ def test_ui_take_response_renders_immediately():
 
 
 def test_ui_take_moves_local_preview_when_output_off():
-    """송출 OFF에서 TAKE하면 화면 미리보기(로컬 <video>)도 새 PGM 항목으로 넘어간다."""
+    """송출 OFF에서 TAKE하면 화면 미리보기(로컬 <video>)도 새 PGM 항목으로 넘어간다.
+    v2.4.0 2×2: 홀드면 첫 화면 정지(keepPaused=true), 연속이면 즉시 재생(false)."""
     html = _html()
     start = html.index("async function doTake(){")
     end = html.index("function stopProgPreview(){", start)
     body = html[start:end]
     assert "if (d && d.ok && d.program && !d.program.onair" in body
-    assert "play(d.program.current, trimStart(items[d.program.current]), false, { user:false });" in body
+    assert "const outcome = PRSwitcherState.computeTakeOutcome(currentSwitchState());" in body
+    assert 'if (nextMode === "standby") {' in body
+    assert "play(idx, trimStart(items[idx]), true, { user:false });" in body
+    assert "play(idx, trimStart(items[idx]), false, { user:false });" in body
     # 서버가 이미 PGM을 바꿨으므로 goto를 다시 보내지 않는다 (user:false)
-    assert body.index("progCmd(\"take\")") < body.index("play(d.program.current")
+    assert body.index("progCmd(\"take\")") < body.index("play(idx, trimStart(items[idx])")
 
 
 # --- 서버: 출력 OFF에서도 엔터→재생→TAKE→다음 항목 PVW 자동 스탠바이 -----------

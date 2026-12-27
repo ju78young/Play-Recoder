@@ -94,8 +94,10 @@ def test_do_take_output_off_still_switches_via_play_user_false():
     """v2.3.13 동작 유지: 출력 OFF TAKE 뒤 로컬 미리보기는 play(..., {user:false})로 넘어간다."""
     body = _block("async function doTake(){", "function stopProgPreview(){")
     assert "if (d && d.ok && d.program && !d.program.onair" in body
-    assert "play(d.program.current, trimStart(items[d.program.current]), false, { user:false });" in body
-    assert body.index("progCmd(\"take\")") < body.index("play(d.program.current")
+    assert 'if (nextMode === "standby") {' in body
+    assert "play(idx, trimStart(items[idx]), true, { user:false });" in body
+    assert "play(idx, trimStart(items[idx]), false, { user:false });" in body
+    assert body.index("progCmd(\"take\")") < body.index("play(idx, trimStart(items[idx])")
     assert "video.src" not in body
 
 

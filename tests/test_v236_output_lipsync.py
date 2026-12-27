@@ -46,7 +46,9 @@ def test_pgm_output_start_cues_pvw():
 def test_space_is_take_while_onair_playing():
     html = frontend_source(server.BASE)
     # v2.3.13: 덱링크 출력(스탠바이 ON/OFF)이 꺼져 있어도 재생 중 스페이스바는 TAKE다
-    assert 'else if (progState.mode === "play"' in html
+    # v2.4.0: 스페이스바 동작은 2×2 상태 머신 computeSpaceAction 하나가 정한다 (출력 무관)
+    assert "PRSwitcherState.computeSpaceAction(currentSwitchState())" in html
+    assert 'if (act.action === "take") doTake();' in html
     assert 'progState.onair && progState.mode === "play"' not in html
     assert "doTake();" in html
 

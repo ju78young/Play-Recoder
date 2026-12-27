@@ -3691,6 +3691,8 @@ class ProgramPlayer:
                 "hold_pending_name": (self.items[self.hold_pending].get("name", "")
                                       if 0 <= self.hold_pending < len(self.items)
                                       else ""),
+                # v2.4.0 2×2: 전체 홀드(Hold ON)=True / 전체 연속(Hold OFF)=False
+                "hold_mode": self._hold_mode_locked(),
                 "engine": "single",
                 "epoch": self._epoch,
             }
@@ -3992,8 +3994,12 @@ class ProgramPlayer:
         return PROGRAM_BLACK.setdefault(id(std), _black_frame(std))
 
     def take(self):
-        """TAKE: PVW에 대기 중인 항목을 PGM으로 올리고 즉시 재생한다.
+        """TAKE: PVW에 대기 중인 항목을 PGM으로 올린다 (v2.4.0 2×2 규칙).
 
+        - 전체 홀드(Hold ON): PGM 첫 화면에서 스탠바이(정지) — 자동 재생 금지.
+          다음 Space(play)에서 재생을 시작하고 그다음 클립이 PVW에 선다.
+        - 전체 연속(Hold OFF): 즉시 재생 + 그다음 클립이 PVW에 선다.
+        - 덱링크 출력(스탠바이 ON/OFF)과는 무관하게 같은 규칙이다.
         출력 포트(3=PGM, 4=PVW)와 덱링크 프로세스는 그대로 두고 두 엔진의
         역할만 바꿔 끼운다 → 중간에 블랙·포맷 재동기가 없다. PVW는 바로
         그다음 항목의 첫 화면 준비를 시작하고, 그동안은 방금 올린 화면을
@@ -4003,8 +4009,9 @@ class ProgramPlayer:
             if not (self.pvw_ready and self.pvw_hold is not None
                     and 0 <= self.pvw_index < len(self.items)):
                 return False, "다음 항목 준비 중입니다. PVW가 준비되면 다시 눌러 주세요."
+            hold = self._hold_mode_locked()
         self._next_cmd_epoch()
-        self._switch_to_pvw()
+        self._switch_to_pvw(outcome="standby" if hold else "play")
         with self.lock:
             name = (self.current_item() or {}).get("name", "")
             idx = self.current
@@ -4012,10 +4019,18 @@ class ProgramPlayer:
         # v2.3.13: cue_pgm()과 같이 force=True — 덱링크 출력이 꺼져 있어도 TAKE 뒤
         # 다음 항목이 PVW에 자동으로 선다.
         self._cue_pvw_async(force=True)
+        if hold:
+            return True, (f"TAKE: {idx + 1}번 {name} — PGM 첫 화면 스탠바이 "
+                          f"(스페이스바로 재생)")
         return True, f"TAKE: {idx + 1}번 {name}을 PGM으로 올렸습니다."
 
-    def _switch_to_pvw(self, in_tick=False):
-        """엔진 역할 바꿔 끼우기(TAKE의 본체). 프레임 시계 안에서도 불린다."""
+    def _switch_to_pvw(self, in_tick=False, outcome="play"):
+        """엔진 역할 바꿔 끼우기(TAKE의 본체). 프레임 시계 안에서도 불린다.
+
+        outcome="standby"면 새 PGM 항목을 첫 화면에서 멈춰 스탠바이로 둔다
+        (전체 홀드 Hold ON의 TAKE·자동 종료). 그 밖에는 바로 재생한다.
+        """
+        hold_out = (outcome == "standby")
         with self.lock:
             if not (self.pvw_ready and self.pvw_hold is not None
                     and 0 <= self.pvw_index < len(self.items)):
@@ -4029,8 +4044,8 @@ class ProgramPlayer:
             self.decoders[old_slot] = None
             self.active = new_slot
             self.current = self.pvw_index
-            self.position = 1          # 이 틱에 내보내는 첫 프레임 = 1번째
-            self.mode = "play"
+            self.position = 0 if hold_out else 1
+            self.mode = "standby" if hold_out else "play"
             self.hold = frame
             self.pvw_shown = frame
             self.pvw_index = -1
@@ -4042,12 +4057,21 @@ class ProgramPlayer:
             samples = program_samples(self.std, max(1, self._tick_n + 1))
             audio = None
             if new_dec is not None:
-                audio = new_dec.take_audio(samples)
-            if not in_tick:
+                if hold_out:
+                    # 첫 화면 1장 몫의 소리만 버린다 (재생 시작 때 영상과 짝이 맞는다)
+                    new_dec.take_audio(program_samples(self.std, 1), timeout=0)
+                else:
+                    audio = new_dec.take_audio(samples)
+            if not in_tick and not hold_out:
                 # 시계 밖(버튼)에서 바꿨을 때는 다음 틱에서 크로스페이드
                 self._take_fade = True
-            # 꺼낸 첫 프레임·첫 소리를 다음 틱이 그대로 내보낸다 (버리지 않는다)
-            self._take_pack = (frame, audio)
+            if hold_out:
+                # 첫 화면 정지 — 다음 틱에 소리·프레임을 다시 꺼내지 않는다
+                self._take_pack = None
+                self._take_fade = False
+            else:
+                # 꺼낸 첫 프레임·첫 소리를 다음 틱이 그대로 내보낸다 (버리지 않는다)
+                self._take_pack = (frame, audio)
         if old_dec is not None:
             self._stop_async(old_dec)
         if audio is None:
@@ -4082,7 +4106,7 @@ class ProgramPlayer:
             pvw_idx = self.pvw_index
             pvw_ready = bool(self.pvw_ready and self._playable(pvw_idx)
                              and pvw_idx != cur)
-            action = self._end_action(item) if item else "hold"
+            action = "hold" if self._hold_mode_locked() else "next"
             loop = self.loop
         if waiting:
             return self.manual_advance()
@@ -5137,6 +5161,24 @@ class ProgramPlayer:
                 return "hold"
         return "hold"
 
+    def _hold_mode_locked(self):
+        """v2.4.0 2×2 — 전체 홀드(Hold ON) 여부. lock을 잡은 상태에서 부른다.
+
+        재생 가능한 항목이 모두 Hold(endAction != "next")면 True(전체 홀드 ON),
+        하나라도 연속(next)이면 False(전체 연속, Hold OFF). 항목이 없으면 Hold.
+        static/js/switcher-state.js 의 playModeOf() 와 같은 규칙(단일 원천).
+        """
+        for i in range(len(self.items)):
+            if not self._playable(i):
+                continue
+            if self._end_action(self.items[i]) == "next":
+                return False
+        return True
+
+    def hold_mode(self):
+        with self.lock:
+            return self._hold_mode_locked()
+
     def _advance(self):
         """클립이 끝났을 때.
 
@@ -5152,7 +5194,7 @@ class ProgramPlayer:
             item = self.current_item()
             loop = self.loop
             item_loop = bool(item and item.get("loop"))
-            action = self._end_action(item)
+            hold = self._hold_mode_locked()   # v2.4.0 2×2: 전체 홀드 ON / 전체 연속
         if loop == "one" or item_loop:
             self._swap_to(cur, 0, "play")
             self._cue_pvw_async()
@@ -5169,7 +5211,7 @@ class ProgramPlayer:
             self._stop_decoders(keep_pvw=True)
             self._cue_pvw_async()
             return
-        if action == "hold" and self._manual_hold_enabled():
+        if hold and self._manual_hold_enabled():
             # 수동 넘김: 다음 첫 화면을 바로 올리지 않고 끝 화면을 유지한다.
             # 운영자가 [다음 아이템 스탠바이]를 눌러야 넘어온다 (송출 중
             # 다음 아이템을 늦게 보여 주고 싶을 때).
@@ -5180,25 +5222,22 @@ class ProgramPlayer:
             self._stop_decoders(keep_pvw=True)
             self._cue_pvw_async()
             return
-        if action == "hold":
-            # PVW에 다음 클립이 준비돼 있으면 그 엔진을 그대로 PGM으로 올리되
-            # 재생은 시작하지 않고 첫 화면에서 대기(standby)한다.
+        if hold:
+            # 전체 홀드(Hold ON): PVW에 다음 클립이 준비돼 있으면 그 엔진을 그대로
+            # PGM으로 올리되 재생은 시작하지 않고 첫 화면에서 대기(standby)한다.
             with self.lock:
                 pvw_ready = bool(self.pvw_ready and self.pvw_index == nxt)
             if pvw_ready:
-                pack = self._switch_to_pvw(in_tick=True)
+                pack = self._switch_to_pvw(in_tick=True, outcome="standby")
                 if pack is not None:
                     with self.lock:
-                        self.mode = "standby"
-                        self.position = 0
-                        self._take_pack = None
                         self._state_seq += 1
                     self._cue_pvw_async()
                     return
             # 준비가 안 됐으면 다음 클립을 열어 첫 화면에서 대기시킨다
             self.standby(nxt)
             return
-        # 연속: PVW에 준비된 다음 클립이면 TAKE처럼 바로 이어 재생
+        # 전체 연속(Hold OFF): PVW에 준비된 다음 클립이면 TAKE처럼 바로 이어 재생
         with self.lock:
             pvw_ready = bool(self.pvw_ready and self.pvw_index == nxt)
         if pvw_ready:
