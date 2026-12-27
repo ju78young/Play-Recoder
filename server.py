@@ -8039,6 +8039,24 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
+        elif u.path.startswith("/static/js/"):
+            # v2.4.0: 프론트엔드 핵심 로직 모듈(static/js/*.js) — 빌드 없이 그대로 서빙한다.
+            # 파일 이름만 허용(경로 탈출 금지)하고, 캐시는 막아 새 버전이 바로 반영되게 한다.
+            name = u.path[len("/static/js/"):]
+            if not re.fullmatch(r"[A-Za-z0-9_.-]+\.js", name):
+                self._json({"error": "not found"}, 404)
+                return
+            f = STATIC / "js" / name
+            if not f.is_file():
+                self._json({"error": "not found"}, 404)
+                return
+            data = f.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/javascript; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
         elif u.path == "/api/streamdeck/info":
             self._json(streamdeck_info())
         elif u.path == "/api/streamdeck/poll":

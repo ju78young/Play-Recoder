@@ -29,12 +29,13 @@ from pathlib import Path
 
 import server
 
+from frontend_bundle import frontend_source
 BASE = Path(server.BASE)
 DARK = 24.0   # headless Chromium 실측(별도 스크립트)에서 '검은 화면' 기준 평균 밝기
 
 
 def _html():
-    return (BASE / "static" / "index.html").read_text(encoding="utf-8")
+    return frontend_source(BASE)
 
 
 def _block(start, end):
@@ -48,13 +49,14 @@ def _block(start, end):
 def test_play_auto_switch_swaps_instead_of_overwriting_visible_src():
     """자동 전환({user:false}·재생)은 보이는 화면이 떠 있으면 원자적 교체 경로로 간다."""
     play = _block("function play(i, startAt, keepPaused){", "function playDirect(i, at, it, keepPaused, opts){")
-    assert "if (opts.user === false && !keepPaused && !opts.direct" in play
-    assert "&& video.src && video.readyState >= 2) {" in play
+    assert "if (opts.user === false && !opts.direct && video.src && video.readyState >= 2) {" in play
+    assert "if (ab.isPreloadReady(i) && Math.abs(at - trimStart(it)) < 0.01" in play
     # 미리 받아 둔 버퍼가 준비돼 있으면 즉시 스왑
-    assert "if (preloadIdx === i && preloadReady && Math.abs(at - trimStart(it)) < 0.01" in play
     assert "&& swapPlayback(i)) { render(); return; }" in play
     # 아니면 반대쪽 <video>에 받아 첫 프레임(loadeddata) 뒤 스왑
     assert "if (startColdSwap(i, at, it)) return;" in play
+    # v2.4.0: 홀드 스탠바이(keepPaused)도 같은 콜드 스왑으로 무블랙 정지 화면을 만든다
+    assert "else if (startColdSwap(i, at, it, { keepPaused: true })) {" in play
     assert "playDirect(i, at, it, keepPaused, opts);" in play
     assert play.index("startColdSwap(i, at, it)") < play.index("playDirect(i, at, it, keepPaused, opts);")
     # 보이는 video.src를 직접 바꾸는 문장은 playDirect 쪽에만 있다
@@ -63,7 +65,7 @@ def test_play_auto_switch_swaps_instead_of_overwriting_visible_src():
 
 def test_play_direct_keeps_original_behavior_for_user_play_and_seek():
     """사용자가 직접 고른 재생·탐색(seekTo 등)과 스탠바이(keepPaused)는 기존 직접 열기."""
-    direct = _block("function playDirect(i, at, it, keepPaused, opts){", "function cancelColdSwap(){")
+    direct = _block("function playDirect(i, at, it, keepPaused, opts){", "/* A/B 더블 버퍼 무블랙 엔진")
     assert "releasePreload();" in direct
     assert "video.src = streamUrl(it, offset, (++streamSeq) + \"-\" + Date.now());" in direct
     assert "if (opts.user !== false)\n    progCmd(\"goto\", { index: i, t: offset, play: !keepPaused });" in direct
@@ -71,19 +73,19 @@ def test_play_direct_keeps_original_behavior_for_user_play_and_seek():
 
 def test_cold_swap_loads_into_hidden_video_then_swaps_on_loadeddata():
     """startColdSwap은 idleVideo()에 새 스트림을 받아 loadeddata(readyState>=2) 직후 스왑한다."""
-    body = _block("function startColdSwap(i, at, it){", "function preloadNext(){")
+    body = _block("function startColdSwap(i, at, it, opts){", "function preloadNext(){")
     assert "const el = idleVideo();" in body
-    assert "if (!el || el === video) return false;" in body
-    assert "el.src = streamUrl(it, at, (++streamSeq) + \"-\" + Date.now());" in body
+    assert "if (!el || el === D.getVideo()) return false;" in body
+    assert "el.src = D.streamUrl(it, at, D.nextStreamTag());" in body
     assert "video.src" not in body          # 보이는 <video>의 소스는 건드리지 않는다
     assert "el.addEventListener(\"loadeddata\", () => {" in body
-    assert "swapToElement(el, i, at);" in body
-    assert body.index("el.addEventListener(\"loadeddata\"") < body.index("swapToElement(el, i, at);")
-    assert body.index("el.src = streamUrl") < body.index("el.load();")
+    assert "swapToElement(el, i, at, { keepPaused: keepPaused });" in body
+    assert body.index("el.addEventListener(\"loadeddata\"") < body.index("swapToElement(el, i, at, { keepPaused: keepPaused });")
+    assert body.index("el.src = D.streamUrl") < body.index("el.load();")
     # 스트림을 못 열면 예전처럼 지금 화면에서 연다 (무한 재시도 방지 direct:true)
-    assert "play(i, at, false, { user:false, direct:true });" in body
+    assert "D.play(i, at, false, { user: false, direct: true });" in body
     # 받는 사이 옛 화면의 ended로 자동 넘김이 끼어들지 않게 가드
-    assert "beginSeekGuard();" in body
+    assert "D.beginSeekGuard();" in body
     # 받기 전에는 절대 소리 내지 않는다
     assert "el.muted = true;" in body
 
@@ -100,13 +102,13 @@ def test_do_take_output_off_still_switches_via_play_user_false():
 def test_swap_playback_shares_atomic_swap():
     """미리 받기 스왑과 TAKE 콜드 스왑 모두 swapToElement 하나로 합친다."""
     body = _block("function swapPlayback(i){", "function advanceTo(i){")
-    assert "return swapToElement(next, i, trimStart(it));" in body
+    assert "return swapToElement(next, i, D.trimStart(it));" in body
     assert "classList.add(\"live\")" not in body
 
 
 def test_old_video_cleanup_keeps_frame_during_opacity_fade():
     """옛 <video>는 live가 빠진 투명 전환(0.12초)이 끝난 뒤에 소스를 지운다."""
-    body = _block("function swapToElement(next, i, at){", "function swapPlayback(i){")
+    body = _block("function swapToElement(next, i, at, opts){", "function swapPlayback(i){")
     cleanup = body[body.index("const cleanup = () => {"):body.index("if (next.readyState >= 3)")]
     assert "old.classList.remove(\"live\");" in cleanup
     assert "setTimeout(() => {" in cleanup
@@ -116,8 +118,8 @@ def test_old_video_cleanup_keeps_frame_during_opacity_fade():
     assert cleanup.index("old.classList.remove(\"live\");") < cleanup.index("old.removeAttribute(\"src\");")
     # 새 화면은 live로 올리고 video 참조를 바꾼 뒤 재생한다
     assert "next.classList.add(\"live\");" in body
-    assert "video = next;" in body
-    assert "next.play().catch(()=>{});" in body
+    assert "D.setActive(next);" in body
+    assert "next.play().catch(() => {});" in body
 
 
 def test_preload_next_and_cold_swap_do_not_clobber_each_other():
@@ -163,7 +165,7 @@ def test_render_switcher_keeps_pvw_box_while_pending():
 
 
 def test_stop_pvw_preview_resets_pending_state():
-    body = _block("function stopPvwPreview(){", "/* TAKE: PVW에 대기 중인 항목을")
+    body = _block("function stopPvwPreview(){", "/* 디버그·실측용 읽기 전용 상태 */")
     assert "pvwStillSeq++;" in body
     assert "pvwStillPending = \"\";" in body
     assert "pvwStillKey = \"\";" in body

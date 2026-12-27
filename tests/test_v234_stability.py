@@ -8,6 +8,7 @@ import time
 import types
 from pathlib import Path
 
+from frontend_bundle import frontend_source
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import server  # noqa: E402
 
@@ -206,8 +207,7 @@ def test_v234_passthrough_watchdog_reconnects(monkeypatch):
 
 
 def test_v234_keyboard_and_duplicate_guards_in_html():
-    html = (Path(server.BASE) / "static" / "index.html").read_text(
-        encoding="utf-8")
+    html = frontend_source(Path(server.BASE))
     assert "if (e.repeat) return;" in html
     assert "document.hidden" in html
     assert 't.closest("#ctxMenu, #exDrawer")' in html

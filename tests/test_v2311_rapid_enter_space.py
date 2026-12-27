@@ -17,6 +17,7 @@ import threading
 import time
 from pathlib import Path
 
+from frontend_bundle import frontend_source
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import server  # noqa: E402
 
@@ -24,7 +25,7 @@ BASE = Path(__file__).resolve().parent.parent
 
 
 def _html():
-    return (BASE / "static" / "index.html").read_text(encoding="utf-8")
+    return frontend_source(BASE)
 
 
 def _reset_state():

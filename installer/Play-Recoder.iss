@@ -77,6 +77,9 @@ Type: filesandordirs; Name: "{app}\_internal"
 ; onedir 최상위 실행 파일 + 내부 라이브러리만 설치한다. 사용자 데이터는 넣지 않는다.
 Source: "{#SourceDir}\{#AppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\_internal\*"; DestDir: "{app}\_internal"; Flags: ignoreversion recursesubdirs createallsubdirs
+; v2.4.0: 프론트엔드 모듈(static/js/switcher-state.js·preview-ab.js·audio-meter.js).
+; 위 _internal\* recursesubdirs 에 이미 포함되지만, 빠지면 화면이 죽으므로 명시한다.
+Source: "{#SourceDir}\_internal\static\js\*"; DestDir: "{app}\_internal\static\js"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#SourceDir}\README-Windows.txt"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 
 [Icons]

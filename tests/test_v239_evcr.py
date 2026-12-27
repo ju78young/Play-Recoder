@@ -19,8 +19,9 @@ import pytest
 import server
 
 
+from frontend_bundle import frontend_source
 def _index_html():
-    return (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
+    return frontend_source(Path(server.BASE))
 
 
 def _fake_probe(path):

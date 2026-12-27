@@ -26,6 +26,7 @@ import pytest
 import server
 
 
+from frontend_bundle import frontend_source
 class FakeResp:
     """urllib 응답 대신 쓰는 가짜 응답 (read / headers)."""
 
@@ -378,7 +379,7 @@ def test_portable_zip_hash_mismatch_still_fails(tmp_path):
 # --- UI: 설치형 안내·오류 표시 ------------------------------------------------
 
 def test_ui_shows_installer_asset_and_error_message():
-    html = (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
+    html = frontend_source(Path(server.BASE))
     assert "d.installer_asset" in html
     assert 'if (d.ok === false && d.message)' in html
     assert "$(\"updateMsg\").textContent = d.message;" in html

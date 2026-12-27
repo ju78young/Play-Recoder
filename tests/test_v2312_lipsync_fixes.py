@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 import server
+from frontend_bundle import frontend_source
 from app.media import ffmpeg_backend as fb
 
 
@@ -357,7 +358,7 @@ def test_program_status_and_os_media_expose_lipsync_metrics(monkeypatch):
 
 
 def test_settings_ui_has_audio_delay_control():
-    html = (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
+    html = frontend_source(Path(server.BASE))
     assert 'id="audioDelayMs"' in html and 'id="audioDelayRange"' in html
     assert 'id="btnAudioDelaySave"' in html
     assert 'min="-200" max="200"' in html

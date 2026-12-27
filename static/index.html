@@ -2533,6 +2533,9 @@
   </div>
 </div>
 <div id="ctxMenu" role="menu"></div>
+<script src="/static/js/switcher-state.js"></script>
+<script src="/static/js/audio-meter.js"></script>
+<script src="/static/js/preview-ab.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 /* v1.8.4: 어떤 모니터에서도 스크린샷과 같은 배치로 보이게,
@@ -2585,24 +2588,16 @@ if (document.fonts && document.fonts.ready) document.fonts.ready.then(fitUi);
    넘어갈 때 바로 바꿔 끼우면, 소스를 바꾸느라 생기는 검은 화면이 끼지 않는다. */
 const videoA = $("video");
 const videoB = $("videoB");
-let video = videoA;              // 지금 화면에 보이는(활성) 영상 요소
-function idleVideo(){ return video === videoA ? videoB : videoA; }
+let video = videoA;              // 지금 화면에 보이는(활성) 영상 요소 — AB 엔진이 스왑 때 갱신한다
+/* idleVideo() · A/B 스왑 · 미리 받기 · PVW 스틸은 static/js/preview-ab.js 가 맡는다.
+   아래 배선(ab) 뒤에 같은 이름의 함수로 이 화면에 연결된다. */
 /* v1.9.3: 미리보기 소리(PC 모니터링)만 켜고 끈다. 서버 1번 SDI 송출 소리와는 무관하다. */
 let previewMuted = false;
-/* v2.1.6: 미리보기 소리는 한곳에서만 정한다.
-   재생 화면에는 소리 낼 수 있는 요소가 셋이다: 로컬 영상 A/B와 PGM 미리보기.
-   예전에는 음소거가 '지금 활성 영상'과 PGM 미리보기에만 걸려서, 반대쪽
-   영상(다음 클립 미리 받기·전환 직후 옛 화면)이 계속 소리를 내 같은 소리가
-   겹쳐 울렸다. 또 오디오 미터가 WebAudio로 소리를 스피커에 다시 보내는데,
-   그 경로에는 muted가 안 걸릴 수 있어 게인까지 같이 끈다.
+/* v2.1.6 / v2.4.0: 미리보기 소리는 한곳에서만 정한다 — static/js/audio-meter.js.
    규칙: 소리는 딱 하나만 난다. 송출 중(PGM 미리보기)에는 그것만,
-   아니면 활성 로컬 영상만. 나머지는 무조건 음소거+게인 0. */
-const playMeterGains = new WeakMap();
-/* v2.2.1: 화면 창 하나만 주인이다. 중복 창은 막힌 상태(uiWindowLocked)로
-   시작해 주인 자리를 받을 때까지 모든 미리보기 소리가 꺼져 있다.
-   새로고침 직후에는 옛 창의 반납이 늦게 닿을 수 있어 처음 몇 초는
-   다시 달라고 해 본다. 막힌 창은 저절로 주인이 되지 않고, 버튼을
-   눌러 넘겨받을 때만 주인이 된다(원래 창은 다음 심장박동에서 막힌다). */
+   아니면 활성 로컬 영상만. 나머지는 무조건 음소거+게인 0.
+   playMeterGains·playMeters·ensurePlayMeter·applyPreviewAudio·startMeter 는
+   아래 배선(playAudio) 뒤에 같은 이름으로 이 화면에 연결된다. */
 let uiWindowLocked = true;
 const uiClientId = (window.crypto && crypto.randomUUID)
   ? crypto.randomUUID()
@@ -2640,17 +2635,6 @@ addEventListener("pagehide", () => {
                {type: "application/json"}));
   } catch(e) {}
 });
-function applyPreviewAudio(){
-  const pgmAudible = (typeof progPreviewing !== "undefined" && progPreviewing);
-  [videoA, videoB].forEach(el => {
-    if (!el) return;
-    el.muted = uiWindowLocked || previewMuted || pgmAudible || el !== video;
-    const g = playMeterGains.get(el);
-    if (g) g.gain.value = el.muted ? 0 : 1;
-  });
-  const pp = $("progPreview");
-  if (pp) pp.muted = uiWindowLocked || previewMuted || !pgmAudible;
-}
 function setPreviewMuted(on){
   previewMuted = !!on;
   applyPreviewAudio();
@@ -2693,11 +2677,7 @@ try {
 } catch(e) {}
 let seeking = false;   // 이동/재로딩 중: 이 동안 온 ended는 옛 스트림 것이므로 무시
 let seekTimer = null;
-/* 다음 클립 미리 열기 상태 */
-let preloadIdx = -1;       // 반대쪽 <video>에 미리 받아 둔 항목 번호
-let preloadReady = false;  // 그 스트림이 첫 화면을 그릴 만큼 받아졌는지
-let preloadSeq = 0;
-let coldSwap = null;       // v2.3.14: 보이는 화면은 그대로 둔 채 반대쪽 <video>에 새 스트림을 받아 바꿔 끼우는 중
+/* 다음 클립 미리 열기 상태(preloadIdx·preloadReady·coldSwap)는 static/js/preview-ab.js 안에 있다. */
 let scrubbing = false;     // 진행 막대를 끌어 이동 중
 let scrubTarget = null;
 function beginSeekGuard(){
@@ -3315,11 +3295,18 @@ function play(i, startAt, keepPaused){
      반대쪽 <video>에 미리 받아 둔 것이 준비돼 있으면 즉시 바꿔 끼우고, 아니면
      반대쪽에 새 스트림을 받아 첫 프레임(loadeddata)이 준비된 순간 바꿔 끼운다.
      그동안 지금 화면(이전 프레임)은 그대로 보인다. */
-  if (opts.user === false && !keepPaused && !opts.direct
-      && video.src && video.readyState >= 2) {
-    if (preloadIdx === i && preloadReady && Math.abs(at - trimStart(it)) < 0.01
-        && swapPlayback(i)) { render(); return; }
-    if (startColdSwap(i, at, it)) return;
+  if (opts.user === false && !opts.direct && video.src && video.readyState >= 2) {
+    if (!keepPaused) {
+      if (ab.isPreloadReady(i) && Math.abs(at - trimStart(it)) < 0.01
+          && swapPlayback(i)) { render(); return; }
+      if (startColdSwap(i, at, it)) return;
+    } else if (startColdSwap(i, at, it, { keepPaused: true })) {
+      /* v2.4.0: 홀드 스탠바이 — 이전 화면은 그대로 두고 다음 클립 첫 화면을 받아
+         정지 상태로 바꿔 끼운다 (무블랙). */
+      standbyIdx = i;
+      render();
+      return;
+    }
   }
   playDirect(i, at, it, keepPaused, opts);
 }
@@ -3368,164 +3355,10 @@ function playDirect(i, at, it, keepPaused, opts){
   render();
 }
 
-/* ---- 다음 클립 미리 열기 (A/B 두 영상) ----
-   지금 클립이 끝나기 전에 다음 클립 스트림을 반대쪽 <video>에 미리 받아 두고,
-   넘어갈 때 바로 바꿔 끼우면 소스를 바꾸느라 생기는 검은 화면이 없다.
-   미리 받는 쪽은 화면에 보이지 않고 소리도 끈다. */
-function cancelColdSwap(){
-  if (!coldSwap) return;
-  const h = coldSwap;
-  coldSwap = null;
-  h.el._loadToken = (h.el._loadToken || 0) + 1;   /* 늦게 오는 loadeddata 무시 */
-  try { h.el.pause(); } catch(e) {}
-}
-
-function releasePreload(){
-  cancelColdSwap();
-  const el = idleVideo();
-  preloadIdx = -1;
-  preloadReady = false;
-  el._loadToken = (el._loadToken || 0) + 1;   /* 미리 받기 '잠깐 재생 후 멈춤' 예약 무효 */
-  try { el.pause(); el.removeAttribute("src"); el.load(); } catch(e) {}
-}
-
-/* v2.3.14: 보이는 화면(이전 프레임)은 그대로 둔 채 반대쪽 <video>에 새 스트림을 받아
-   첫 프레임(loadeddata)이 준비된 순간 바꿔 끼운다. 그때까지 지금 화면이 계속 보여
-   검은 화면이 끼지 않는다 (TAKE 직후 PGM 미리보기 창). */
-function startColdSwap(i, at, it){
-  const el = idleVideo();
-  if (!el || el === video) return false;
-  cancelColdSwap();
-  preloadIdx = -1;
-  preloadReady = false;      /* 반대쪽 <video>는 이제 이 스트림이 쓴다 (미리 받기 상태만 버림) */
-  el._loadToken = (el._loadToken || 0) + 1;
-  const token = el._loadToken;
-  try { el.pause(); } catch(e) {}
-  el._base = 0;
-  el.muted = true;           /* 바뀌기 전에는 절대 소리 내지 않는다 */
-  el.playbackRate = Number($("speed").value) || 1;
-  applyPreviewAudio();
-  beginSeekGuard();          /* 받는 사이 옛 화면이 끝나도 자동 넘김이 끼어들지 않게 */
-  const h = { i: i, at: at, el: el, token: token };
-  coldSwap = h;
-  el.addEventListener("loadeddata", () => {
-    if (coldSwap !== h) return;
-    if (el._loadToken !== token || items[i] !== it || el !== idleVideo()) { coldSwap = null; return; }
-    coldSwap = null;
-    swapToElement(el, i, at);     /* 첫 프레임 준비 완료 → 원자적 교체 */
-  }, { once:true });
-  el.addEventListener("error", () => {
-    if (coldSwap !== h) return;
-    coldSwap = null;
-    endSeekGuard();
-    if (items[i] === it && !progState.onair)
-      play(i, at, false, { user:false, direct:true });   /* 못 열면 예전처럼 지금 화면에서 연다 */
-  }, { once:true });
-  el.src = streamUrl(it, at, (++streamSeq) + "-" + Date.now());
-  el.load();
-  /* 첫 화면을 디코딩해 두려고 숨은 채로 재생을 시작한다 (음소거) */
-  el.play().catch(()=>{});
-  render();
-  return true;
-}
-
-function preloadNext(){
-  const it = cur();
-  if (!it || !video.src || video.paused || video.ended) return;
-  if (coldSwap) return;   /* v2.3.14: TAKE 전환을 받는 중에는 미리 받기로 덮지 않는다 */
-  const nxt = nextPlayable(current);
-  if (nxt < 0) return;
-  const target = items[nxt];
-  if (!target || isExcluded(target)) return;
-  if (preloadIdx === nxt) return;
-  /* 길이가 0인 파일은 미리[:0] 부터 열면 안 되므로 길이를 먼저 읽는다 */
-  ensureDuration(target);
-  const el = idleVideo();
-  if (el === video) return;
-  releasePreload();
-  preloadIdx = nxt;
-  preloadReady = false;
-  el._base = 0;
-  el.muted = true;   /* 미리 받는 쪽은 절대 소리 내지 않는다 */
-  applyPreviewAudio();
-  el.playbackRate = Number($("speed").value) || 1;
-  const preTok = (el._loadToken = (el._loadToken || 0) + 1);
-  el.src = streamUrl(target, trimStart(target), (++preloadSeq) + "p" + Date.now());
-  el.addEventListener("loadeddata", () => {
-    if (preloadIdx !== nxt) return;
-    if (el.currentTime > 1.5) el._base = el.currentTime;
-    preloadReady = true;
-  }, { once:true });
-  el.load();
-  /* 첫 화면을 디코딩해 두려고 잠깐 재생했다가 멈춘다 (화면에 보이지 않음).
-     그 사이 이 요소를 TAKE 전환 등이 다시 쓰면(_loadToken이 바뀌면) 멈추지 않는다. */
-  el.play().then(() => setTimeout(() => {
-    if (el !== video && el._loadToken === preTok) el.pause();
-  }, 120)).catch(()=>{});
-}
-
-/* 준비된 반대쪽 <video>로 화면을 바꿔 끼운다 (화면 전환 · 검은 화면 없음).
-   지금 화면은 새 화면의 첫 프레임이 준비된 지금까지 그대로 보였고, 'live'가 빠진
-   뒤에도 투명 전환(0.12초)이 끝날 때까지 프레임을 유지한 다음 소스를 지운다. */
-function swapToElement(next, i, at){
-  const it = items[i];
-  if (!it || next === video || !next.src) return false;
-  const old = video;
-  current = i;
-  standbyIdx = -1;
-  offset = at;
-  streamEnd = null;
-  streamBase = next._base || 0;
-  $("nowTitle").textContent = it.name;
-  $("nowTitle").title = it.name;
-  ensureDuration(it);
-  next._holdKey = 0;
-  next.muted = true;   /* 활성으로 바뀐 뒤 applyPreviewAudio가 소리를 정한다 */
-  next.playbackRate = Number($("speed").value) || 1;
-  next.classList.add("live");     /* 새 화면을 위로 올린다 */
-  video = next;                   /* 이후 상태·조작은 새 요소 기준 */
-  applyPreviewAudio();            /* 옛 화면은 이 순간 음소거 — 겹쳐 울리지 않게 */
-  preloadIdx = -1;
-  preloadReady = false;
-  endSeekGuard();
-  next.play().catch(()=>{});
-  updateTimeDisplays();
-  render();
-  /* 이전 화면은 새 화면이 첫 프레임을 그린 뒤에 정리한다. 'live'가 빠진 옛 화면은
-     0.12초 동안 투명해지는데, 그 사이 소스를 지우면 그 순간 검게 덮이므로
-     소스는 투명 전환이 끝난 뒤에 지운다. */
-  const cleanup = () => {
-    if (video === old) return;
-    old.classList.remove("live");
-    try { old.pause(); } catch(e) {}
-    setTimeout(() => {
-      if (video === old) return;
-      try { old.removeAttribute("src"); old.load(); } catch(e) {}
-    }, 200);
-  };
-  if (next.readyState >= 3) setTimeout(cleanup, 300);
-  else next.addEventListener("playing", () => setTimeout(cleanup, 300), { once:true });
-  return true;
-}
-
-/* 미리 받아 둔 영상으로 바로 넘어감 (화면 전환) */
-function swapPlayback(i){
-  const it = items[i];
-  if (!it) return false;
-  const next = idleVideo();
-  if (next === video || !next.src) return false;
-  return swapToElement(next, i, trimStart(it));
-}
-
-/* 다음 항목으로 넘어가기: 미리 받아 둔 것이 있으면 검은 화면 없이 바꿔 끼우고,
-   아니면 평소처럼 새로 연다. 재생에서 제외한 항목으로는 절대 넘어가지 않는다. */
-function advanceTo(i){
-  if (i < 0 || i >= items.length) return false;
-  if (isExcluded(items[i])) return false;
-  if (preloadIdx === i && preloadReady && swapPlayback(i)) return true;
-  play(i, null, false, { user:false });   /* 자동 넘김은 goto를 보내지 않는다 */
-  return true;
-}
+/* A/B 더블 버퍼 무블랙 엔진(취소·미리 받기·콜드 스왑·화면 교체·다음 항목 넘기기)은
+   static/js/preview-ab.js 에 있다 — cancelColdSwap·releasePreload·startColdSwap·
+   preloadNext·swapToElement·swapPlayback·advanceTo·idleVideo 는 아래 배선(ab) 뒤
+   같은 이름으로 이 화면에 연결된다. */
 /* 스탠바이: 항목 첫 화면(구간 시작)을 미리 띄워 놓고 멈춘 상태로 대기.
    멈춤 항목이 끝나면 블랙/끝 화면 대신 다음 항목이 이렇게 대기한다.
    재생 버튼을 누르면 그 자리에서 바로 시작된다. */
@@ -4854,6 +4687,69 @@ let progSyncPending = false;
 let progSyncPromise = null;
 let progStatusAt = 0;
 
+/* ===== v2.4.0 모듈 배선 — static/js/*.js 가 핵심 로직의 주인이다 =====
+   switcher-state.js : 2×2 상태 머신 (순수 함수 · DOM 없음)
+   preview-ab.js     : A/B 더블 버퍼 무블랙 엔진 + PVW 스틸
+   audio-meter.js    : 오디오 레벨미터·음소거·게인
+   이 화면(index.html)은 상태 변수와 UI만 들고, 아래 배선으로만 모듈과 이야기한다. */
+const ab = PRPreviewAB.create({
+  videoA: videoA, videoB: videoB,
+  getVideo: () => video,
+  setActive: el => { video = el; },
+  getItems: () => items,
+  getItem: i => items[i],
+  getCurrent: () => current,
+  setCurrent: i => { current = i; },
+  setStandbyIdx: v => { standbyIdx = v; },
+  setOffset: at => { offset = at; },
+  setStreamEnd: v => { streamEnd = v; },
+  setStreamBase: v => { streamBase = v; },
+  nextStreamTag: () => (++streamSeq) + "-" + Date.now(),
+  trimStart: it => trimStart(it),
+  trimEnd: it => trimEnd(it),
+  itemDuration: (it, el) => itemDuration(it, el),
+  ensureDuration: it => ensureDuration(it),
+  streamUrl: (it, at, tag) => streamUrl(it, at, tag),
+  speed: () => Number($("speed").value) || 1,
+  isOnAir: () => !!(typeof progState !== "undefined" && progState && progState.onair),
+  applyPreviewAudio: () => applyPreviewAudio(),
+  updateTimeDisplays: () => updateTimeDisplays(),
+  render: () => render(),
+  beginSeekGuard: () => beginSeekGuard(),
+  endSeekGuard: () => endSeekGuard(),
+  setNowTitle: it => {
+    const nt = $("nowTitle");
+    if (nt) { nt.textContent = it.name; nt.title = it.name; }
+  },
+  play: (i, at, keepPaused, opts) => play(i, at, keepPaused, opts),
+  nextPlayable: from => nextPlayable(from),
+  cur: () => cur(),
+  isExcluded: it => isExcluded(it),
+  getEl: id => document.getElementById(id),
+});
+const {
+  idleVideo, cancelColdSwap, releasePreload, startColdSwap, preloadNext,
+  swapToElement, swapPlayback, advanceTo, refreshPvwStill,
+  startPvwPreview, stopPvwPreview,
+} = ab;
+const playAudio = PRAudioMeter.create({
+  getVideos: () => [videoA, videoB],
+  getActive: () => video,
+  isLocked: () => uiWindowLocked,
+  isPreviewMuted: () => previewMuted,
+  isPgmAudible: () => (typeof progPreviewing !== "undefined" && progPreviewing),
+  isOnAir: () => !!(typeof progState !== "undefined" && progState && progState.onair),
+  getProgramPreviewEl: () => $("progPreview"),
+  setMeterBars: ht => {
+    const l = $("meterL"), r = $("meterR");
+    if (l) l.style.height = ht;
+    if (r) r.style.height = ht;
+  },
+});
+const {
+  playMeters, playMeterGains, ensurePlayMeter, applyPreviewAudio, startMeter,
+} = playAudio;
+
 /* v2.3.4: 같은 명령이 진행 중이면 새로 보내지 않고 진행 중인 것을 같이
    기다린다(연속 클릭·중복 명령 방지). 응답은 보낸 순서 번호가 최신일
    때만 화면에 반영해 늦게 도착한 옛 응답이 최신 상태를 덮지 않는다. */
@@ -5424,56 +5320,7 @@ async function openProgPreview(){
   el.src = "/api/program/preview?t=" + now;
   el.play().catch(()=>{});
 }
-/* PVW는 '다음 항목 첫 화면 한 장'이므로 영상 대신 그 순간의 스틸(JPEG)을 받아 보여 준다.
-   서버는 PVW 버스에 실제로 나가고 있는 프레임을 그대로 JPEG으로 만든다.
-   v2.3.14: TAKE 직후 서버가 다음 항목을 준비하는 동안(pvw_pending)에는 방금 올린
-   스틸을 그대로 두고, 새 스틸은 Image()로 미리 받아 다 받은 순간에만 바꿔 끼운다.
-   (img.hidden=true · removeAttribute("src")로 바로 지우면 PVW 창이 1초 가까이 검게 빈다) */
-let pvwStillKey = "";
-let pvwStillPending = "";
-let pvwStillSeq = 0;
-function refreshPvwStill(st){
-  const img = $("pvwStill");
-  if (!img) return;
-  /* TAKE 직후처럼 서버가 다음 항목 첫 화면을 준비하는 동안은 지금 스틸을 유지한다 */
-  if (st.pvw_pending && !(st.pvw_index >= 0 && st.pvw_ready)) return;
-  const key = (st.pvw_index >= 0 && st.pvw_ready)
-    ? (st.pvw_index + ":" + (st.pvw_path || st.pvw_item || "")) : "";
-  if (!key) {
-    pvwStillSeq++;
-    pvwStillPending = "";
-    pvwStillKey = "";
-    img.hidden = true; img.removeAttribute("src");
-    return;
-  }
-  if (key === pvwStillKey && img.complete && img.naturalWidth) return;
-  if (key === pvwStillPending) return;    /* 같은 스틸을 받아 오는 중 */
-  pvwStillPending = key;
-  const seq = ++pvwStillSeq;
-  const url = "/api/program/still?bus=pvw&t=" + Date.now();
-  const pre = new Image();
-  pre.onload = () => {
-    if (seq !== pvwStillSeq) return;     /* 그 사이 다른 스틸 요청이 나갔다 */
-    const show = () => {
-      if (seq !== pvwStillSeq) return;
-      pvwStillPending = "";
-      pvwStillKey = key;
-      img.src = url;                     /* 이미 받아 둔 그림이라 그려질 때까지 기다리지 않는다 */
-      img.hidden = false;
-    };
-    if (pre.decode) pre.decode().then(show).catch(show); else show();
-  };
-  pre.onerror = () => { if (seq === pvwStillSeq) pvwStillPending = ""; };
-  pre.src = url;
-}
-function startPvwPreview(){ /* 스틸 그림이라 따로 시작할 것이 없다 */ }
-function stopPvwPreview(){
-  const img = $("pvwStill");
-  pvwStillSeq++;
-  pvwStillPending = "";
-  pvwStillKey = "";
-  if (img){ img.hidden = true; img.removeAttribute("src"); }
-}
+/* PVW #pvwStill 스틸(Image onload+decode 교체·유지)은 static/js/preview-ab.js 에 있다. */
 /* TAKE: PVW에 대기 중인 항목을 PGM으로 올린다 (준비 완료일 때만) */
 async function doTake(){
   const d = await progCmd("take");
@@ -6697,47 +6544,6 @@ function refreshClocks(){
 }
 refreshClocks();
 setInterval(refreshClocks, 500);
-let meterStarted=false;
-/* 재생 화면 두 개(A/B) 중 지금 보이는 요소의 소리로 미터를 움직인다.
-   createMediaElementSource는 요소당 한 번만 만들 수 있으므로 기억해 둔다. */
-const playMeters = new WeakMap();
-function ensurePlayMeter(el){
-  if (!el || playMeters.has(el)) return;
-  try{
-    meterCtx = meterCtx || new (window.AudioContext||window.webkitAudioContext)();
-    if (meterCtx.state === "suspended") meterCtx.resume().catch(()=>{});
-    const src = meterCtx.createMediaElementSource(el);
-    const an = meterCtx.createAnalyser(); an.fftSize=256;
-    /* v2.1.6: 스피커로는 게인을 거쳐 보낸다. muted만으로는 이 WebAudio
-       경로의 소리가 안 꺼질 수 있어, 음소거·비활성 요소는 게인 0으로 막는다. */
-    const g = meterCtx.createGain();
-    src.connect(an); an.connect(g); g.connect(meterCtx.destination);
-    playMeters.set(el, an);
-    playMeterGains.set(el, g);
-    applyPreviewAudio();
-  }catch(e){ /* 미터 실패해도 재생 유지 */ }
-}
-function startMeter(){
-  ensurePlayMeter(video);
-  if (meterStarted) return; meterStarted=true;
-  const data = new Uint8Array(128);
-  (function loop(){
-    const an = playMeters.get(video);
-    let ht = "0%";
-    if (an) {
-      if (data.length !== an.frequencyBinCount)
-        return requestAnimationFrame(loop);
-      an.getByteTimeDomainData(data);
-      let peak=0; for(const x of data) peak=Math.max(peak,Math.abs(x-128)/128);
-      ht = Math.min(100,peak*140) + "%";
-    }
-    if (!(typeof progState !== "undefined" && progState.onair)) {
-      $("meterL").style.height=ht; $("meterR").style.height=ht;
-    }
-    requestAnimationFrame(loop);
-  })();
-}
-
 /* 미리보기 옆 오디오 미터: 소리 없이 레벨만 잰다 (요소마다 한 번만 연결) */
 const meterAttached = new Set();
 let meterCtx = null;

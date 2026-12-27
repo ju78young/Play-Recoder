@@ -35,6 +35,11 @@ hiddenimports = []
 static_dir = PROJECT / "static"
 if static_dir.is_dir():
     datas.append((str(static_dir), "static"))
+# v2.4.0: static/js/*.js 모듈(switcher-state·preview-ab·audio-meter)도 번들에 포함한다.
+# (위 static 폴더 통째 포함에 이미 들어가지만, 모듈이 빠지면 화면이 죽으므로 명시한다)
+js_dir = static_dir / "js"
+if js_dir.is_dir():
+    datas.append((str(js_dir), "static/js"))
 
 # ffmpeg·ffprobe (arm64 정적 빌드) — 있으면 함께 넣는다
 for tool in ("ffmpeg", "ffprobe"):

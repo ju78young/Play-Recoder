@@ -11,6 +11,7 @@ import inspect
 import server
 
 
+from frontend_bundle import frontend_source
 def test_clear_queues_empties_both():
     out = server.ProgramOut(server.ProgramBus(), "PGM", "port_pgm_out")
     for i in range(4):
@@ -43,9 +44,7 @@ def test_pgm_output_start_cues_pvw():
 
 
 def test_space_is_take_while_onair_playing():
-    html = (server.BASE / "static" / "index.html").read_text(encoding="utf-8") \
-        if hasattr(server.BASE, "read_text") else open(
-            f"{server.BASE}/static/index.html", encoding="utf-8").read()
+    html = frontend_source(server.BASE)
     # v2.3.13: 덱링크 출력(스탠바이 ON/OFF)이 꺼져 있어도 재생 중 스페이스바는 TAKE다
     assert 'else if (progState.mode === "play"' in html
     assert 'progState.onair && progState.mode === "play"' not in html

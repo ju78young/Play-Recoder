@@ -25,11 +25,12 @@ import pytest
 
 import server
 
+from frontend_bundle import frontend_source
 BASE = Path(server.BASE)
 
 
 def _html():
-    return (BASE / "static" / "index.html").read_text(encoding="utf-8")
+    return frontend_source(BASE)
 
 
 def _tmpdir():

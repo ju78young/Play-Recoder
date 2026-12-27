@@ -10,6 +10,7 @@ import time
 import urllib.request
 from pathlib import Path
 
+from frontend_bundle import frontend_source
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import server  # noqa: E402
 
@@ -462,8 +463,7 @@ def test_make_thumbnail_jpeg():
 
 
 def test_record_layout_and_thumbnail_markup():
-    html = (Path(server.BASE) / "static" / "index.html").read_text(
-        encoding="utf-8")
+    html = frontend_source(Path(server.BASE))
     # 좌측 CH1·CH2, 우측 큰 미리보기 → 유튜브 송출 → 코덱 순서
     assert html.index('id="chanPanel1"') < html.index('id="chanPanel2"')
     assert html.index('id="chanPanel2"') < html.index('id="recPreviewMain"')
@@ -532,7 +532,7 @@ def test_trim_segment():
     cmd = server.stream_cmd("x.mp4", 5, end=60)
     assert cmd[cmd.index("-t") + 1] == "55.000"
     assert "-t" not in server.stream_cmd("x.mp4", 0)
-    html = (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
+    html = frontend_source(Path(server.BASE))
     assert "segDur(x)" in html  # 전체/남은 시간은 구간 길이 기준
     assert "trimStart:trimStart(x)" in html  # 플레이리스트 저장에 구간 포함
     # 길이 버튼은 시작/끝 구분 없이 -1초/+1초만, 목록 행 안에 바로 보인다
@@ -609,7 +609,7 @@ def test_open_browser_falls_back_to_os():
 
 
 def test_seek_does_not_skip_to_next_file():
-    html = (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
+    html = frontend_source(Path(server.BASE))
     # +/-10초: 조각난 MP4 스트림은 seekable이 [0,0]이라 currentTime을 바꾸면
     # 윈도우 크롬·엣지가 0으로 되돌려 처음부터 재생된다. 항상 서버 스트림을
     # 목표 지점부터 다시 열고, 주소 캐시 재사용도 막는다.
@@ -641,7 +641,7 @@ def test_seek_does_not_skip_to_next_file():
 
 
 def test_explorer_drag_add_robust():
-    html = (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
+    html = frontend_source(Path(server.BASE))
     # 같은 화면 안 드래그는 경로를 직접 기억해 브라우저 형식에 기대지 않는다
     assert "explorerDragPaths" in html and "droppedExplorerPaths" in html
     # 플레이리스트 카드 어디에 놓아도 추가된다
@@ -678,7 +678,7 @@ def test_updater_windows_script_replaces_locked_exe():
 
 
 def test_playlist_over_eight_and_column_heights():
-    html = (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
+    html = frontend_source(Path(server.BASE))
     # v1.9.3: 기본 빈 칸은 10칸(한 화면에 9~11행)일 뿐 상한이 아니다 — 10개를 넘어도 스크롤로 계속 쌓인다
     assert "const MIN_PLAYLIST_ROWS = 10;" in html
     assert "for (let i = items.length; i < MIN_PLAYLIST_ROWS; i++) {" in html
@@ -696,7 +696,7 @@ def test_playlist_over_eight_and_column_heights():
 
 
 def test_skip_on_stop_item_pauses_at_end_screen():
-    html = (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
+    html = frontend_source(Path(server.BASE))
     assert "function pauseAtEndScreen()" in html
     assert "cur().stopAfter && video.src && !atEndScreen()" in html
     # v1.9.3: 다음 항목 첫 화면 대신 이 항목의 마지막 화면을 프리즈로 잡고 멈춘다
@@ -715,7 +715,7 @@ def test_app_icon_files_and_screen_display():
     # 화면 표시: 상단 아이콘 + 브라우저 탭 아이콘
     assert (root / "static" / "icon.png").exists()
     assert (root / "static" / "favicon.ico").read_bytes()[:4] == b"\x00\x00\x01\x00"
-    html = (root / "static" / "index.html").read_text(encoding="utf-8")
+    html = frontend_source(root)
     assert 'class="appicon" src="/icon.png"' in html
     assert 'rel="icon" type="image/png" href="/icon.png"' in html
     assert 'rel="shortcut icon" href="/favicon.ico"' in html
@@ -728,7 +728,7 @@ def test_app_icon_files_and_screen_display():
 
 
 def test_os_explorer_drag_drop_and_big_start_time():
-    html = (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
+    html = frontend_source(Path(server.BASE))
     # 윈도우 탐색기 파일 드롭: 플레이리스트 행·카드·재생 화면 어디에 놓아도 추가
     assert "function isOsFileDrag(e)" in html
     assert "function addOsFiles(files, index)" in html
@@ -753,7 +753,7 @@ def test_os_explorer_drag_drop_and_big_start_time():
 
 
 def test_rec_hyper_two_column_scroll_screen():
-    html = (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
+    html = frontend_source(Path(server.BASE))
     # 녹화·하이퍼덱 2단 너비 조절 손잡이
     assert 'id="recSplitter"' in html and 'id="hyperSplitter"' in html
     assert "makeTwoColSplitter" in html
@@ -787,7 +787,7 @@ def test_v201_bulk_loop_only():
 
 
 def test_standby_and_context_menu():
-    html = (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
+    html = frontend_source(Path(server.BASE))
     assert "function cueStandby(i, why)" in html
     assert "standbyIdx" in html
     assert 'id="standbyTag"' in html
@@ -808,7 +808,7 @@ def test_standby_and_context_menu():
 
 
 def test_preview_time_total_remain_and_one_click_update():
-    html = (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
+    html = frontend_source(Path(server.BASE))
     # 미리보기: 재생 시간 / 총 길이 / 클립 남은 시간 라벨과 함께 표시
     assert "총 길이" in html and "클립 남은 시간" in html
     # 영상 위에는 남은 시간만 (총 길이는 아래 시간줄에)
@@ -843,7 +843,7 @@ def _section(html, start, end):
 
 
 def _index_html():
-    return (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
+    return frontend_source(Path(server.BASE))
 
 
 def test_app_version_is_2_3_2():
@@ -1074,7 +1074,7 @@ def test_v183_next_prev_never_clear_excluded():
     assert "toggleExcludeAt(i);\n}" in html      # skipItem(우클릭)도 같은 함수
     # 제외된 항목으로는 절대 넘어가지 않는다
     adv = _section(html, "function advanceTo(i){", "}\n")
-    assert "if (isExcluded(items[i])) return false;" in adv
+    assert "if (D.isExcluded(items[i])) return false;" in adv
     # 이전 버튼도 재생 가능한 항목만 고른다
     assert "const prev = prevPlayable(current);" in html
     assert "function prevPlayable(from){" in html
@@ -2712,12 +2712,12 @@ def test_v194_deinterlace_stays_for_progressive_mismatch_and_browser():
 def test_v194_onair_browser_follows_server_without_auto_goto():
     """송출 중 자동 넘김·반복은 서버만 결정하고 브라우저는 goto를 보내지 않는다."""
     html = _index_html()
-    play = _section(html, "function play(i, startAt, keepPaused){", "\n/* ---- 다음 클립 미리 열기")
+    play = _section(html, "function play(i, startAt, keepPaused){", "function playDirect(i, at, it, keepPaused, opts){")
     assert "if (progState.onair) {" in play
     assert 'progCmd("goto", { index: i, t: at, play: !keepPaused });' in play
     assert "if (opts.user !== false)" in html
     adv = _section(html, "function advanceTo(i){", "}\n")
-    assert "user:false" in adv and "progCmd(\"goto\"" not in adv
+    assert "user: false" in adv and "progCmd(\"goto\"" not in adv
     ended = _section(html, 'el.addEventListener("ended", () => {', 'el.addEventListener("error"')
     assert "if (progState.onair) return;" in ended
     assert 'play(current, null, false, { user:false });' in ended
@@ -4096,7 +4096,7 @@ def test_v205_preview_frame_queue_keeps_latest_frame_policy():
 def test_v213_hyperdeck_only_playlist():
     """하이퍼덱 탭 전용 플레이리스트: 클립만으로 목록 편집·재생."""
     import pathlib
-    html = (pathlib.Path(server.__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
+    html = frontend_source(pathlib.Path(server.__file__).parent)
     for token in ("hdQueue1", "hdQueue2", "btnHdQueuePlay1", "data-hd-queue",
                   "addToHyperQueue", "playHyperQueue", "pollHyperQueues",
                   "/api/hyperdeck/play-clip", "/api/hyperdeck/cue-clip",
@@ -4757,25 +4757,27 @@ def test_v216_mute_silences_every_preview_audio_path():
     """v2.1.6: 음소거해도 반대쪽 영상·미터 WebAudio 경로로 소리가 새어
     같은 소리가 겹쳐 울리던 문제. 소리는 딱 하나만 나야 한다."""
     html = _index_html()
-    fn = _section(html, "function applyPreviewAudio(){", "function setPreviewMuted(on){")
-    # 로컬 A/B 둘 다: 음소거·송출 중·비활성이면 무조건 음소거
-    assert "[videoA, videoB].forEach(el => {" in fn
-    assert "el.muted = uiWindowLocked || previewMuted || pgmAudible || el !== video;" in fn
-    # 미터 게인도 같이 끈다 (muted가 WebAudio 경로에 안 걸릴 수 있다)
-    assert "g.gain.value = el.muted ? 0 : 1;" in fn
+    # v2.4.0: applyPreviewAudio·ensurePlayMeter 는 static/js/audio-meter.js 로 나뉘었다
+    fn = _section(html, "function applyPreviewAudio(){", "function startMeter(){")
+    # 로컬 A/B 둘 다: 음소거·송출 중·비활성이면 무조건 음소거 (게인 0)
+    assert "D.getVideos().forEach(function (el) {" in fn
+    assert "locked: D.isLocked(), previewMuted: D.isPreviewMuted()," in fn
+    assert "pgmAudible: pgmAudible, isActive: el === D.getActive()" in fn
+    assert "el.muted = gv === 0;" in fn
+    assert "g.gain.value = gv;" in fn
     # PGM 미리보기는 송출 중일 때만 소리, 음소거면 그것도 꺼진다
-    assert "pp.muted = uiWindowLocked || previewMuted || !pgmAudible;" in fn
+    assert "pp.muted = D.isLocked() || D.isPreviewMuted() || !pgmAudible;" in fn
     # 미터는 게인을 거쳐 스피커로 보낸다 (직접 연결 금지)
-    meter = _section(html, "function ensurePlayMeter(el){", "function startMeter(){")
-    assert "const g = meterCtx.createGain();" in meter
-    assert "an.connect(g); g.connect(meterCtx.destination);" in meter
-    assert "an.connect(meterCtx.destination)" not in meter
+    meter = _section(html, "function ensurePlayMeter(el){", "function applyPreviewAudio(){")
+    assert "var g = ctx.createGain();" in meter
+    assert "src.connect(an); an.connect(g); g.connect(ctx.destination);" in meter
+    assert "an.connect(ctx.destination)" not in meter
     assert "playMeterGains.set(el, g);" in meter
     # 전환하면 옛 화면은 그 순간 음소거된다 (300ms 겹침 소리 방지)
     # v2.3.14: 미리 받기 스왑과 TAKE 콜드 스왑이 swapToElement 하나를 쓴다
-    swap = _section(html, "function swapToElement(next, i, at){", "function swapPlayback(i){")
-    assert "video = next;" in swap and "applyPreviewAudio();" in swap
-    assert "swapToElement(next, i, trimStart(it));" in _section(
+    swap = _section(html, "function swapToElement(next, i, at, opts){", "function swapPlayback(i){")
+    assert "D.setActive(next);" in swap and "D.applyPreviewAudio();" in swap
+    assert "return swapToElement(next, i, D.trimStart(it));" in _section(
         html, "function swapPlayback(i){", "function advanceTo(i){")
     # 송출 중 로컬 음소거는 게인까지 0으로
     mute = _section(html, "function muteLocalVideos(){", "function startProgPreview(){")
@@ -4827,7 +4829,7 @@ def test_v222_next_item_standby_button_big_and_cue_only():
     assert 'class="takebtn nextstandbybtn" id="btnNextStandby"' in pgm
     # 로컬 스탠바이(keepPaused)는 video.play()를 부르지 않는다
     play_fn = html[html.index("function play(i, startAt, keepPaused)"):]
-    play_fn = play_fn[:play_fn.index("\n/* ---- 다음 클립 미리 열기")]
+    play_fn = play_fn[:play_fn.index("/* A/B 더블 버퍼 무블랙 엔진")]
     assert "if (keepPaused)" in play_fn
     keep = play_fn[play_fn.index("if (keepPaused) {"):]
     assert "video.load();" in keep
@@ -5002,9 +5004,9 @@ def test_v221_duplicate_window_overlay_and_mute():
                   "uiWindowLocked", "/api/ui/claim", "/api/ui/release",
                   "claimUiWindow(true)"):
         assert token in html, token
-    # 막힌 창은 applyPreviewAudio에서 무조건 음소거 (A/B·PGM 전부)
-    assert "el.muted = uiWindowLocked || previewMuted" in html
-    assert "pp.muted = uiWindowLocked || previewMuted" in html
+    # 막힌 창은 applyPreviewAudio에서 무조건 음소거 (A/B·PGM 전부) — v2.4.0 audio-meter.js
+    assert "locked: D.isLocked(), previewMuted: D.isPreviewMuted()," in html
+    assert "D.isLocked() || D.isPreviewMuted()" in html
     # 막힌 창에서 스페이스바 TAKE도 나가지 않는다
     assert "if (typeof uiWindowLocked" in html
 
@@ -6672,8 +6674,7 @@ def test_v233_standby_on_off_controls_output_and_preview_black(monkeypatch):
     monkeypatch.setattr(server.PROGRAM, "mode", "stop")
     ok, _ = server.standby_off_output()
     assert not ok and calls == [True, False]
-    html = (server.BASE_DIR / "static" / "index.html").read_text(encoding="utf-8") \
-        if hasattr(server, "BASE_DIR") else open("static/index.html", encoding="utf-8").read()
+    html = frontend_source(getattr(server, "BASE_DIR", server.BASE))
     assert "스탠바이 ON · 출력 중" in html
     assert "스탠바이 OFF · 출력 꺼짐" in html
     assert "standbyOffBlack" in html

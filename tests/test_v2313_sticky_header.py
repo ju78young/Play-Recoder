@@ -13,11 +13,12 @@ from pathlib import Path
 
 import server
 
+from frontend_bundle import frontend_source
 BASE = Path(server.BASE)
 
 
 def _html():
-    return (BASE / "static" / "index.html").read_text(encoding="utf-8")
+    return frontend_source(BASE)
 
 
 def test_topwrap_is_sticky_and_contains_header_and_tabs():
