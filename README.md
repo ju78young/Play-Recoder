@@ -7,6 +7,22 @@ VCR 개념의 동영상 플레이리스트 플레이어 + 덱링크 녹화 프�
 
 ## 기능
 
+### v2.4.0 — 구조 분리 · 2×2 상태 머신 재설계
+- **2×2 규칙이 단일 원천**: `static/js/switcher-state.js`(순수 함수 · DOM 없음). 핵심은 딱 재생 모드 2가지 × 스탠바이(덱링크 출력) ON/OFF 4칸입니다.
+  - **전체 홀드(Hold ON)**: 현재 클립 재생 중 **Space(TAKE)** 또는 클립 자동 종료 → 다음 클립이 **PGM 첫 화면에서 스탠바이(정지)** (자동 재생 금지). 그 정지 상태에서 다시 **Space** → 그 클립 재생 시작 + 그다음 클립이 PVW에 자동 스탠바이. 반복.
+  - **전체 연속(Hold OFF)**: 재생 중 **Space(TAKE)** 또는 자동 종료 → 다음 클립 **즉시 재생 + 그다음 클립 PVW 자동 스탠바이**. 반복.
+  - **스탠바이 ON/OFF(덱링크 출력 토글)**: 덱링크로 내보낼지만 다르고, 위 두 재생 모드 · 키보드(Enter/Space) · PVW 대기 · 무블랙 · 레벨미터 · 음소거 동작은 100% 같습니다.
+  - 서버 `ProgramPlayer.take()/_advance()` 도 같은 규칙(`_hold_mode_locked`, `/api/program/status` 의 `hold_mode`) — 전체 홀드에서 TAKE가 즉시 재생으로 넘어가던 문제를 고쳤습니다.
+- **프론트엔드 모듈 분리** (`static/js/`, 빌드 없이 브라우저가 그대로 로드):
+  - `switcher-state.js` — 2×2 상태 머신(`computeSpaceAction`·`computeTakeOutcome`·`computeEndOutcome`·`canTake`·`playModeOf`, DOM 없이 단독 시험 가능)
+  - `preview-ab.js` — A/B 더블 버퍼 무블랙 엔진(`swapToElement`·`coldSwap`·`preloadNext`·`_loadToken` · 홀드 스탠바이의 정지 스왑) + PVW `#pvwStill` onload+decode 교체·유지
+  - `audio-meter.js` — 오디오 레벨미터 & 음소거/게인 컨트롤러(`ensurePlayMeter`·`playMeters`·`playMeterGains`·`applyPreviewAudio`, 게인은 `computeGain` 순수 함수)
+  - `index.html` 은 상태 변수·UI만 들고 배선(`PRPreviewAB.create`·`PRAudioMeter.create`)으로만 모듈과 이야기합니다. `server.py` 가 `/static/js/*.js` 를 서빙하고, PyInstaller `.spec` 과 Inno `.iss` 에 `static/js/*` 를 명시해 포함합니다.
+- **A/B 레벨미터**: 활성 `<video>` 가 A↔B 로 바뀔 때마다 미터 루프가 지금 활성 요소를 읽고, 아직 미터가 없는 요소면 그 자리에서 `ensurePlayMeter` 로 연결합니다 — 번갈아 레벨미터가 안 뜨던 문제 수정. 비활성 요소는 늘 muted + gain 0.
+- **덱링크 송출 중 자체 스피커 완전 음소거**: `onair`(스탠바이 ON · 덱링크 출력)이면 음소거 버튼 상태와 무관하게 활성·비활성 `<video>` 모두 muted + gain 0, PGM 미리보기 소리도 muted(하울링·이중 소리 차단). 레벨미터는 서버 PGM PCM(`/api/program/meter`)으로 계속 동작하고, gain 0이어도 AnalyserNode 는 살아 있습니다. 송출 OFF로 돌아오면 활성 요소만 사용자 음소거 설정을 따릅니다.
+- **불러오기 정리**: 저장 플레이리스트를 불러오면 `endAction`(전체 홀드/전체 연속)까지 복원하고, 옛 로컬 스트림·스탠바이 자리를 정리한 뒤 플레이리스트 목록(`#list`)을 채웁니다.
+- 유지: Setup.exe 설치형 자동 업데이트(v2.3.13) · sticky 헤더(종료·업데이트 확인·버전) · v2.3.12 립싱크 4종 보정 · E-VCR 연동 · 무블랙 더블 버퍼.
+
 ### v2.3.14 — 출력 OFF TAKE 때 PGM·PVW 미리보기 검은 화면 제거
 - **PGM 미리보기 무블랙 전환**: 덱링크 출력 OFF(로컬 `<video>` 미리보기)에서 TAKE하면 새 PGM 항목을 보이는 `<video>`의 `src`로 곧바로 덮어쓰지 않습니다. 미리 받아 둔 반대쪽 `<video>`(`preloadNext`)가 준비돼 있으면 즉시 바꿔 끼우고, 아니면 반대쪽 `<video>`에 새 스트림을 받아 첫 프레임(`loadeddata`, `readyState >= 2`)이 준비된 순간 원자적으로 바꿔 끼웁니다. 그동안 이전 화면 프레임이 그대로 보여 TAKE 직후의 검은 화면(0.2~0.8초)이 없습니다.
 - **옛 화면 정리 순서**: 화면을 바꾼 뒤 이전 `<video>`는 `live` 클래스가 빠져 투명해지는 0.12초가 끝난 뒤에 소스를 지워, 반대 방향(A/B) 전환에서 옛 화면이 검게 덮이던 순간도 없앱니다.
