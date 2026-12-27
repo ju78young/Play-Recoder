@@ -4772,12 +4772,15 @@ def test_v216_mute_silences_every_preview_audio_path():
     fn = _section(html, "function applyPreviewAudio(){", "function startMeter(){")
     # 로컬 A/B 둘 다: 음소거·송출 중·비활성이면 무조건 음소거 (게인 0)
     assert "D.getVideos().forEach(function (el) {" in fn
+    assert "var onAir = !!D.isOnAir();" in fn
     assert "locked: D.isLocked(), previewMuted: D.isPreviewMuted()," in fn
     assert "pgmAudible: pgmAudible, isActive: el === D.getActive()" in fn
     assert "el.muted = gv === 0;" in fn
     assert "g.gain.value = gv;" in fn
-    # PGM 미리보기는 송출 중일 때만 소리, 음소거면 그것도 꺼진다
-    assert "pp.muted = D.isLocked() || D.isPreviewMuted() || !pgmAudible;" in fn
+    # v2.4.0: 덱링크 송출 ON이면 음소거 버튼과 무관하게 자체 스피커 무조건 음소거
+    assert "if (o.locked || o.previewMuted || o.onAir || o.pgmAudible) return 0;" in html
+    # PGM 미리보기는 송출 중일 때만 소리, 음소거·송출 ON이면 그것도 꺼진다
+    assert "if (pp) pp.muted = D.isLocked() || D.isPreviewMuted() || onAir || !pgmAudible;" in fn
     # 미터는 게인을 거쳐 스피커로 보낸다 (직접 연결 금지)
     meter = _section(html, "function ensurePlayMeter(el){", "function applyPreviewAudio(){")
     assert "var g = ctx.createGain();" in meter

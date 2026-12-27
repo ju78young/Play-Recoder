@@ -19,10 +19,13 @@
 (function (root) {
   "use strict";
 
-  /* 자체 스피커로 나갈 게인(0 또는 1) — 순수 함수(단독 시험용). */
+  /* 자체 스피커로 나갈 게인(0 또는 1) — 순수 함수(단독 시험용).
+     - 덱링크 송출 ON(onAir)이면 음소거 버튼 상태와 무관하게 무조건 0 (자체 스피커 완전 음소거)
+       — AnalyserNode 는 GainNode 앞(src→an→g→destination)이라 게인 0이어도 레벨미터는 그대로 잰다.
+     - 그 밖에는 활성 <video> 만 1, 비활성 요소는 늘 0 (소리 겹침 없음). */
   function computeGain(opts){
     var o = opts || {};
-    if (o.locked || o.previewMuted || o.pgmAudible) return 0;
+    if (o.locked || o.previewMuted || o.onAir || o.pgmAudible) return 0;
     return o.isActive ? 1 : 0;
   }
 
@@ -61,21 +64,25 @@
       } catch (e) { /* 미터 실패해도 재생 유지 */ }
     }
 
-    /* 모든 로컬 <video> 의 muted·게인을 한 곳에서 정한다 (소리 겹침·하울링 차단). */
+    /* 모든 로컬 <video> 의 muted·게인을 한 곳에서 정한다 (소리 겹침·하울링 차단).
+       v2.4.0: 덱링크 송출 ON(onAir)이면 활성·비활성 모두 muted + gain 0 — 자체 스피커 무조건 음소거.
+       송출 OFF로 돌아오면 활성 요소만 사용자 음소거 설정(0/1)을 따른다. */
     function applyPreviewAudio(){
-      var pgmAudible = D.isPgmAudible();
+      var onAir = !!D.isOnAir();
+      var pgmAudible = !!D.isPgmAudible();
       D.getVideos().forEach(function (el) {
         if (!el) return;
         var gv = computeGain({
           locked: D.isLocked(), previewMuted: D.isPreviewMuted(),
-          pgmAudible: pgmAudible, isActive: el === D.getActive()
+          onAir: onAir, pgmAudible: pgmAudible, isActive: el === D.getActive()
         });
         el.muted = gv === 0;
         var g = playMeterGains.get(el);
         if (g) g.gain.value = gv;
       });
       var pp = D.getProgramPreviewEl();
-      if (pp) pp.muted = D.isLocked() || D.isPreviewMuted() || !pgmAudible;
+      /* PGM 미리보기 소리도 송출 중(onAir)에는 자체 스피커로 내보내지 않는다 */
+      if (pp) pp.muted = D.isLocked() || D.isPreviewMuted() || onAir || !pgmAudible;
     }
 
     /* 레벨미터 그리기 시작 (한 번만 rAF 루프를 만든다). */
