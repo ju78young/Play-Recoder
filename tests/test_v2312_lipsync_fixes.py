@@ -6,15 +6,16 @@
 4) audio_delay_ms(±200ms) 설정·클램핑·0ms 무변동·±적용 + av_offset_ms·audio_late_ms·
    audio_dropped_bytes 상태 노출
 """
+import array
 import json
 import os
 import subprocess
+import sys
 import threading
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
-import numpy as np
 import pytest
 
 import server
@@ -400,6 +401,26 @@ def _make_flash_beep_clip(folder):
     return str(base), str(off)
 
 
+def _mean_luma_uyvy(frame):
+    """UYVY 프레임의 두 번째 바이트(Y) 평균 — numpy 없이 표준 라이브러리만 쓴다(CI는 pytest만 설치)."""
+    luma = bytes(frame)[1::2]
+    return sum(luma) / len(luma) if luma else 0.0
+
+
+def _first_loud_left_sample_ms(pcm, threshold=3000, sample_rate=48000):
+    """스테레오 16-bit little-endian PCM에서 왼쪽 채널 |값|이 문턱을 넘는 첫 샘플 시각(ms)."""
+    data = bytes(pcm)
+    samples = array.array("h")
+    samples.frombytes(data[: len(data) & ~1])
+    if sys.byteorder == "big":
+        samples.byteswap()
+    for i in range(0, len(samples) - 1, 2):
+        v = samples[i]
+        if v > threshold or v < -threshold:
+            return (i // 2) / float(sample_rate) * 1000.0
+    return None
+
+
 def _measure_first_flash_beep(clip):
     """RawDecoder 로 실제 디코딩한 첫 플래시 프레임/첫 비프 샘플 위치(ms)."""
     std = {"w": 320, "h": 180, "num": 30000, "den": 1001, "setfield": "prog",
@@ -419,8 +440,7 @@ def _measure_first_flash_beep(clip):
                 if dec.eof:
                     break
                 continue
-            y = np.frombuffer(fr, dtype=np.uint8)[1::2]
-            frames.append(float(y.mean()))
+            frames.append(_mean_luma_uyvy(fr))
             audio += dec.take_audio(server.program_samples(std, n), timeout=2.0)
             n += 1
         stats = dec.audio_stats()
@@ -429,10 +449,8 @@ def _measure_first_flash_beep(clip):
     bright = [i for i, m in enumerate(frames) if m > 128]
     assert bright, "플래시 프레임을 찾지 못했습니다"
     flash_ms = bright[0] * (std["den"] / std["num"]) * 1000.0
-    pcm = np.frombuffer(bytes(audio), dtype="<i2").reshape(-1, 2)[:, 0]
-    nz = np.nonzero(np.abs(pcm) > 3000)[0]
-    assert len(nz), "비프를 찾지 못했습니다"
-    beep_ms = int(nz[0]) / 48000.0 * 1000.0
+    beep_ms = _first_loud_left_sample_ms(audio, threshold=3000)
+    assert beep_ms is not None, "비프를 찾지 못했습니다"
     return flash_ms, beep_ms, len(frames), stats
 
 
