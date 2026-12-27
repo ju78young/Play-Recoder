@@ -139,7 +139,8 @@ def audio_filter_chain(info, mode="auto"):
 def video_filter_chain(std, info=None, deinterlace=False):
     """RawDecoder.video_filter 와 같은 영상 필터 사슬."""
     info = info or {}
-    parts = []
+    # v2.3.12: 서버 RawDecoder.video_filter 와 같이 첫 프레임 PTS를 0으로 맞춘다
+    parts = ["setpts=PTS-STARTPTS"]
     if deinterlace:
         parts.append("yadif=0:-1:0")
     elif is_interlaced_passthrough(std, info):

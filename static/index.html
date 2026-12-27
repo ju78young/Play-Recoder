@@ -2123,6 +2123,18 @@
         </select>
         <div class="note">방송용 MXF는 오디오가 모노 트랙 여러 개(1=왼쪽, 2=오른쪽)로
           들어 있는 경우가 많습니다. 예전에는 첫 트랙만 나가 L/R에 같은 소리가 났습니다.</div>
+        <label class="f">오디오 딜레이 보정 (ms · -200 ~ +200, 기본 0)</label>
+        <div class="row">
+          <input type="range" id="audioDelayRange" min="-200" max="200" step="1" value="0"
+                 style="flex:1" aria-label="오디오 딜레이 슬라이더 (ms)">
+          <input type="number" id="audioDelayMs" min="-200" max="200" step="1" value="0"
+                 style="width:96px" aria-label="오디오 딜레이 (ms)">
+          <span class="note" style="margin:0">ms</span>
+          <button id="btnAudioDelaySave" style="background:#475569">딜레이 저장</button>
+        </div>
+        <div class="note">소리를 화면보다 늦추려면 <b>+</b>(예: 50), 앞당기려면 <b>−</b>(예: -50)로
+          넣습니다. 송출(PGM)·미리보기·로컬 재생 오디오에 적용되고, 0이면 예전과 똑같습니다.
+          장비·모니터 경로마다 다른 고정 지연을 맞출 때 씁니다.</div>
         <label class="f">모니터용 출력에 내보낼 화면</label>
         <select id="monitorSource">
           <option value="program">프로그램 (동시 출력)</option>
@@ -6460,6 +6472,8 @@ async function loadPorts(deviceInfo){
   if ($("progStandard")) $("progStandard").value = d.program_standard || "1080i59.94";
   if ($("ffmpegPath")) $("ffmpegPath").value = d.ffmpeg_path || "";
   if ($("audioTracks")) $("audioTracks").value = d.audio_tracks || "auto";
+  if ($("audioDelayMs")) $("audioDelayMs").value = d.audio_delay_ms || 0;
+  if ($("audioDelayRange")) $("audioDelayRange").value = d.audio_delay_ms || 0;
   const rec = ports.filter(x => x.role === "rec_in");
   if (rec[1] && rec[1].device) $("device1").value = rec[1].device;
   else if (d.port_record_in) $("device1").value = d.port_record_in;
@@ -6474,7 +6488,8 @@ $("btnPortsSave").onclick = async () => {
       port_record_in:$("portRecordIn").value,
       monitor_source:$("monitorSource").value,
       program_standard:($("progStandard") ? $("progStandard").value : "1080i59.94"),
-      audio_tracks:($("audioTracks") ? $("audioTracks").value : "auto") }) });
+      audio_tracks:($("audioTracks") ? $("audioTracks").value : "auto"),
+      audio_delay_ms:($("audioDelayMs") ? Number($("audioDelayMs").value || 0) : 0) }) });
   const d = await r.json();
   const warns = (d.warnings || []).map(w => '<span class="warn">⚠ ' + w + "</span>").join("<br>");
   $("portMsg").innerHTML = d.ok
@@ -6482,6 +6497,31 @@ $("btnPortsSave").onclick = async () => {
     : '<span class="warn">' + d.message + "</span>";
   if (d.ok && $("portRecordIn").value) $("device1").value = $("portRecordIn").value;
   if (d.ok && d.port_record_in2) $("device2").value = d.port_record_in2;
+};
+/* v2.3.12: 오디오 딜레이 보정(±ms) — 슬라이더와 숫자 입력을 맞춰 두고 따로 저장 */
+if ($("audioDelayRange") && $("audioDelayMs")) {
+  $("audioDelayRange").addEventListener("input", () => {
+    $("audioDelayMs").value = $("audioDelayRange").value;
+  });
+  $("audioDelayMs").addEventListener("input", () => {
+    let v = Math.round(Number($("audioDelayMs").value || 0));
+    v = Math.max(-200, Math.min(200, v));
+    $("audioDelayRange").value = v;
+  });
+}
+if ($("btnAudioDelaySave")) $("btnAudioDelaySave").onclick = async () => {
+  let v = Math.round(Number($("audioDelayMs") ? $("audioDelayMs").value : 0));
+  if (!Number.isFinite(v)) v = 0;
+  v = Math.max(-200, Math.min(200, v));
+  const r = await fetch("/api/settings", { method:"POST",
+    headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({ audio_delay_ms: v }) });
+  const d = await r.json();
+  const val = d.ok ? (d.audio_delay_ms || 0) : v;
+  if ($("audioDelayMs")) $("audioDelayMs").value = val;
+  if ($("audioDelayRange")) $("audioDelayRange").value = val;
+  msg(d.ok ? ("오디오 딜레이 " + (val > 0 ? "+" : "") + val + "ms로 저장했습니다.")
+           : (d.message || "저장하지 못했습니다."));
 };
 let outState = { play:false, monitor:false };
 async function toggleOutput(kind, btn){

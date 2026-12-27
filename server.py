@@ -156,7 +156,7 @@ def is_installed_build(base=None, platform=None, frozen=None):
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.3.11")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.3.12")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -2638,6 +2638,8 @@ def stream_cmd(path, start, resolution="hd", gpu="auto", end=None):
     maxw = RESOLUTIONS.get(resolution, RESOLUTIONS["hd"])[0]
     vf.append(f"scale='min({maxw},iw)':-2")
     vf.append("setpts=PTS-STARTPTS")
+    # v2.3.12: 설정 오디오 딜레이(±ms). 0이면 명령이 예전과 똑같다.
+    audio_delay_ms = clamp_audio_delay_ms(load_settings().get("audio_delay_ms", 0))
     venc, _used = h264_encoder_args(gpu, "25M", realtime=True)
     mode = load_settings().get("audio_tracks", "auto")
     if info:
@@ -2648,7 +2650,14 @@ def stream_cmd(path, start, resolution="hd", gpu="auto", end=None):
         achain, has_audio = "[0:a:0]", True
     vchain = ",".join(vf)
     if has_audio:
-        fcomplex = f"[0:v]{vchain}[v];{achain}aresample=48000:async=1:first_pts=0,asetpts=PTS-STARTPTS[a]"
+        adel = ""
+        if audio_delay_ms > 0:
+            adel = f",adelay={audio_delay_ms}:all=1"          # 소리를 그만큼 늦춘다
+        elif audio_delay_ms < 0:
+            skip_samples = abs(audio_delay_ms) * AUDIO_RATE // 1000  # 1ms = 48샘플
+            adel = f",atrim=start_sample={skip_samples},asetpts=PTS-STARTPTS"  # 소리를 앞당긴다
+        fcomplex = (f"[0:v]{vchain}[v];{achain}aresample=48000:async=1:first_pts=0,"
+                    f"asetpts=PTS-STARTPTS{adel}[a]")
         maps = ["-map", "[v]", "-map", "[a]"]
     else:
         fcomplex = f"[0:v]{vchain}[v]"
@@ -2709,8 +2718,28 @@ def clean_trim(start, end, duration):
 # ==========================================================================
 
 AUDIO_RATE = 48000
+# v2.3.12: 오디오 딜레이 수동 보정(±ms)·립싱크 계측
+AUDIO_DELAY_LIMIT_MS = 200      # 설정 audio_delay_ms 허용 범위 (-200 ~ +200)
+AUDIO_BYTES_PER_SAMPLE = 4      # 스테레오 s16le = 샘플당 4바이트
+_LIVE_AUDIO_DELAY_MS = 0        # load_settings()/save_settings()가 갱신하는 현재 설정값
 # 하이퍼덱 1은 PC로 복사하지 않고 2번 SDI 입력(덱링크)을 그대로 받아 쓴다.
 LIVE_SOURCES = ("hyperdeck1",)
+
+
+def clamp_audio_delay_ms(value):
+    """오디오 딜레이(ms)를 -200..+200 정수로 맞춘다. 숫자가 아니면 0."""
+    try:
+        ms = float(value)
+    except (TypeError, ValueError):
+        return 0
+    if ms != ms or ms in (float("inf"), float("-inf")):
+        return 0
+    return max(-AUDIO_DELAY_LIMIT_MS, min(AUDIO_DELAY_LIMIT_MS, int(round(ms))))
+
+
+def current_audio_delay_ms():
+    """지금 적용할 오디오 딜레이(ms) 설정값."""
+    return _LIVE_AUDIO_DELAY_MS
 
 
 def is_live_item(item):
@@ -3046,11 +3075,24 @@ class RawDecoder:
         self._run = False
         self._threads = []
         self.started_at = 0.0
+        # v2.3.12: 립싱크 계측(늦게 도착해 무음으로 때운 양·버려진 양)과
+        # 오디오 딜레이(±ms) 보정 상태. 0ms면 모두 0이라 예전과 똑같이 동작한다.
+        self._audio_late = 0
+        self._audio_dropped_bytes = 0
+        self._audio_delay_ms = 0
+        self._audio_delay_prime = 0      # 양수 딜레이: 앞에 채워 넣을 무음(남은 바이트)
+        self._audio_delay_skip = 0       # 음수 딜레이: 앞에서 버릴 바이트(남은 바이트)
+        self._audio_delay_ready = False
+        self._sync_audio_delay_locked()
 
     def video_filter(self):
         std = self.std
         info = self.info or {}
-        parts = []
+        # v2.3.12: 영상에도 첫 프레임 PTS를 0으로 맞추는 setpts=PTS-STARTPTS를
+        # 넣는다(오디오의 asetpts=PTS-STARTPTS와 짝). 첫 프레임 시작 시각이 0이
+        # 아닌 클립에서 남던 초기 A/V 오프셋을 없앤다. 필드 변환(yadif·setfield·
+        # fieldorder)보다 앞에 둬 필드 순서·줄바꿈에는 영향을 주지 않는다.
+        parts = ["setpts=PTS-STARTPTS"]
         if self.deinterlace:
             parts.append("yadif=0:-1:0")
         elif is_interlaced_passthrough(std, info):
@@ -3160,7 +3202,7 @@ class RawDecoder:
                             time.sleep(0.005)
                     first = False
                 with self.cond:
-                    while len(self.frames) >= self.buffer_max and self._run:
+                    while len(self.frames) >= self._frame_capacity() and self._run:
                         self.cond.wait(0.2)
                     self.frames.append(buf)
                     self.cond.notify_all()
@@ -3189,8 +3231,11 @@ class RawDecoder:
                     break
                 with self.cond:
                     self.audio_buf += data
-                    if len(self.audio_buf) > limit:
-                        del self.audio_buf[:len(self.audio_buf) - limit]
+                    overflow = len(self.audio_buf) - limit
+                    if overflow > 0:
+                        del self.audio_buf[:overflow]
+                        # v2.3.12: 밀려서 버린 소리 양을 누적한다(소리가 앞서가는 정도 계측)
+                        self._audio_dropped_bytes += overflow
                     self.cond.notify_all()
         except Exception:
             pass
@@ -3233,6 +3278,72 @@ class RawDecoder:
                 return frame
         return None
 
+    # --- 오디오 딜레이 보정·계측 (v2.3.12) --------------------------------
+    def _sync_audio_delay_locked(self):
+        """설정의 오디오 딜레이(ms)를 디코더 상태로 반영한다(self.cond 안에서).
+
+        0ms면 상태가 모두 0이라 소리 바이트가 예전과 똑같다.
+        양수: 스트림 앞에 그만큼 무음을 채워 소리를 늦춘다(지연).
+        음수: 스트림 앞에서 그만큼 버려 소리를 앞당긴다.
+        """
+        target = clamp_audio_delay_ms(current_audio_delay_ms())
+        ready = getattr(self, "_audio_delay_ready", False)
+        cur = getattr(self, "_audio_delay_ms", 0)
+        if ready and target == cur:
+            return
+        changed = ready and target != cur
+        self._audio_delay_ms = target
+        self._audio_delay_ready = True
+        # 48kHz s16 스테레오: 1ms = 48샘플 = 192바이트
+        nbytes = abs(target) * AUDIO_RATE * AUDIO_BYTES_PER_SAMPLE // 1000
+        self._audio_delay_prime = nbytes if target > 0 else 0
+        self._audio_delay_skip = nbytes if target < 0 else 0
+        if changed or not ready:
+            # 처음 맞출 때(또는 재생 도중 값을 바꿨을 때) 예전 오차 보정분은 버린다.
+            self._audio_late = 0
+
+    def _frame_capacity(self):
+        """프레임 버퍼 한도. 음수 딜레이(소리 앞당김)일 때만 큼직하게 늘린다.
+
+        소리를 앞당기려면 그 뒤의 소리가 벌써 디코딩돼 audio_buf에 있어야
+        하는데, ffmpeg는 영상 파이프(프레임 큐)가 차면 멈춘다. 그래서 음수
+        딜레이일 때만 |ms|만큼의 프레임 + 1을 더 읽게 둔다. 0·양수는 기존
+        buffer_max 그대로다.
+        """
+        if self._audio_delay_ms >= 0:
+            return self.buffer_max
+        try:
+            num, den = self.std["num"], self.std["den"]
+            extra = (abs(self._audio_delay_ms) * num + 1000 * den - 1) // (1000 * den) + 1
+        except (KeyError, TypeError, ZeroDivisionError):
+            return self.buffer_max
+        return self.buffer_max + int(extra)
+
+    def audio_stats(self):
+        """립싱크 계측값(오디오 지연 보정·밀림·드롭).
+
+        av_offset_ms 부호: + = 오디오가 영상보다 늦음(뒤처짐), − = 빠름(앞섬).
+          = audio_late_ms(무음으로 때운 만큼 늦음)
+            − audio_dropped_ms(밀려 버린 만큼 빠름) + audio_delay_ms(수동 보정)
+        """
+        with self.cond:
+            late_bytes = int(getattr(self, "_audio_late", 0))
+            dropped_bytes = int(getattr(self, "_audio_dropped_bytes", 0))
+            delay_ms = int(getattr(self, "_audio_delay_ms", 0))
+            buffered = len(self.audio_buf)
+            queued = len(self.frames)
+        bpm = AUDIO_RATE * AUDIO_BYTES_PER_SAMPLE / 1000.0   # 192바이트/ms
+        late_ms = round(late_bytes / bpm, 1)
+        dropped_ms = round(dropped_bytes / bpm, 1)
+        return {"audio_delay_ms": delay_ms,
+                "audio_late_bytes": late_bytes,
+                "audio_late_ms": late_ms,
+                "audio_dropped_bytes": dropped_bytes,
+                "audio_dropped_ms": dropped_ms,
+                "av_offset_ms": round(late_ms - dropped_ms + delay_ms, 1),
+                "audio_buffered_ms": round(buffered / bpm, 1),
+                "frames_queued": queued}
+
     def take_audio(self, samples, timeout=0.025):
         """프레임에 맞는 소리를 꺼낸다. 모자라면 잠깐 기다린다.
 
@@ -3243,27 +3354,47 @@ class RawDecoder:
         need = samples * 4               # 스테레오 s16 = 4바이트/샘플
         deadline = time.monotonic() + max(0.0, timeout)
         with self.cond:
+            # v2.3.12: 오디오 딜레이(±ms) 반영. 0ms면 prime·skip이 늘 0이라
+            # 아래 계산은 예전(need를 그대로 꺼냄)과 바이트까지 같다.
+            self._sync_audio_delay_locked()
+            prime = min(self._audio_delay_prime, need)
+            self._audio_delay_prime -= prime
+            real_need = need - prime
+            skip = self._audio_delay_skip
             # 앞서 무음으로 때운 분량이 뒤늦게 도착했으면 버려 화면과 다시 맞춘다
-            late = min(getattr(self, "_audio_late", 0), len(self.audio_buf))
+            late = min(self._audio_late, len(self.audio_buf))
             if late:
                 del self.audio_buf[:late]
                 self._audio_late -= late
-            while len(self.audio_buf) < need and not self.eof and self._run:
-                left = deadline - time.monotonic()
-                if left <= 0:
-                    break
-                self.cond.wait(min(0.01, left))
-            data = bytes(self.audio_buf[:need])
-            del self.audio_buf[:need]
-        if len(data) < need:
-            if not self.eof:
-                self._audio_late = getattr(self, "_audio_late", 0) + need - len(data)
-            data += b"\x00" * (need - len(data))
+            if real_need > 0:
+                while (len(self.audio_buf) < skip + real_need and not self.eof
+                       and self._run):
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        break
+                    self.cond.wait(min(0.01, left))
+                if skip:
+                    cut = min(skip, len(self.audio_buf))
+                    del self.audio_buf[:cut]
+                    self._audio_delay_skip -= cut
+                    skip -= cut
+                data = bytes(self.audio_buf[:real_need])
+                del self.audio_buf[:real_need]
+                if len(data) < real_need:
+                    if not self.eof and not skip:
+                        # 아직 앞당김(skip)을 다 채우지 못한 구간은 보정하지 않는다
+                        self._audio_late += real_need - len(data)
+                    data += b"\x00" * (real_need - len(data))
+            else:
+                data = b""
+            if prime:
+                data = b"\x00" * prime + data
         return data
 
     def clear_audio(self):
         with self.cond:
             self.audio_buf = bytearray()
+            self._audio_late = 0
 
     def flush(self):
         """클립 전환 시 영상 큐·오디오 버퍼를 비운다 (이전 클립 잔류 방지)."""
@@ -3271,6 +3402,9 @@ class RawDecoder:
             self.frames.clear()
             self.audio_buf = bytearray()
             self._audio_late = 0
+            # 새 스트림의 시작이므로 딜레이 보정(무음 채움/앞당김)을 다시 무장한다
+            self._audio_delay_ready = False
+            self._sync_audio_delay_locked()
             self.cond.notify_all()
 
     @property
@@ -3319,6 +3453,21 @@ def clip_decoder_args(path, start=0.0, end=None):
         args += ["-t", f"{max(0.04, end - start):.3f}"]
     args += ["-i", str(path)]
     return args
+
+
+def _decoder_audio_stats(dec=None):
+    """디코더의 립싱크 계측값. 디코더가 없거나 계측이 안 되면 0으로 채운다."""
+    if dec is not None:
+        fn = getattr(dec, "audio_stats", None)
+        if callable(fn):
+            try:
+                return fn()
+            except Exception:
+                pass
+    return {"audio_delay_ms": clamp_audio_delay_ms(current_audio_delay_ms()),
+            "audio_late_bytes": 0, "audio_late_ms": 0.0,
+            "audio_dropped_bytes": 0, "audio_dropped_ms": 0.0,
+            "av_offset_ms": 0.0, "audio_buffered_ms": 0.0, "frames_queued": 0}
 
 
 class ProgramPlayer:
@@ -3474,6 +3623,9 @@ class ProgramPlayer:
                 total = self.item_frames(item) * std["den"] / std["num"]
                 remain = max(0.0, total - self.position * std["den"] / std["num"])
             out_st = PROGRAM_OUT.status()
+            # v2.3.12: 립싱크 계측값(현재 PGM 디코더 기준). 고정 오프셋과 전환 직후
+            # 밀림을 구분하는 데 쓴다. av_offset_ms +=오디오가 늦음, −=빠름.
+            lipsync = _decoder_audio_stats(self.decoders.get(self.active))
             result = {
                 "mode": self.mode,
                 "play_mode": play_mode,
@@ -3528,6 +3680,12 @@ class ProgramPlayer:
                 "pgm_peak": round(self.pgm_peak, 4),
                 "pgm_peak_db": list(self.pgm_peak_db),
                 "rec_peak_db": list(self.rec_peak_db),
+                # v2.3.12 립싱크 계측 (상세는 lipsync, 자주 보는 값은 맨 위 필드로)
+                "av_offset_ms": lipsync["av_offset_ms"],
+                "audio_late_ms": lipsync["audio_late_ms"],
+                "audio_dropped_bytes": lipsync["audio_dropped_bytes"],
+                "audio_delay_ms": lipsync["audio_delay_ms"],
+                "lipsync": lipsync,
                 "manual_hold": self._manual_hold_enabled(),
                 "hold_pending": self.hold_pending,
                 "hold_pending_name": (self.items[self.hold_pending].get("name", "")
@@ -8521,6 +8679,8 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path == "/api/settings":
             d = self._body_json()
             allowed = {k: d[k] for k in DEFAULT_SETTINGS if k in d}
+            if "audio_delay_ms" in allowed:
+                allowed["audio_delay_ms"] = clamp_audio_delay_ms(allowed["audio_delay_ms"])
             if "ffmpeg_path" in allowed:
                 path = str(allowed["ffmpeg_path"] or "").strip()
                 if path and not Path(path).expanduser().exists():
@@ -8928,6 +9088,8 @@ def _program_media_status():
             except Exception:
                 decoders_alive[slot] = False
         item = p.current_item()
+        lipsync = _decoder_audio_stats(
+            decs.get(getattr(p, "active", "A")) if isinstance(decs, dict) else None)
         return {
             "source": "ProgramPlayer",
             "mode": p.mode,
@@ -8940,6 +9102,11 @@ def _program_media_status():
             "frames_out": int(getattr(p, "frames_out", 0) or 0),
             "dropped": int(getattr(p, "dropped", 0) or 0),
             "audio_rate": AUDIO_RATE,
+            "av_offset_ms": lipsync["av_offset_ms"],
+            "audio_late_ms": lipsync["audio_late_ms"],
+            "audio_dropped_bytes": lipsync["audio_dropped_bytes"],
+            "audio_delay_ms": lipsync["audio_delay_ms"],
+            "lipsync": lipsync,
             "ffmpeg": {"ok": bool(ff.get("ok")),
                         "path": ff.get("path", ""),
                         "message": ff.get("message", "")},
@@ -9489,6 +9656,8 @@ DEFAULT_SETTINGS = {
     "gpu": "auto",            # auto / nvenc / qsv / videotoolbox / cpu
     # 1번 SDI 프로그램 출력의 방송 표준 (필드 규격·프레임레이트)
     "audio_tracks": "auto",   # auto(모노 1·2를 L/R) / mono12 / downmix
+    # v2.3.12: 오디오 딜레이 수동 보정(ms, -200~+200). +는 소리를 늦추고 −는 앞당김
+    "audio_delay_ms": 0,
     "ffmpeg_path": "",        # 덱링크용으로 직접 빌드한 ffmpeg 경로 (폴더 또는 exe)
     "program_standard": "1080i59.94",
     "program_loop": "off",    # off / all / one
@@ -9602,17 +9771,26 @@ def _sync_port_legacy(settings):
 
 
 def load_settings():
+    global _LIVE_AUDIO_DELAY_MS
     try:
         s = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
-        return _sync_port_legacy({**DEFAULT_SETTINGS, **s})
+        merged = _sync_port_legacy({**DEFAULT_SETTINGS, **s})
     except Exception:
-        return _sync_port_legacy(dict(DEFAULT_SETTINGS))
+        merged = _sync_port_legacy(dict(DEFAULT_SETTINGS))
+    merged["audio_delay_ms"] = clamp_audio_delay_ms(merged.get("audio_delay_ms", 0))
+    _LIVE_AUDIO_DELAY_MS = merged["audio_delay_ms"]
+    return merged
 
 
 def save_settings(s):
+    global _LIVE_AUDIO_DELAY_MS
+    s = dict(s or {})
+    if "audio_delay_ms" in s:
+        s["audio_delay_ms"] = clamp_audio_delay_ms(s["audio_delay_ms"])
     merged = _sync_port_legacy({**load_settings(), **s})
     SETTINGS_FILE.write_text(json.dumps(merged, ensure_ascii=False, indent=2),
                              encoding="utf-8")
+    _LIVE_AUDIO_DELAY_MS = clamp_audio_delay_ms(merged.get("audio_delay_ms", 0))
     return merged
 
 
