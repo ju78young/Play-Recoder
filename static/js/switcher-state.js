@@ -1,5 +1,5 @@
 /*!
- * Play-Recoder — switcher-state.js (v2.4.0)
+ * Play-Recoder — switcher-state.js (v2.4.0 · v2.4.1 유지)
  *
  * 2 × 2 스위처 상태 머신 — 규칙의 단일 원천(single source of truth).
  * DOM·브라우저 API를 전혀 쓰지 않는 순수 함수만 담는다 (단독 단위 시험 가능).

@@ -472,11 +472,11 @@ def test_sticky_header_quit_and_installed_updater_regressions():
 # --- 7) 버전 통일 ---------------------------------------------------------------
 
 def test_version_2_4_0_unified():
-    assert server.APP_VERSION == "2.4.0"
+    assert server.APP_VERSION == "2.4.1"
     root = Path(server.BASE)
     for rel in ("app/application.py", "app/bootstrap.py",
                 "installer/Play-Recoder.iss", "README.md"):
-        assert "2.4.0" in (root / rel).read_text(encoding="utf-8"), rel
-    assert 'PLAYRECODER_VERSION", "2.4.0"' in (root / "server.py").read_text(encoding="utf-8")
-    assert "2.4.0" in _index_only()
-    assert "2.4.0" in _js("switcher-state.js")
+        assert "2.4.1" in (root / rel).read_text(encoding="utf-8"), rel
+    assert 'PLAYRECODER_VERSION", "2.4.1"' in (root / "server.py").read_text(encoding="utf-8")
+    assert "2.4.1" in _index_only()
+    assert "2.4.1" in _js("switcher-state.js")

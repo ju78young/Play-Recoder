@@ -7,6 +7,13 @@ VCR 개념의 동영상 플레이리스트 플레이어 + 덱링크 녹화 프�
 
 ## 기능
 
+### v2.4.1 — 실장비 자원 잠금 실경로 연결 · HyperDeck 장치 레지스트리 · 포트 역할 단일 원천
+- **실장비 자원 잠금(HardwareLockManager)을 실제 송출·재생·녹화 경로에 연결**: `app/core/hardware_lock.py` 의 `HardwareLockManager`(배타 잠금 · 임대 lease TTL · 우선순위 보호 · `lease_id` 토큰 해제)를 `BroadcastApplication` 과 `server.py` 의 PGM/PVW/패스스루/모니터 출력, HyperDeck 재생·녹화 경로가 함께 씁니다. 하나의 실장비(입력·출력 포트)에는 하나의 소유자만 있고, 다른 소유자가 쓰는 중이면 fail-closed(`RESOURCE_LOCKED`)로 열지 않습니다. 정지·오류 정리 때는 잡아 둔 잠금만 토큰으로 풀어 데드락·남의 잠금 해제를 막습니다.
+- **HyperDeck 장치 레지스트리**: `DeviceManager.register_device` 로 HyperDeck(TCP 9993)을 DeckLink 와 같은 통합 장치 레지스트리에 등록하고, 레지스트리 항목에 현재 소유자·임대 상태를 함께 표시합니다. `GET /api/os/status` 응답에 `locks`(자원 잠금 스냅샷)와 `device_registry` 가 추가됩니다.
+- **포트 역할 단일 원천**: DeckLink Duo 2 기본 포트 역할(`DEFAULT_PORT_ROLES`: 1 `pgm_out` / 2 `rec_in` / 3 `passthrough_out` / 4 `none`)을 `app/output/device_manager.py` 에서만 정의하고, `server.py` 의 기본 설정·`normalize_decklink_ports` 도 같은 상수를 씁니다(설정에서 지정한 배정은 예전처럼 자유롭게 바뀝니다).
+- **통합 시험**: `tests/integration/test_resource_lock_wiring.py` — 가짜 TCP HyperDeck·널 출력·가짜 시계로 잠금 충돌·동시성·임대 만료·토큰 불일치를 검증합니다.
+- 유지: v2.4.0 화면(2×2 상태 머신 · `static/js` 모듈 · 무블랙 · 레벨미터 · 송출 중 음소거)은 변경 없습니다.
+
 ### v2.4.0 — 구조 분리 · 2×2 상태 머신 재설계
 - **2×2 규칙이 단일 원천**: `static/js/switcher-state.js`(순수 함수 · DOM 없음). 핵심은 딱 재생 모드 2가지 × 스탠바이(덱링크 출력) ON/OFF 4칸입니다.
   - **전체 홀드(Hold ON)**: 현재 클립 재생 중 **Space(TAKE)** 또는 클립 자동 종료 → 다음 클립이 **PGM 첫 화면에서 스탠바이(정지)** (자동 재생 금지). 그 정지 상태에서 다시 **Space** → 그 클립 재생 시작 + 그다음 클립이 PVW에 자동 스탠바이. 반복.
