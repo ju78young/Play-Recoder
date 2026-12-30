@@ -12,6 +12,7 @@ Phase 3 추가:
 Phase 6 예정 골격(주석만): ``recovery_manager.py``.
 """
 from .event_bus import EventBus
+from .hardware_lock import HardwareLockManager
 from .output_ownership import OutputOwnership, OutputChannel
 from .resource_manager import ResourceManager, ResourceThresholds
 from .scheduler import Scheduler, ScheduledTask
@@ -34,4 +35,5 @@ __all__ = [
     "ResourceThresholds",
     "Scheduler",
     "ScheduledTask",
+    "HardwareLockManager",
 ]

@@ -32,6 +32,20 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from app.bootstrap import init_application as _init_broadcast_os
+# v2.4.1: 실장비 자원 잠금·임대(우선순위 보호) + 포트 역할 단일 원천
+from app.core.hardware_lock import (
+    LEASE_MISMATCH,
+    PRIORITY_MONITORING,
+    PRIORITY_PGM,
+    PRIORITY_PREVIEW,
+    PRIORITY_RECORD,
+    RESOURCE_LOCKED,
+)
+from app.output.device_manager import (
+    DEFAULT_PORT_ROLES as _DECKLINK_DEFAULT_PORT_ROLES,
+    PORT_ROLES as _DECKLINK_PORT_ROLES,
+    ROLE_ALIASES as _DECKLINK_ROLE_ALIASES,
+)
 
 if getattr(sys, "frozen", False):
     BASE = Path(sys.executable).resolve().parent
@@ -990,6 +1004,10 @@ def decklink_devices_detail(force=False):
         else:
             note = "덱링크 장치가 보이지 않습니다. 카드와 드라이버(Desktop Video)를 확인하세요."
     cache.update(at=now, ffmpeg=FFMPEG, detail=[dict(d) for d in detail], note=note)
+    try:
+        _sync_decklink_registry(detail)
+    except Exception:
+        pass
     return detail, note
 
 
@@ -1639,6 +1657,10 @@ class Recorder:
         self.device = ""
         self.source_kind = ""
         self.error = ""
+        # v2.4.1: 실장비 입력 잠금(녹화 중 같은 입력 포트를 다른 소유자가 못 열게)
+        self._lock_resource = ""
+        self._lock_lease = None
+        self.last_lock_conflict = None
         self.state = "idle"      # idle / starting / recording / saving
         self.stderr_tail = []
         self.exit_code = None
@@ -1695,7 +1717,47 @@ class Recorder:
                 "monitor_feed": bool(alive and self.monitor_feed),
                 "monitor_device": self.monitor_device if alive else "",
                 "monitor_error": self.monitor_error,
+                "lock": {"resource": getattr(self, "_lock_resource", ""),
+                         "lease_id": getattr(self, "_lock_lease", None),
+                         "owner": f"record_ch{self.channel}",
+                         "conflict": getattr(self, "last_lock_conflict", None)},
             }
+
+    def _acquire_hw_lock(self, device):
+        """DeckLink 입력 포트 잠금 획득 (실패 시 RESOURCE_LOCKED 충돌 dict)."""
+        self.last_lock_conflict = None
+        lm = _hardware_locks()
+        if lm is None:
+            return None
+        resource = _decklink_lock_resource("rec_in", device, "in")
+        res = lm.acquire(resource, f"record_ch{self.channel}",
+                         priority=PRIORITY_RECORD, ttl=None, engine="recording",
+                         meta={"role": "rec_in", "channel": self.channel,
+                               "device": str(device or "")})
+        if not res.get("ok"):
+            conflict = _lock_conflict_dict(res)
+            self.last_lock_conflict = conflict
+            return conflict
+        self._lock_resource = resource
+        self._lock_lease = res.get("lease_id")
+        return None
+
+    def _release_hw_lock(self, lease_id=None, reason="released"):
+        if lease_id is not None and lease_id != self._lock_lease:
+            return
+        token = self._lock_lease
+        resource = self._lock_resource
+        self._lock_resource = ""
+        self._lock_lease = None
+        if not resource or not token:
+            return
+        lm = _hardware_locks()
+        if lm is not None:
+            try:
+                lm.release(resource, owner=f"record_ch{self.channel}",
+                           lease_id=token, reason=reason)
+            except Exception:
+                pass
 
     def _set_alert(self, text):
         """화면에 띄우고 소리로 알릴 사유를 남긴다 (지우지 않고 번호만 올린다)."""
@@ -1806,6 +1868,7 @@ class Recorder:
                                "잠시 뒤 다시 눌러 주세요.")
             self.state = "starting"
             self.error = ""
+            self.last_lock_conflict = None
             self.stop_requested = False
             self.exit_code = None
             self.disk_warning = ""
@@ -1825,6 +1888,7 @@ class Recorder:
         except Exception as e:      # 어떤 이유로든 '시작 중'에 갇히지 않게
             with self.lock:
                 self.state = "idle"
+            self._release_hw_lock(reason="start_error")
             self._set_alert(f"채널 {self.channel} 녹화 시작 실패: {e}")
             return False, f"녹화 시작 실패: {e}"
 
@@ -1843,6 +1907,12 @@ class Recorder:
                         and st["recording"]:
                     return self._abort(
                         f"채널 {other.channel}이 같은 입력 포트로 녹화 중입니다: {device}")
+        # v2.4.1: 입력 포트 배타 잠금 — 다른 소유자(다른 채널·미리보기 등)가 쓰면 fail-closed
+        if source_kind == "decklink" and device:
+            conflict = self._acquire_hw_lock(device)
+            if conflict is not None:
+                return self._abort(conflict.get("message") or
+                                   f"RESOURCE_LOCKED: {device}")
         src, src_err = source_input_args(
             source_kind, device, source_url, self.channel, resolution)
         if src_err:
@@ -2029,6 +2099,7 @@ class Recorder:
             except OSError:
                 pass
         self._set_alert(message)
+        self._release_hw_lock(reason="abort")
         return False, message
 
     # --- 감시 --------------------------------------------------------------
@@ -2180,6 +2251,7 @@ class Recorder:
                 elif not ok:
                     self.error = message
             log_event(f"rec{self.channel}", "마무리: " + message)
+            self._release_hw_lock(reason="finalized")
             return ok, message
 
 
@@ -5386,13 +5458,27 @@ class ProgramOut:
     """
 
     def __init__(self, bus=None, label="PGM", port_key="port_pgm_out",
-                 silent=False):
+                 silent=False, owner=None):
         self.proc = None
         self.device = ""
         self.error = ""
         self.label = label          # PGM / PVW (화면·메시지에 쓰는 이름)
         self.port_key = port_key     # 설정 키 (port_pgm_out / port_pvw_out)
         self.silent = silent         # True면 소리를 무음으로 내보낸다 (PVW)
+        # v2.4.1: 실장비 자원 잠금( HardwareLockManager )·OutputOwnership 연결
+        self.role = "pvw_out" if str(label).upper() == "PVW" else "pgm_out"
+        self.direction = "out"
+        self.owner = (str(owner) if owner else
+                      ("preview" if self.role == "pvw_out" else "playout"))
+        self.priority = (PRIORITY_MONITORING if self.role == "pvw_out"
+                         else PRIORITY_PGM)
+        self.engine_id = ("preview_engine" if self.role == "pvw_out"
+                          else "playout")
+        self.lock_ttl = None        # 출력은 정지·오류 정리 때 토큰으로 해제
+        self._lock_resource = ""
+        self._lock_lease = None
+        self._owned_channels = []
+        self.last_lock_conflict = None
         self.bus = bus if bus is not None else PROGRAM.bus
         self.written = 0
         self._pair_state = {}
@@ -5463,8 +5549,65 @@ class ProgramOut:
             self._starting = True
             try:
                 return self._start(device, std)
+            except Exception as e:
+                # v2.4.1: 시작 중 예외가 나도 잡아 둔 자원 잠금을 반드시 풀어 데드락을 막는다
+                try:
+                    self.stop()
+                except Exception:
+                    pass
+                self.error = f"{self.label} SDI 출력 시작 오류: {e}"
+                return False, self.error
             finally:
                 self._starting = False
+
+    # --- v2.4.1 자원 잠금·소유권 --------------------------------------------
+    def _acquire_locks(self, device):
+        """실장비 자원 잠금 + PGM/PVW 채널 소유권을 함께 얻는다(fail-closed)."""
+        self.last_lock_conflict = None
+        lm = _hardware_locks()
+        if lm is not None:
+            resource = _decklink_lock_resource(self.role, device, self.direction)
+            res = lm.acquire(
+                resource, self.owner, priority=self.priority,
+                ttl=self.lock_ttl, engine=self.engine_id,
+                meta={"role": self.role, "device": str(device or ""),
+                      "label": self.label})
+            if not res.get("ok"):
+                conflict = _lock_conflict_dict(res)
+                self.last_lock_conflict = conflict
+                self._lock_resource = ""
+                self._lock_lease = None
+                return conflict
+            self._lock_resource = resource
+            self._lock_lease = res.get("lease_id")
+        conflict, newly = _acquire_ownership_channels(self.role, self.owner)
+        if conflict is not None:
+            # 채널 소유권을 못 얻으면 방금 얻은 실장비 잠금을 토큰으로 돌려준다
+            self._release_locks(reason="ownership_conflict")
+            self.last_lock_conflict = conflict
+            return conflict
+        self._owned_channels = list(newly)
+        return None
+
+    def _release_locks(self, lease_id=None, reason="stopped"):
+        """잡아 둔 잠금을 토큰 확인을 거쳐 해제한다(이미 풀렸으면 무해)."""
+        if lease_id is not None and lease_id != self._lock_lease:
+            return          # 이미 새 잠금으로 교체됨 — 남의 잠금은 건드리지 않는다
+        token = self._lock_lease
+        resource = self._lock_resource
+        if resource and token:
+            lm = _hardware_locks()
+            if lm is not None:
+                try:
+                    lm.release(resource, owner=self.owner, lease_id=token,
+                               reason=reason)
+                except Exception:
+                    pass
+        self._lock_resource = ""
+        self._lock_lease = None
+        channels = list(self._owned_channels)
+        self._owned_channels = []
+        _release_ownership_channels(channels, self.owner, reason=reason)
 
     def _clear_queues(self):
         # v2.3.6: 재시작 때 옛 영상·소리 조각이 큐에 남으면 개수가 서로
@@ -5489,9 +5632,15 @@ class ProgramOut:
             self.std = std
         else:
             self.std = program_standard()
+        # v2.4.1: ffmpeg를 열기 전에 실장비 배타 잠금 — 다른 소유자가 쓰는 중이면 fail-closed
+        conflict = self._acquire_locks(self.device)
+        if conflict is not None:
+            self.error = conflict.get("message") or f"{self.label} 자원이 사용 중입니다."
+            return False, self.error
         try:
             self._audio_srv, self.audio_port = _listen_local()
         except OSError as e:
+            self._release_locks(reason="start_error")
             self.error = f"{self.label} 소리 포트를 열 수 없습니다: {e}"
             return False, self.error
         cmd = self.build_cmd(self.device)
@@ -5501,6 +5650,7 @@ class ProgramOut:
                                     stderr=subprocess.PIPE)
         except Exception as e:
             self._close_socket()
+            self._release_locks(reason="start_error")
             self.error = f"ffmpeg 실행 실패: {e}"
             return False, self.error
         with self.lock:
@@ -5518,7 +5668,8 @@ class ProgramOut:
             self._run = True
         log_event("program", f"{self.label} 출력 시작: device={self.device} "
                              f"std={self.std.get('label')}")
-        threading.Thread(target=self._watch, args=(proc,), daemon=True).start()
+        threading.Thread(target=self._watch,
+                         args=(proc, self._lock_lease), daemon=True).start()
         threading.Thread(target=self._accept_audio, daemon=True).start()
         threading.Thread(target=self._audio_writer, daemon=True).start()
         self.feed_thread = threading.Thread(target=self._feed, daemon=True,
@@ -5540,7 +5691,7 @@ class ProgramOut:
         PROGRAM.start_clock()
         return True, f"{self.label} SDI 출력을 켰습니다 ({self.device})."
 
-    def _watch(self, proc):
+    def _watch(self, proc, lease_id=None):
         tail = []
         try:
             for line in proc.stderr:
@@ -5553,6 +5704,10 @@ class ProgramOut:
                     self.error = "\n".join(tail)
         except Exception:
             pass
+        finally:
+            # v2.4.1: 출력 프로세스가 스스로 끝났으면 그 프로세스가 잡았던 잠금만 푼다
+            if lease_id is not None and lease_id == self._lock_lease:
+                self._release_locks(lease_id=lease_id, reason="process_exited")
         if tail:
             log_event("program", "\n".join(tail[-3:]))
 
@@ -5752,6 +5907,10 @@ class ProgramOut:
                     "pair_overflow": int(getattr(self, "_pair_state", {})
                                          .get("pair_overflow", 0)),
                     "latency": dict(self._lat),
+                    "lock": {"resource": getattr(self, "_lock_resource", ""),
+                             "lease_id": getattr(self, "_lock_lease", None),
+                             "owner": getattr(self, "owner", ""),
+                             "conflict": getattr(self, "last_lock_conflict", None)},
                     "error": self.error,
                     "elapsed": (time.time() - self.started_at)
                     if self.proc is not None else 0}
@@ -5819,6 +5978,8 @@ class ProgramOut:
                         proc.wait(timeout=1.0)
                     except Exception:
                         pass
+            # v2.4.1: 출력이 완전히 멈춘 뒤에만 잡아 둔 자원 잠금을 토큰으로 해제한다
+            self._release_locks(reason="stopped")
             return True, f"{self.label} SDI 출력을 멈췄습니다."
 
 
@@ -6383,6 +6544,44 @@ class MonitorOut:
         self._ch_dec = {1: None, 2: None}
         self.frames = 0
         self.dropped = 0
+        # v2.4.1: 모니터 출력 포트 실장비 잠금
+        self._lock_resource = ""
+        self._lock_lease = None
+        self.last_lock_conflict = None
+
+    def _acquire_hw_lock(self, device):
+        self.last_lock_conflict = None
+        lm = _hardware_locks()
+        if lm is None:
+            return None
+        resource = _decklink_lock_resource("monitor_out", device, "out")
+        res = lm.acquire(resource, "monitor", priority=PRIORITY_MONITORING,
+                         ttl=None, engine="monitor",
+                         meta={"role": "monitor_out", "device": str(device or "")})
+        if not res.get("ok"):
+            conflict = _lock_conflict_dict(res)
+            self.last_lock_conflict = conflict
+            return conflict
+        self._lock_resource = resource
+        self._lock_lease = res.get("lease_id")
+        return None
+
+    def _release_hw_lock(self, lease_id=None, reason="stopped"):
+        if lease_id is not None and lease_id != self._lock_lease:
+            return
+        token = self._lock_lease
+        resource = self._lock_resource
+        self._lock_resource = ""
+        self._lock_lease = None
+        if not resource or not token:
+            return
+        lm = _hardware_locks()
+        if lm is not None:
+            try:
+                lm.release(resource, owner="monitor", lease_id=token,
+                           reason=reason)
+            except Exception:
+                pass
 
     def build_cmd(self, device):
         std = program_standard()
@@ -6425,9 +6624,15 @@ class MonitorOut:
             return True, f"모니터 출력 중입니다 ({self.source})."
         self.stop()
         self.device = device or "__test__"
+        # v2.4.1: 모니터 출력도 실장비 잠금을 먼저 얻는다 (PGM 잠금은 건드리지 않는다)
+        conflict = self._acquire_hw_lock(self.device)
+        if conflict is not None:
+            self.error = conflict.get("message") or "모니터 출력 자원이 사용 중입니다."
+            return False, self.error
         try:
             self._audio_srv, self.audio_port = _listen_local()
         except OSError as e:
+            self._release_hw_lock(reason="start_error")
             self.error = f"모니터 소리 포트를 열 수 없습니다: {e}"
             return False, self.error
         cmd = self.build_cmd(self.device)
@@ -6437,6 +6642,7 @@ class MonitorOut:
                                     stderr=subprocess.PIPE)
         except Exception as e:
             self._close_socket()
+            self._release_hw_lock(reason="start_error")
             self.error = f"ffmpeg 실행 실패: {e}"
             return False, self.error
         with self.lock:
@@ -6702,7 +6908,11 @@ class MonitorOut:
                     "selected": self.selected,
                     "device": self.device if running else "",
                     "frames": self.frames,
-                    "error": self.error}
+                    "error": self.error,
+                    "lock": {"resource": getattr(self, "_lock_resource", ""),
+                             "lease_id": getattr(self, "_lock_lease", None),
+                             "owner": "monitor",
+                             "conflict": getattr(self, "last_lock_conflict", None)}}
 
     def _close_socket(self):
         conns = list(self._audio_conns)
@@ -6736,6 +6946,7 @@ class MonitorOut:
                 except Exception:
                     pass
         self._stop_ch_decoders()
+        self._release_hw_lock(reason="stopped")
         return True, "모니터 출력을 멈췄습니다."
 
     # 예전 코드 호환 (녹화 탭의 모니터 자동 시작·전환)
@@ -6776,6 +6987,58 @@ class PassthroughOut:
         self.started_at = 0.0
         self.label = "패스스루"
         self.lock = threading.Lock()
+        # v2.4.1: 입력·출력 실장비 잠금 (자원 → lease_id)
+        self._lock_leases = {}
+        self.last_lock_conflict = None
+
+    def _acquire_hw_locks(self, input_device, output_device):
+        self.last_lock_conflict = None
+        lm = _hardware_locks()
+        if lm is None:
+            return None
+        resources = [
+            _decklink_lock_resource("passthrough_out", output_device, "out"),
+            _decklink_lock_resource("rec_in", input_device, "in"),
+        ]
+        res = lm.acquire_many(resources, "passthrough",
+                              priority=PRIORITY_MONITORING, ttl=None,
+                              engine="passthrough",
+                              meta={"role": "passthrough_out",
+                                    "input_device": str(input_device or ""),
+                                    "device": str(output_device or "")})
+        if not res.get("ok"):
+            conflict = _lock_conflict_dict(res)
+            self.last_lock_conflict = conflict
+            return conflict
+        self._lock_leases = {r: info.get("lease_id")
+                             for r, info in (res.get("leases") or {}).items()}
+        return None
+
+    def _release_hw_locks(self, reason="stopped", leases=None):
+        current = dict(self._lock_leases)
+        if leases is None:
+            targets = current
+            self._lock_leases = {}
+        else:
+            targets = {}
+            for resource, lease_id in leases.items():
+                if current.get(resource) == lease_id:
+                    targets[resource] = lease_id
+                    current.pop(resource, None)
+            self._lock_leases = current
+        if not targets:
+            return
+        lm = _hardware_locks()
+        if lm is None:
+            return
+        for resource, lease_id in targets.items():
+            if not resource or not lease_id:
+                continue
+            try:
+                lm.release(resource, owner="passthrough", lease_id=lease_id,
+                           reason=reason)
+            except Exception:
+                pass
 
     @property
     def running(self):
@@ -6801,18 +7064,26 @@ class PassthroughOut:
         if self.running and self.input_device == input_device and self.device == output_device:
             return True, "패스스루 출력 중입니다."
         self.stop()
+        # v2.4.1: 입력 포트·출력 포트를 한 번에 잠근다 (하나라도 잡히면 안 열림)
+        conflict = self._acquire_hw_locks(input_device, output_device)
+        if conflict is not None:
+            self.error = conflict.get("message") or "패스스루 자원이 사용 중입니다."
+            return False, self.error
         try:
             proc = _popen_hidden(self.build_cmd(input_device, output_device),
                                     stdin=subprocess.DEVNULL,
                                     stdout=subprocess.DEVNULL,
                                     stderr=subprocess.PIPE)
         except Exception as e:
+            self._release_hw_locks(reason="start_error")
             self.error = f"패스스루 ffmpeg 실행 실패: {e}"
             return False, self.error
         with self.lock:
             self.proc, self.device, self.input_device, self.error = proc, output_device, input_device, ""
             self.started_at = time.time()
-        threading.Thread(target=self._watch, args=(proc,), daemon=True).start()
+        threading.Thread(target=self._watch,
+                         args=(proc, dict(self._lock_leases)),
+                         daemon=True).start()
         end = time.time() + 0.7
         while time.time() < end and proc.poll() is None:
             time.sleep(0.05)
@@ -6823,7 +7094,7 @@ class PassthroughOut:
             return False, self.error
         return True, "패스스루 출력도 켰습니다(하이퍼덱 입력 그대로)."
 
-    def _watch(self, proc):
+    def _watch(self, proc, leases=None):
         tail = []
         try:
             for line in proc.stderr:
@@ -6834,6 +7105,10 @@ class PassthroughOut:
                         self.error = "\n".join(tail)
         except Exception:
             pass
+        finally:
+            # 프로세스가 스스로 끝나면 그 출력이 잡았던 잠금만 푼다
+            if proc.poll() is not None:
+                self._release_hw_locks(reason="process_exited", leases=leases)
 
     def stop(self):
         with self.lock:
@@ -6844,6 +7119,7 @@ class PassthroughOut:
             except Exception:
                 try: proc.kill()
                 except Exception: pass
+        self._release_hw_locks(reason="stopped")
         return True, "패스스루 출력을 멈췄습니다."
 
     def status(self):
@@ -6857,6 +7133,9 @@ class PassthroughOut:
                 "auto_retry_paused": bool(self.auto_retry_paused),
                 "restarts": int(self.restarts),
                 "started_at": self.started_at,
+                "lock": {"resources": list(self._lock_leases.keys()),
+                         "owner": "passthrough",
+                         "conflict": self.last_lock_conflict},
                 "error": self.error}
 
 
@@ -8626,16 +8905,22 @@ class Handler(BaseHTTPRequestHandler):
                     # 같은 번호 하이퍼덱(CH1→하이퍼덱 1)도 같이 녹화
                     hd_ok, hd_msg = HYPERDECKS.record_together(ch)
             mon = MONITOR.status()
-            self._json({"ok": ok, "message": msg, "channel": ch,
-                        "outfile": rec.outfile if ok else "",
-                        "device": device,
-                        "port_warning": record_port_warning(device, st),
-                        "monitor_active": mon["running"],
-                        "monitor_channel": mon["channel"],
-                        "monitor_device": mon["device"],
-                        "monitor_error": "" if mon_ok else mon_msg,
-                        "hyperdeck_ok": hd_ok,
-                        "hyperdeck_message": hd_msg})
+            payload = {"ok": ok, "message": msg, "channel": ch,
+                       "outfile": rec.outfile if ok else "",
+                       "device": device,
+                       "port_warning": record_port_warning(device, st),
+                       "monitor_active": mon["running"],
+                       "monitor_channel": mon["channel"],
+                       "monitor_device": mon["device"],
+                       "monitor_error": "" if mon_ok else mon_msg,
+                       "hyperdeck_ok": hd_ok,
+                       "hyperdeck_message": hd_msg}
+            conflict = (None if ok else
+                        _lock_conflict_dict(getattr(rec, "last_lock_conflict", None)))
+            if conflict is not None:
+                self._json(_with_lock_conflict(payload, conflict), 409)
+            else:
+                self._json(payload)
         elif u.path == "/api/record/stop":
             d = self._body_json()
             ch = d.get("channel", 1)
@@ -8792,8 +9077,13 @@ class Handler(BaseHTTPRequestHandler):
                 OUTPUTTER.stop("monitor")
                 ok, msg = MONITOR.start(
                     ch, load_settings().get("port_monitor_out", ""))
-            self._json({"ok": ok, "message": msg,
-                        "monitor": MONITOR.status()})
+            mon_conflict = (None if ok else
+                            _lock_conflict_dict(getattr(MONITOR, "last_lock_conflict", None)))
+            mon_payload = {"ok": ok, "message": msg, "monitor": MONITOR.status()}
+            if mon_conflict is not None:
+                self._json(_with_lock_conflict(mon_payload, mon_conflict), 409)
+            else:
+                self._json(mon_payload)
         elif u.path == "/api/output/start":
             d = self._body_json()
             settings = load_settings()
@@ -8813,7 +9103,13 @@ class Handler(BaseHTTPRequestHandler):
                                     "소스 전환은 재생 탭에서 하세요."})
                         return
                     ok, msg = MONITOR.start(None, settings["port_monitor_out"])
-                    self._json({"ok": ok, "message": msg})
+                    mon_conflict = (None if ok else _lock_conflict_dict(
+                        getattr(MONITOR, "last_lock_conflict", None)))
+                    if mon_conflict is not None:
+                        self._json(_with_lock_conflict({"ok": ok, "message": msg},
+                                                       mon_conflict), 409)
+                    else:
+                        self._json({"ok": ok, "message": msg})
                     return
                 # v2.3.4: 출력별 독립 시작. kind=play/all은 옛 전체 켜기 호환.
                 starters = {"pgm": pgm_output_start, "pvw": pvw_output_start,
@@ -8824,8 +9120,20 @@ class Handler(BaseHTTPRequestHandler):
                     ok, msg = program_onair(True)
                 else:
                     ok, msg = False, "알 수 없는 출력 종류입니다."
-            self._json({"ok": ok, "message": msg,
-                        "broadcast": broadcast_state()})
+            conflict = None
+            if not ok:
+                target = {"pgm": PROGRAM_OUT, "pvw": PVW_OUT,
+                          "passthrough": PASSTHROUGH_OUT,
+                          "play": PROGRAM_OUT, "all": PROGRAM_OUT}.get(kind)
+                if target is not None:
+                    conflict = _lock_conflict_dict(
+                        getattr(target, "last_lock_conflict", None))
+            out_payload = {"ok": ok, "message": msg,
+                           "broadcast": broadcast_state()}
+            if conflict is not None:
+                self._json(_with_lock_conflict(out_payload, conflict), 409)
+            else:
+                self._json(out_payload)
         elif u.path == "/api/output/stop":
             d = self._body_json()
             kind = d.get("kind", "play")
@@ -8853,25 +9161,50 @@ class Handler(BaseHTTPRequestHandler):
                 return
             save_settings({f"hyperdeck{deck}_ip": ip})
             ok, msg = HYPERDECKS.connect(deck, ip)
+            _sync_hyperdeck_registry()
             self._json({"ok": ok, "message": msg, **HYPERDECKS.status()})
         elif u.path == "/api/hyperdeck/disconnect":
             d = self._body_json()
             ok, msg = HYPERDECKS.disconnect(d.get("deck", 1))
+            _sync_hyperdeck_registry()
             self._json({"ok": ok, "message": msg, **HYPERDECKS.status()})
         elif u.path == "/api/hyperdeck/command":
             d = self._body_json()
-            ok, msg = HYPERDECKS.command(d.get("deck", 1),
-                                         d.get("action", ""))
-            self._json({"ok": ok, "message": msg, **HYPERDECKS.status()})
+            deck_no = d.get("deck", 1)
+            ok, msg = HYPERDECKS.command(deck_no, d.get("action", ""))
+            conflict = (None if ok else _lock_conflict_dict(
+                HYPERDECKS.last_lock_conflict(deck_no)))
+            payload = {"ok": ok, "message": msg, **HYPERDECKS.status(),
+                       "confirmation": HYPERDECKS.confirmation(deck_no)}
+            if conflict is not None:
+                self._json(_with_lock_conflict(payload, conflict), 409)
+            else:
+                self._json(payload)
         elif u.path == "/api/hyperdeck/play-clip":
             d = self._body_json()
-            ok, msg = HYPERDECKS.play_clip(d.get("deck", 1), d.get("clip", ""))
-            self._json({"ok": ok, "message": msg, **HYPERDECKS.status()})
+            deck_no = d.get("deck", 1)
+            ok, msg = HYPERDECKS.play_clip(deck_no, d.get("clip", ""))
+            conflict = (None if ok else _lock_conflict_dict(
+                HYPERDECKS.last_lock_conflict(deck_no)))
+            payload = {"ok": ok, "message": msg, **HYPERDECKS.status(),
+                       "confirmation": HYPERDECKS.confirmation(deck_no)}
+            if conflict is not None:
+                self._json(_with_lock_conflict(payload, conflict), 409)
+            else:
+                self._json(payload)
         elif u.path == "/api/hyperdeck/cue-clip":
             d = self._body_json()
-            ok, msg = HYPERDECKS.cue_for_preview(d.get("deck", 1),
+            deck_no = d.get("deck", 1)
+            ok, msg = HYPERDECKS.cue_for_preview(deck_no,
                                                  d.get("clip", ""))
-            self._json({"ok": ok, "message": msg, **HYPERDECKS.status()})
+            conflict = (None if ok else _lock_conflict_dict(
+                HYPERDECKS.last_lock_conflict(deck_no)))
+            payload = {"ok": ok, "message": msg, **HYPERDECKS.status(),
+                       "confirmation": HYPERDECKS.confirmation(deck_no)}
+            if conflict is not None:
+                self._json(_with_lock_conflict(payload, conflict), 409)
+            else:
+                self._json(payload)
         elif u.path == "/api/hyperdeck/upload":
             d = self._body_json()
             ok, msg, job = HYPERDECKS.start_upload(
@@ -9043,7 +9376,278 @@ def broadcast_os():
             _attach_media_observer(_BROADCAST_OS)
         except Exception:
             pass
+        try:
+            _attach_hardware_wiring(_BROADCAST_OS)
+        except Exception:
+            pass
     return _BROADCAST_OS
+
+
+# --- Broadcast OS v2.4.1: 실경로 HardwareLockManager·장치 레지스트리 연결 ---
+# server.py 의 실제 출력·녹화·HyperDeck 명령 경로가 이 잠금을 먼저 얻는다.
+_DL_OWNERSHIP_CHANNELS = {
+    "pgm_out": (("pgm_video", "pgm_audio"), "playout"),
+    "pvw_out": (("pvw_video", "pvw_audio"), "preview_engine"),
+}
+
+
+def _hardware_locks():
+    """현재 Broadcast OS 앱의 HardwareLockManager (초기화 실패 시 None)."""
+    try:
+        app = broadcast_os()
+    except Exception:
+        app = None
+    return getattr(app, "hardware_locks", None) if app is not None else None
+
+
+def _output_ownership():
+    try:
+        app = broadcast_os()
+    except Exception:
+        app = None
+    return getattr(app, "output_ownership", None) if app is not None else None
+
+
+def _decklink_lock_resource(role, device, direction="out"):
+    """역할·장치 → 실장비 잠금 자원 ID.
+
+    실제 DeckLink/UltraStudio 장치는 물리 포트 자원 ``decklink.device:<장치>``.
+    UltraStudio 4K Mini 같은 풀듀플렉스 장치는 방향을 나눠 ``:out``/``:in``
+    으로 입력·출력 동시 사용을 허용한다. __test__·파일 출력은 역할 자원
+    ``decklink.role:<역할>`` 을 쓴다.
+    """
+    dev = str(device or "").strip()
+    if dev and dev != "__test__" and not dev.startswith("file:"):
+        if is_full_duplex_device(dev):
+            return f"decklink.device:{dev}:{direction}"
+        return f"decklink.device:{dev}"
+    return f"decklink.role:{role}"
+
+
+def _lock_conflict_dict(res):
+    """HardwareLockManager 실패 결과를 일관된 충돌 응답 dict 로 정리한다."""
+    if not isinstance(res, dict) or res.get("ok"):
+        return None
+    out = dict(res)
+    out.setdefault("code", RESOURCE_LOCKED)
+    if not out.get("message"):
+        out["message"] = (f"{out['code']}: {out.get('resource', '')} 자원을 "
+                          f"사용할 수 없습니다.")
+    return out
+
+
+def _with_lock_conflict(payload, conflict):
+    """응답에 RESOURCE_LOCKED 구조 필드를 붙인다(409 응답용)."""
+    conflict = _lock_conflict_dict(conflict)
+    if conflict is None:
+        return dict(payload)
+    out = dict(payload)
+    out["ok"] = False
+    out["code"] = conflict.get("code", RESOURCE_LOCKED)
+    out["owner"] = conflict.get("owner")
+    out["resource"] = conflict.get("resource")
+    out["reason"] = conflict.get("reason")
+    out["conflict"] = conflict
+    if not out.get("message"):
+        out["message"] = conflict.get("message", "")
+    return out
+
+
+def _acquire_ownership_channels(role, owner, item_id=""):
+    """OutputOwnership 의 PGM/PVW 채널 소유권을 1:1 로 함께 잡는다(fail-closed).
+
+    반환: ``(conflict_or_None, newly_acquired_channels)`` — 이미 같은 소유자
+    (PlayoutEngine 등)가 갖고 있던 채널은 새로 얻은 것이 아니므로 해제 대상에서 뺀다.
+    """
+    spec = _DL_OWNERSHIP_CHANNELS.get(role)
+    oo = _output_ownership()
+    if spec is None or oo is None:
+        return None, []
+    channels, engine = spec
+    newly = []
+    for ch in channels:
+        try:
+            res = oo.acquire(ch, owner, engine=engine, item_id=str(item_id or ""))
+        except Exception as exc:
+            res = {"ok": False, "reason": f"ownership_error: {exc}"}
+        if not res.get("ok") and res.get("reason") != "already_owner":
+            for done in newly:
+                try:
+                    oo.release(done, owner, reason="acquire_rollback")
+                except Exception:
+                    pass
+            cur = None
+            try:
+                cur = oo.owner(ch)
+            except Exception:
+                cur = None
+            return {
+                "ok": False, "code": RESOURCE_LOCKED,
+                "reason": str(res.get("reason") or "ownership_conflict"),
+                "resource": str(ch),
+                "owner": (cur or {}).get("consumer_id"),
+                "message": (f"RESOURCE_LOCKED: {ch} 출력 채널은 "
+                            f"{(cur or {}).get('consumer_id') or '다른 소유자'} "
+                            f"이(가) 사용 중입니다 "
+                            f"({res.get('reason', 'ownership_conflict')})."),
+                "conflict": True,
+            }, newly
+        if res.get("reason") == "acquired":
+            newly.append(ch)
+    return None, newly
+
+
+def _release_ownership_channels(channels, owner, reason="released"):
+    oo = _output_ownership()
+    if oo is None:
+        return
+    for ch in (channels or []):
+        try:
+            oo.release(ch, owner, reason=reason)
+        except Exception:
+            pass
+
+
+def _attach_hardware_wiring(app):
+    """Broadcast OS 앱의 DeviceManager 를 서버 실장비 목록·HyperDeck 레지스트리에 연결."""
+    dm = getattr(app, "device_manager", None)
+    if dm is not None and not getattr(dm, "_server_wired", False):
+        try:
+            dm.set_probes(probe=_cached_decklink_probe, gpu_probe=detect_gpu)
+            dm._server_wired = True
+        except Exception:
+            pass
+    _sync_hyperdeck_registry(app)
+
+
+def _cached_decklink_probe(force=False):
+    """서버 DeckLink 장치 캐시만 돌려준다 (상태 조회가 ffmpeg 를 새로 띄우지 않게)."""
+    if force:
+        detail, _note = decklink_devices_detail(force=True)
+        return detail
+    cache = _DECKLINK_DETAIL_CACHE
+    if cache.get("detail") is not None:
+        return [dict(d) for d in cache["detail"]]
+    return []
+
+
+def _hyperdeck_registry_entries():
+    entries = []
+    try:
+        settings = load_settings()
+    except Exception:
+        settings = {}
+    for idx, deck in sorted(getattr(HYPERDECKS, "decks", {}).items()):
+        try:
+            st = deck.status(refresh=False)
+        except Exception:
+            st = {"connected": False, "state": "연결 안 됨"}
+        ip_text = (getattr(deck, "ip_text", "") or
+                   str(settings.get(f"hyperdeck{idx}_ip", "") or ""))
+        host, port = parse_hyperdeck_host(ip_text)
+        connected = bool(st.get("connected"))
+        entries.append({
+            "device_id": f"hyperdeck:{idx}",
+            "device_type": "hyperdeck",
+            "name": f"HyperDeck {idx}",
+            "model": str(st.get("model") or getattr(deck, "model", "") or ""),
+            "host": host, "port": port,
+            "input_channels": 0, "output_channels": 1, "audio_channels": 2,
+            "capabilities": ["playback", "record"],
+            "resources": [f"hyperdeck:{idx}"],
+            "status": "online" if connected else "offline",
+            "device_status": ("connect" if connected else "offline"),
+            "connected": connected,
+            "current_mode": str(st.get("raw_status") or st.get("state") or ""),
+            "hardware_required": not connected,
+            "metadata": {
+                "state": st.get("state", ""),
+                "raw_status": st.get("raw_status", ""),
+                "timecode": st.get("timecode", ""),
+                "remaining": st.get("remaining"),
+                "slot_status": st.get("slot_status", ""),
+                "volume": st.get("volume", ""),
+                "video_format": st.get("video_format", ""),
+                "clip_name": st.get("clip_name", ""),
+                "error": st.get("error", ""),
+                "control_protocol": "tcp",
+                "last_command": dict(getattr(deck, "last_command", {}) or {}),
+            },
+        })
+    return entries
+
+
+def _sync_hyperdeck_registry(app=None):
+    app = app if app is not None else globals().get("_BROADCAST_OS")
+    if app is None:
+        return
+    dm = getattr(app, "device_manager", None)
+    if dm is None:
+        return
+    try:
+        for entry in _hyperdeck_registry_entries():
+            dm.register_device(entry)
+    except Exception:
+        pass
+
+
+def _sync_decklink_registry(detail=None):
+    """DeckLink 상세 목록을 이미 떠 있는 Broadcast OS 레지스트리에 반영한다."""
+    app = globals().get("_BROADCAST_OS")
+    if app is None:
+        return
+    dm = getattr(app, "device_manager", None)
+    if dm is None or detail is None:
+        return
+    try:
+        dm.sync_decklink_detail(detail)
+    except Exception:
+        pass
+
+
+def _hyperdeck_lock_owner(action):
+    if action == "record":
+        return "recording"
+    if action == "play":
+        return "playback"
+    return None
+
+
+_HD_EXPECTED_STATE = {"play": "play", "record": "record", "stop": "stopped"}
+
+
+def _hyperdeck_acquire(deck, owner, action, priority=None):
+    """HyperDeck 전송(재생/녹화) 잠금을 얻는다. 실패하면 충돌 dict."""
+    try:
+        resource = f"hyperdeck:{int(deck.index)}"
+    except Exception:
+        resource = f"hyperdeck:{deck.index}"
+    lm = _hardware_locks()
+    if lm is None:      # Broadcast OS 초기화 실패: 기존 동작 보존
+        return {"ok": True, "resource": resource, "lease_id": None,
+                "owner": owner, "reason": "no_lock_manager"}
+    if priority is None:
+        priority = PRIORITY_RECORD if action == "record" else PRIORITY_PGM
+    res = lm.acquire(resource, owner, priority=priority, ttl=None,
+                     engine="hyperdeck",
+                     meta={"action": action, "index": getattr(deck, "index", 0),
+                           "host": getattr(deck, "host", ""),
+                           "port": getattr(deck, "port", HYPERDECK_CONTROL_PORT)})
+    if res.get("ok"):
+        res["owner"] = owner
+        return res
+    return _lock_conflict_dict(res) or res
+
+
+def _hyperdeck_release(deck, owner=None, lease_id=None, reason="released"):
+    lm = _hardware_locks()
+    if lm is None:
+        return {"ok": True, "reason": "no_lock_manager"}
+    resource = f"hyperdeck:{getattr(deck, 'index', '')}"
+    try:
+        return lm.release(resource, owner=owner, lease_id=lease_id, reason=reason)
+    except Exception as exc:
+        return {"ok": False, "reason": str(exc)}
 
 
 # --- Broadcast OS Phase 3: 핵심 /api/program 명령 라우팅 어댑터 ---------
@@ -9221,12 +9825,18 @@ def _program_command(action, legacy):
 
 
 def broadcast_os_status():
-    """GET /api/os/status 응답: Core 상태·출력 소유권·자원 요약·최근 이벤트(읽기 전용)."""
+    """GET /api/os/status 응답: Core 상태·출력 소유권·자원 요약·잠금·장치 레지스트리·최근 이벤트."""
     try:
         app = broadcast_os()
         if app is None:
             return {"ok": False, "message": "Broadcast OS Core를 초기화하지 못했습니다.",
                     "error": _BROADCAST_OS_ERROR}
+        # v2.4.1: HyperDeck·DeckLink 장치 레지스트리를 최신으로 맞춘 뒤 읽기 전용 스냅샷
+        _sync_hyperdeck_registry(app)
+        try:
+            app.device_manager.discover()
+        except Exception:
+            pass
         snap = app.status_snapshot()
         return {"ok": True, **snap}
     except Exception as e:  # 방어용
@@ -9706,14 +10316,16 @@ DEFAULT_SETTINGS = {
     "drive_enabled": False,
     "rclone_remote": "gdrive:",   # rclone config로 사용자가 자기 계정 연결
     "drive_folder": "SDI녹화",
-    # 덱링크 포트 배정 (Duo 2 4포트 기준, v2.0.6)
-    #   기본값 1번 pgm_out / 2번 rec_in(하이퍼덱) / 3번 passthrough_out(from 2) / 4번 none
-    #   설정에서 포트마다 역할을 자유롭게 바꿀 수 있다 (예: 1 입력 2 출력 3 패스스루 4 none, 4번 패스스루도 가능)
+    # 덱링크 포트 배정 (Duo 2 4포트 기준, v2.0.6~ 기본값 · v2.4.1 단일 원천)
+    #   기본값은 app/output/device_manager.py 의 DEFAULT_PORT_ROLES 하나만 본다:
+    #   1 pgm_out / 2 rec_in(하이퍼덱) / 3 passthrough_out(from 2) / 4 none
+    #   설정에서 포트마다 역할을 자유롭게 바꿀 수 있다.
+    #   (v2.0.0 스위처 배치 1·2 입력 / 3 PGM / 4 PVW 도 설정으로 그대로 지정 가능)
     "decklink_ports": [
-        {"port": 1, "role": "pgm_out", "enabled": True, "device": ""},
-        {"port": 2, "role": "rec_in", "enabled": True, "source": "hyperdeck", "device": ""},
-        {"port": 3, "role": "passthrough_out", "enabled": True, "from_port": 2, "device": ""},
-        {"port": 4, "role": "none", "enabled": False, "device": ""},
+        {"port": 1, "role": _DECKLINK_DEFAULT_PORT_ROLES[1], "enabled": True, "device": ""},
+        {"port": 2, "role": _DECKLINK_DEFAULT_PORT_ROLES[2], "enabled": True, "source": "hyperdeck", "device": ""},
+        {"port": 3, "role": _DECKLINK_DEFAULT_PORT_ROLES[3], "enabled": True, "from_port": 2, "device": ""},
+        {"port": 4, "role": _DECKLINK_DEFAULT_PORT_ROLES[4], "enabled": False, "device": ""},
     ],
     "port_pgm_out": "",          # 1번 · PGM 출력
     "port_record_in2": "",       # 2번 · 하이퍼덱 입력 (녹화 CH2)
@@ -9767,9 +10379,8 @@ DEFAULT_SETTINGS = {
 }
 
 
-PORT_ROLES = ("pgm_out", "rec_in", "passthrough_out", "pvw_out", "monitor_out", "none")
-_PORT_ROLE_ALIASES = {"input": "rec_in", "output": "pgm_out", "passthrough": "passthrough_out",
-                      "spare": "none", "": "none"}
+PORT_ROLES = _DECKLINK_PORT_ROLES
+_PORT_ROLE_ALIASES = {**_DECKLINK_ROLE_ALIASES, "": "none"}
 _ROLE_LEGACY_KEY = {"pgm_out": "port_pgm_out", "rec_in": "port_record_in2",
                     "passthrough_out": "port_passthrough_out", "pvw_out": "port_pvw_out",
                     "monitor_out": "port_monitor_out", "none": "port_spare"}
@@ -9783,7 +10394,7 @@ def normalize_decklink_ports(settings):
         for e in raw:
             if isinstance(e, dict) and e.get("port") in (1, 2, 3, 4):
                 by_port[e["port"]] = e
-    defaults = {1: "pgm_out", 2: "rec_in", 3: "passthrough_out", 4: "none"}
+    defaults = _DECKLINK_DEFAULT_PORT_ROLES
     ports = []
     for num in (1, 2, 3, 4):
         e = dict(by_port.get(num) or {})
@@ -10264,8 +10875,12 @@ class HyperDeck:
         self.volume = ""
         self.video_format = ""
         self.clip_name = ""
-
-    # -- 연결 ------------------------------------------------------------
+        # v2.4.1: 전송 잠금·명령 확인 상태 (전송 vs 실제 장치 상태 구분)
+        self._lease_id = None
+        self._lease_owner = ""
+        self._lease_resource = f"hyperdeck:{index}"
+        self.last_command = {}
+        self.last_lock_conflict = None
     def _close_locked(self):
         for obj in (self.rfile, self.sock):
             try:
@@ -10311,11 +10926,47 @@ class HyperDeck:
                 return False, self.error
 
     def disconnect(self):
+        self._release_transport_lease_locked(reason="disconnect")
         with self.lock:
             self._close_locked()
             self.state = "연결 안 됨"
             self.error = ""
         return True, f"하이퍼덱 {self.index} 연결을 끊었습니다."
+
+    def _release_transport_lease_locked(self, reason="released"):
+        """이 덱이 들고 있는 전송 잠금을 저장된 토큰으로 반납한다(이미 풀렸으면 무해)."""
+        lease_id = self._lease_id
+        owner = self._lease_owner
+        self._lease_id = None
+        self._lease_owner = ""
+        if not lease_id:
+            return None
+        return _hyperdeck_release(self, owner=owner or None, lease_id=lease_id,
+                                  reason=reason)
+
+    def _confirm_state_locked(self, action):
+        raw = (self.raw_status or "").lower()
+        expected = _HD_EXPECTED_STATE.get(action, "")
+        if not expected:
+            return False
+        if action == "stop":
+            return raw in ("stopped", "preview", "jog")
+        return raw == expected
+
+    def _offline_command(self, action, owner):
+        self.state = "연결 안 됨"
+        self.error = "하이퍼덱이 연결되어 있지 않습니다. 먼저 연결하세요."
+        self.last_command = {
+            "action": action, "owner": str(owner or ""),
+            "command_sent": False, "acknowledged": False,
+            "state_confirmed": False, "offline": True,
+            "hardware_required": True, "reason": "offline", "code": "OFFLINE",
+            "expected_state": _HD_EXPECTED_STATE.get(action, ""),
+            "observed_state": self.raw_status or "",
+            "observed_label": self.state, "at": time.time(),
+        }
+        labels = {"record": "녹화", "play": "재생", "stop": "정지"}
+        return False, f"{labels[action]} 실패: {self.error}"
 
     # -- 프로토콜 ----------------------------------------------------------
     def _read_block_locked(self):
@@ -10345,13 +10996,40 @@ class HyperDeck:
             return code, title, fields, lines
         raise ConnectionError("하이퍼덱 응답을 받지 못했습니다.")
 
-    def command(self, action):
+    def command(self, action, owner=None):
         cmds = {"record": "record", "play": "play", "stop": "stop"}
         labels = {"record": "녹화", "play": "재생", "stop": "정지"}
         if action not in cmds:
             return False, "조작은 녹화/재생/정지 중 하나입니다."
+        self.last_lock_conflict = None
+        lock_owner = str(owner or _hyperdeck_lock_owner(action) or "operator")
+        if not self.connected or not self.sock:
+            return self._offline_command(action, lock_owner)
+        # v2.4.1: 재생/녹화는 배타 전송 잠금을 먼저 얻는다(fail-closed)
+        if action in ("play", "record"):
+            res = _hyperdeck_acquire(self, lock_owner, action)
+            if not res.get("ok"):
+                self.last_lock_conflict = res
+                self.last_command = {
+                    "action": action, "owner": lock_owner,
+                    "command_sent": False, "acknowledged": False,
+                    "state_confirmed": False, "code": res.get("code", RESOURCE_LOCKED),
+                    "reason": res.get("reason", "resource_locked"),
+                    "blocked_by": res.get("owner"),
+                    "resource": res.get("resource", self._lease_resource),
+                    "expected_state": _HD_EXPECTED_STATE.get(action, ""),
+                    "observed_state": self.raw_status or "",
+                    "observed_label": self.state,
+                    "message": res.get("message", ""), "at": time.time(),
+                }
+                return False, res.get("message") or f"RESOURCE_LOCKED: 하이퍼덱 {self.index}"
+            self._lease_id = res.get("lease_id")
+            self._lease_owner = lock_owner
+            self._lease_resource = res.get("resource", self._lease_resource)
         with self.lock:
+            sent = False
             try:
+                sent = True
                 code, title, _f, _l = self._command_locked(cmds[action])
                 if code == 111:
                     # 원격 제어가 꺼져 있으면 켜고 한 번 더 시도한다
@@ -10359,19 +11037,66 @@ class HyperDeck:
                     if hyperdeck_ok(c2) or c2 == 200:
                         code, title, _f, _l = self._command_locked(cmds[action])
                     else:
+                        if action in ("play", "record"):
+                            self._release_transport_lease_locked(reason="command_rejected")
+                        self.last_command = {
+                            "action": action, "owner": lock_owner,
+                            "command_sent": sent, "acknowledged": False,
+                            "state_confirmed": False, "ack_code": c2,
+                            "ack_title": t2, "expected_state": _HD_EXPECTED_STATE.get(action, ""),
+                            "observed_state": self.raw_status or "",
+                            "observed_label": self.state, "at": time.time(),
+                        }
                         return False, ("하이퍼덱의 원격 제어를 켤 수 없습니다 ("
                                        + hyperdeck_error_text(c2, t2) + "). "
                                        "덱 화면의 SETUP › Remote에서 켜 주세요.")
                 if not hyperdeck_ok(code):
+                    if action in ("play", "record"):
+                        self._release_transport_lease_locked(reason="command_rejected")
+                    self.last_command = {
+                        "action": action, "owner": lock_owner,
+                        "command_sent": sent, "acknowledged": False,
+                        "state_confirmed": False, "ack_code": code,
+                        "ack_title": title, "expected_state": _HD_EXPECTED_STATE.get(action, ""),
+                        "observed_state": self.raw_status or "",
+                        "observed_label": self.state, "at": time.time(),
+                    }
                     return False, (f"하이퍼덱이 {labels[action]} 명령을 거부했습니다. ("
                                    + hyperdeck_error_text(code, title) + ")")
                 time.sleep(0.2)
                 self._refresh_locked()
+                confirmed = self._confirm_state_locked(action)
+                self.last_command = {
+                    "action": action, "owner": lock_owner,
+                    "command_sent": True, "acknowledged": True,
+                    "state_confirmed": bool(confirmed),
+                    "ack_code": code, "ack_title": title,
+                    "expected_state": _HD_EXPECTED_STATE.get(action, ""),
+                    "observed_state": self.raw_status or "",
+                    "observed_label": self.state,
+                    "lease_id": self._lease_id,
+                    "resource": self._lease_resource,
+                    "at": time.time(),
+                }
+                if action == "stop":
+                    self._release_transport_lease_locked(reason="stopped")
                 return True, f"하이퍼덱 {self.index} {labels[action]}"
             except Exception as e:
                 self._close_locked()
                 self.state = "연결 안 됨"
                 self.error = str(e)
+                if action in ("play", "record"):
+                    self._release_transport_lease_locked(reason="command_error")
+                self.last_command = {
+                    "action": action, "owner": lock_owner,
+                    "command_sent": sent, "acknowledged": False,
+                    "state_confirmed": False,
+                    "offline": isinstance(e, ConnectionError) or not self.connected,
+                    "hardware_required": True, "error": str(e),
+                    "expected_state": _HD_EXPECTED_STATE.get(action, ""),
+                    "observed_state": self.raw_status or "",
+                    "observed_label": self.state, "at": time.time(),
+                }
                 return False, f"{labels[action]} 실패: {e}"
 
     def _refresh_locked(self):
@@ -10386,6 +11111,9 @@ class HyperDeck:
             self.timecode = (f.get("display timecode") or f.get("timecode")
                              or self.timecode)
             self.clip_name = f.get("clip name", self.clip_name)
+            # v2.4.1: 장치가 정지 상태로 확인되면 남아 있던 전송 잠금을 반납한다
+            if raw in ("stopped", "preview", "jog") and self._lease_id:
+                self._release_transport_lease_locked(reason="device_stopped")
         try:
             code, _t, f, _l = self._command_locked("slot info")
             if hyperdeck_ok(code):
@@ -10416,6 +11144,12 @@ class HyperDeck:
                 "slot_status": self.slot_status, "volume": self.volume,
                 "video_format": self.video_format,
                 "clip_name": self.clip_name, "error": self.error,
+                "owner": self._lease_owner or "",
+                "lease_id": self._lease_id,
+                "lease_resource": self._lease_resource,
+                "last_command": dict(self.last_command or {}),
+                "last_lock_conflict": (dict(self.last_lock_conflict)
+                                       if self.last_lock_conflict else None),
             }
 
 
@@ -10449,9 +11183,38 @@ class HyperDeckManager:
         deck = self._deck(index)
         return deck.disconnect() if deck else (False, "하이퍼덱은 1 또는 2입니다.")
 
-    def command(self, index, action):
+    def command(self, index, action, owner=None):
         deck = self._deck(index)
-        return deck.command(action) if deck else (False, "하이퍼덱은 1 또는 2입니다.")
+        if not deck:
+            return False, "하이퍼덱은 1 또는 2입니다."
+        return deck.command(action, owner=owner)
+
+    def confirmation(self, index):
+        """마지막 명령의 전송/확인 상태 (명령 전송 ↔ 장치 확인 상태 구분)."""
+        deck = self._deck(index)
+        return dict(deck.last_command or {}) if deck else {}
+
+    def last_lock_conflict(self, index):
+        deck = self._deck(index)
+        return (dict(deck.last_lock_conflict)
+                if deck is not None and deck.last_lock_conflict else None)
+
+    def _blocked_command(self, deck, action, owner, res):
+        deck.last_lock_conflict = res
+        deck.last_command = {
+            "action": action, "owner": owner,
+            "command_sent": False, "acknowledged": False,
+            "state_confirmed": False,
+            "code": res.get("code", RESOURCE_LOCKED),
+            "reason": res.get("reason", "resource_locked"),
+            "blocked_by": res.get("owner"),
+            "resource": res.get("resource", f"hyperdeck:{deck.index}"),
+            "expected_state": _HD_EXPECTED_STATE.get(action, ""),
+            "observed_state": deck.raw_status or "",
+            "observed_label": deck.state,
+            "message": res.get("message", ""), "at": time.time(),
+        }
+        return False, res.get("message") or f"RESOURCE_LOCKED: 하이퍼덱 {deck.index}"
 
     def _ensure_connected(self, index):
         """연결이 안 돼 있으면 저장된 IP로 붙어 본다. (덱, 오류문) 반환."""
@@ -10477,6 +11240,18 @@ class HyperDeckManager:
         deck, err = self._ensure_connected(index)
         if deck is None:
             return False, err
+        # v2.4.1: PVW 큐잉은 보조(미리보기) 잠금 — PGM 재생 중인 덱을 빼앗지 못한다
+        deck.last_lock_conflict = None
+        lock_owner = "preview_cue"
+        if not deck.connected or not deck.sock:
+            return deck._offline_command("play", lock_owner)
+        res = _hyperdeck_acquire(deck, lock_owner, "play",
+                                 priority=PRIORITY_MONITORING)
+        if not res.get("ok"):
+            return self._blocked_command(deck, "play", lock_owner, res)
+        deck._lease_id = res.get("lease_id")
+        deck._lease_owner = lock_owner
+        deck._lease_resource = res.get("resource", f"hyperdeck:{deck.index}")
         try:
             with deck.lock:
                 name = str(clip or "").strip()
@@ -10485,17 +11260,31 @@ class HyperDeckManager:
                            else f"goto: clip: {name}")
                     code, title, _f, _l = deck._command_locked(cmd)
                     if not hyperdeck_ok(code):
+                        deck._release_transport_lease_locked(reason="cue_failed")
                         return False, ("클립을 고르지 못했습니다 ("
                                        + hyperdeck_error_text(code, title) + ")")
                 code, title, _f, _l = deck._command_locked("play")
                 if not hyperdeck_ok(code):
+                    deck._release_transport_lease_locked(reason="cue_failed")
                     return False, ("재생 명령 실패 ("
                                    + hyperdeck_error_text(code, title) + ")")
                 time.sleep(0.4)      # 첫 프레임이 SDI로 나올 시간
                 deck._command_locked("stop")
                 deck._refresh_locked()
+                confirmed = deck._confirm_state_locked("stop")
+                deck.last_command = {
+                    "action": "cue", "owner": lock_owner,
+                    "command_sent": True, "acknowledged": True,
+                    "state_confirmed": bool(confirmed),
+                    "expected_state": "stopped",
+                    "observed_state": deck.raw_status or "",
+                    "observed_label": deck.state, "clip": str(clip or ""),
+                    "at": time.time(),
+                }
+                deck._release_transport_lease_locked(reason="cue_stopped")
             return True, f"하이퍼덱 {index} '{clip}' 첫 화면에서 대기"
         except Exception as e:
+            deck._release_transport_lease_locked(reason="cue_error")
             deck._close_locked()
             return False, f"하이퍼덱 큐잉 실패: {e}"
 
@@ -10511,24 +11300,49 @@ class HyperDeckManager:
         deck, err = self._ensure_connected(index)
         if deck is None:
             return False, err
+        deck.last_lock_conflict = None
+        lock_owner = "playback"
+        if not deck.connected or not deck.sock:
+            return deck._offline_command("play", lock_owner)
+        res = _hyperdeck_acquire(deck, lock_owner, "play", priority=PRIORITY_PGM)
+        if not res.get("ok"):
+            return self._blocked_command(deck, "play", lock_owner, res)
+        deck._lease_id = res.get("lease_id")
+        deck._lease_owner = lock_owner
+        deck._lease_resource = res.get("resource", f"hyperdeck:{deck.index}")
         try:
             with deck.lock:
                 name = str(clip or "").strip()
                 if not name:
+                    deck._release_transport_lease_locked(reason="play_clip_failed")
                     return False, "클립 이름이 없습니다."
                 cmd = (f"goto: clip id: {name}" if name.isdigit()
                        else f"goto: clip: {name}")
                 code, title, _f, _l = deck._command_locked(cmd)
                 if not hyperdeck_ok(code):
+                    deck._release_transport_lease_locked(reason="play_clip_failed")
                     return False, ("클립을 고르지 못했습니다 ("
                                    + hyperdeck_error_text(code, title) + ")")
                 code, title, _f, _l = deck._command_locked("play")
                 if not hyperdeck_ok(code):
+                    deck._release_transport_lease_locked(reason="play_clip_failed")
                     return False, ("재생 명령 실패 ("
                                    + hyperdeck_error_text(code, title) + ")")
                 deck._refresh_locked()
+                confirmed = deck._confirm_state_locked("play")
+                deck.last_command = {
+                    "action": "play", "owner": lock_owner,
+                    "command_sent": True, "acknowledged": True,
+                    "state_confirmed": bool(confirmed),
+                    "expected_state": "play",
+                    "observed_state": deck.raw_status or "",
+                    "observed_label": deck.state, "clip": str(clip or ""),
+                    "lease_id": deck._lease_id,
+                    "resource": deck._lease_resource, "at": time.time(),
+                }
             return True, f"하이퍼덱 {index} '{clip}' 재생"
         except Exception as e:
+            deck._release_transport_lease_locked(reason="play_clip_error")
             deck._close_locked()
             return False, f"하이퍼덱 재생 실패: {e}"
 

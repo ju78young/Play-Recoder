@@ -19,6 +19,7 @@ Timeline)을 추가로 조립한다. Phase 4 에서는 미디어 파이프라인
 from __future__ import annotations
 
 from .core.event_bus import EventBus
+from .core.hardware_lock import HardwareLockManager
 from .core.output_ownership import OutputOwnership
 from .core.resource_manager import ResourceManager
 from .core.scheduler import Scheduler
@@ -56,7 +57,7 @@ class BroadcastApplication:
                  transition_manager=None, timeline=None, playout_engine=None,
                  playout_adapter=None, media_pipeline=None,
                  device_manager=None, output_controller=None,
-                 preview_manager=None):
+                 preview_manager=None, hardware_locks=None):
         self.app_version = str(app_version)
         self.event_bus = event_bus if event_bus is not None else EventBus()
         self.state_manager = state_manager if state_manager is not None else StateManager(
@@ -103,6 +104,13 @@ class BroadcastApplication:
                                else MediaPipeline())
         self.device_manager = (device_manager if device_manager is not None
                                else DeviceManager(event_bus=self.event_bus))
+        # v2.4.1: 실장비 자원 잠금·임대 관리자 (server.py 실경로가 공유)
+        self.hardware_locks = (hardware_locks if hardware_locks is not None
+                               else HardwareLockManager(
+                                   event_bus=self.event_bus,
+                                   resource_manager=self.resource_manager,
+                                   output_ownership=self.output_ownership,
+                                   device_manager=self.device_manager))
         explicit_output = output_controller is not None
         if output_controller is None:
             # 기본 조립: 상태 노출용(PlayoutEngine 관문 아님) — 서버 동작 보존
@@ -262,6 +270,8 @@ class BroadcastApplication:
             "phase5": OUTPUT_PHASE,
             "state": self.state_manager.snapshot(),
             "ownership": self.output_ownership.snapshot(),
+            "locks": self.hardware_locks.snapshot(),
+            "device_registry": self.device_manager.registry(),
             "resources": resources,
             "playout": playout,
             "scheduler": scheduler,

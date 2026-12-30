@@ -5,9 +5,17 @@
 
 | 장치 | 역할 배정 규칙 |
 | --- | --- |
-| DeckLink Duo 2 (4포트, 이름 끝 ``(1)``~``(4)``) | 기본 1=``pgm_out``, 2=``rec_in``, 3=``passthrough_out``, 4=``none`` (설정에서 자유 변경) |
+| DeckLink Duo 2 (4포트, 이름 끝 ``(1)``~``(4)``) | 기본 1=``pgm_out``, 2=``rec_in``, 3=``passthrough_out``, 4=``none`` (v2.0.6~ 기본값, 설정에서 자유 변경) |
 | UltraStudio 4K Mini (1포트, 입·출력 동시 = full duplex) | ``pgm_out``·``rec_in`` 을 같은 장치로 자동 배정, 물리 PVW 없이 화면 PVW |
 | UltraStudio Mini Recorder / Mini Monitor | 입력 전용 → ``rec_in`` / 출력 전용 → ``pgm_out`` |
+| HyperDeck (TCP 9993) | :meth:`DeviceManager.register_device` 로 통합 장치 레지스트리에 등록(type=``hyperdeck``) |
+
+- 기본 포트 역할은 이 모듈의 :data:`DEFAULT_PORT_ROLES` 가 **단일 원천**이다.
+  ``server.py`` 의 ``DEFAULT_SETTINGS``·``normalize_decklink_ports`` 도 같은
+  상수를 쓰므로 두 곳의 기본값이 어긋나지 않는다.
+  (v2.0.0 스위처 개조 때의 ``1·2 입력 / 3 PGM / 4 PVW`` 배치는 
+  ``decklink_ports`` 설정으로 그대로 지정할 수 있으며, v2.0.6 부터의
+  기본값은 ``1 PGM / 2 하이퍼덱 입력 / 3 패스스루 / 4 예비`` 이다.)
 
 - 이 모듈은 장치를 **탐지·배정만** 한다. 실제 SDI 출력 시작·정지·복구·확인은
   :class:`~app.output.sdi_controller.SDIController` 가 맡는다.
@@ -30,12 +38,34 @@ HARDWARE_REQUIRED_MESSAGE = (
 )
 
 PORT_ROLES = ("pgm_out", "rec_in", "passthrough_out", "pvw_out", "monitor_out", "none")
-_OUTPUT_ROLES = frozenset({"pgm_out", "pvw_out", "passthrough_out", "monitor_out"})
+OUTPUT_ROLES = frozenset({"pgm_out", "pvw_out", "passthrough_out", "monitor_out"})
 _INPUT_ROLES = frozenset({"rec_in"})
-_ROLE_ALIASES = {"input": "rec_in", "output": "pgm_out", "passthrough": "passthrough_out",
-                 "spare": "none"}
-_DEFAULT_PORT_ROLES = {1: "pgm_out", 2: "rec_in", 3: "passthrough_out", 4: "none"}
+ROLE_ALIASES = {"input": "rec_in", "output": "pgm_out", "passthrough": "passthrough_out",
+                "spare": "none"}
+# v2.4.1: 기본 포트 역할의 단일 원천 (server.py 도 이 상수를 가져다 쓴다)
+DEFAULT_PORT_ROLES = {1: "pgm_out", 2: "rec_in", 3: "passthrough_out", 4: "none"}
+# 하위 호환(기존 이름)
+_OUTPUT_ROLES = OUTPUT_ROLES
+_ROLE_ALIASES = ROLE_ALIASES
+_DEFAULT_PORT_ROLES = DEFAULT_PORT_ROLES
 _ROMAN_NUMBERED = re.compile(r"\(\d+\)\s*$")
+
+
+def normalize_port_role(port, raw_role=""):
+    """포트(1~4)의 역할을 하나의 규칙으로 정규화한다.
+
+    빈 값이나 알 수 없는 역할은 :data:`DEFAULT_PORT_ROLES` 의 기본값으로 돌아간다.
+    """
+    try:
+        num = int(port)
+    except (TypeError, ValueError):
+        num = 0
+    default = DEFAULT_PORT_ROLES.get(num, "none")
+    role = str(raw_role or "").strip()
+    if not role:
+        return default
+    role = ROLE_ALIASES.get(role, role)
+    return role if role in PORT_ROLES else default
 
 
 def _result(ok, reason="", **extra):
@@ -120,13 +150,196 @@ class DeviceManager:
         self._discovered_at = None
         self._discovery_error = ""
         self._assignment = None
+        self._registry = {}          # v2.4.1: 통합 장치 레지스트리 (device_id -> record)
+        self._lock_manager = None    # v2.4.1: HardwareLockManager (소유자·임대 표시)
         self._counters = {
             "discover": 0,
             "hardware_required": 0,
             "assign": 0,
             "assign_blocked": 0,
             "discover_errors": 0,
+            "registry_register": 0,
+            "registry_unregister": 0,
         }
+
+    # ---- 통합 장치 레지스트리 (v2.4.1) -------------------------------------
+    def set_probes(self, probe=None, gpu_probe=None, audio_probe=None):
+        """탐지 프로브를 바꿔 끼운다(서버가 캐시된 DeckLink 목록을 넘길 때)."""
+        with self._lock:
+            if probe is not None:
+                self._probe = probe if callable(probe) else None
+            if gpu_probe is not None:
+                self._gpu_probe = gpu_probe if callable(gpu_probe) else None
+            if audio_probe is not None:
+                self._audio_probe = audio_probe if callable(audio_probe) else None
+            self._devices = None
+            self._assignment = None
+
+    def bind_lock_manager(self, lock_manager):
+        """HardwareLockManager 와 연결해 레지스트리에 현재 소유자·임대를 표시한다."""
+        with self._lock:
+            self._lock_manager = lock_manager
+
+    def _new_registry_record(self, device_id, device_type, **fields):
+        now = self.clock()
+        rec = {
+            "device_id": str(device_id),
+            "device_type": str(device_type),
+            "model": str(fields.get("model") or ""),
+            "name": str(fields.get("name") or device_id),
+            "input_channels": int(fields.get("input_channels") or 0),
+            "output_channels": int(fields.get("output_channels") or 0),
+            "audio_channels": int(fields.get("audio_channels") or 0),
+            "supported_formats": list(fields.get("supported_formats") or []),
+            "current_mode": str(fields.get("current_mode") or ""),
+            "clock_source": str(fields.get("clock_source") or ""),
+            "resource_capacity": int(fields.get("resource_capacity") or 1),
+            "device_status": str(fields.get("device_status") or fields.get("status") or "unknown"),
+            "status": str(fields.get("status") or "unknown"),
+            "connected": fields.get("connected"),
+            "hardware_required": bool(fields.get("hardware_required", False)),
+            "host": str(fields.get("host") or ""),
+            "port": fields.get("port"),
+            "capabilities": list(fields.get("capabilities") or []),
+            "resources": list(fields.get("resources") or [device_id]),
+            "metadata": dict(fields.get("metadata") or {}),
+            "registered_at": now,
+            "updated_at": now,
+        }
+        return rec
+
+    def register_device(self, entry):
+        """장치를 통합 레지스트리에 등록·갱신한다.
+
+        ``entry`` 필드: ``device_id``, ``device_type``(decklink/hyperdeck/...),
+        ``model``, ``host``, ``port``, ``status``, ``connected``,
+        ``capabilities``, ``resources``, 그 밖의 메타정보.
+        """
+        entry = dict(entry or {})
+        device_id = str(entry.get("device_id") or "").strip()
+        if not device_id:
+            return _result(False, "device_id_required")
+        with self._lock:
+            old = self._registry.get(device_id) or {}
+            merged = dict(old)
+            merged.update(entry)
+            merged["device_id"] = device_id
+            merged["device_type"] = str(merged.get("device_type") or "unknown")
+            rec = self._new_registry_record(
+                device_id, merged["device_type"],
+                model=merged.get("model", old.get("model", "")),
+                name=merged.get("name", old.get("name", device_id)),
+                input_channels=merged.get("input_channels", old.get("input_channels", 0)),
+                output_channels=merged.get("output_channels", old.get("output_channels", 0)),
+                audio_channels=merged.get("audio_channels", old.get("audio_channels", 0)),
+                supported_formats=merged.get("supported_formats", old.get("supported_formats")),
+                current_mode=merged.get("current_mode", old.get("current_mode", "")),
+                clock_source=merged.get("clock_source", old.get("clock_source", "")),
+                resource_capacity=merged.get("resource_capacity", old.get("resource_capacity", 1)),
+                device_status=merged.get("device_status", merged.get("status", old.get("device_status", "unknown"))),
+                status=merged.get("status", old.get("status", "unknown")),
+                connected=merged.get("connected", old.get("connected")),
+                hardware_required=merged.get("hardware_required", old.get("hardware_required", False)),
+                host=merged.get("host", old.get("host", "")),
+                port=merged.get("port", old.get("port")),
+                capabilities=merged.get("capabilities", old.get("capabilities")),
+                resources=merged.get("resources", old.get("resources")),
+                metadata=merged.get("metadata", old.get("metadata")),
+            )
+            rec["registered_at"] = old.get("registered_at", rec["registered_at"])
+            self._registry[device_id] = rec
+            self._counters["registry_register"] += 1
+            return _result(True, "registered", device=dict(rec))
+
+    def unregister_device(self, device_id):
+        with self._lock:
+            out = self._registry.pop(str(device_id or ""), None)
+            if out is not None:
+                self._counters["registry_unregister"] += 1
+            return out is not None
+
+    def registered_device(self, device_id):
+        with self._lock:
+            rec = self._registry.get(str(device_id or ""))
+            return dict(rec) if rec is not None else None
+
+    def _sync_discovered_locked(self, devices):
+        """탐지된 DeckLink/UltraStudio 장치를 통합 레지스트리에 반영한다."""
+        for did in [k for k in list(self._registry.keys()) if k.startswith("decklink:")]:
+            self._registry.pop(did, None)
+        for d in devices or []:
+            name = str(d.get("name") or "").strip()
+            if not name:
+                continue
+            caps = []
+            if d.get("input"):
+                caps.append("input")
+            if d.get("output"):
+                caps.append("output")
+            full = bool(d.get("full_duplex"))
+            if full:
+                resources = []
+                if d.get("output"):
+                    resources.append(f"decklink.device:{name}:out")
+                if d.get("input"):
+                    resources.append(f"decklink.device:{name}:in")
+            else:
+                resources = [f"decklink.device:{name}"]
+            did = f"decklink:{name}"
+            self._registry[did] = self._new_registry_record(
+                did, "decklink", model=name, name=name,
+                input_channels=1 if d.get("input") else 0,
+                output_channels=1 if d.get("output") else 0,
+                capabilities=caps, resources=resources,
+                status="available", connected=True,
+                hardware_required=False,
+                metadata={"kind": d.get("kind", ""),
+                          "full_duplex": full,
+                          "numbered": bool(d.get("numbered"))})
+
+    def sync_decklink_detail(self, detail):
+        """서버가 방금 받은 DeckLink 상세 목록을 레지스트리에 맞춘다."""
+        devices = []
+        for item in (detail or []):
+            if not isinstance(item, dict) or not str(item.get("name") or "").strip():
+                continue
+            devices.append(_normalize_device(item))
+        with self._lock:
+            self._devices = devices
+            self._discovered_at = self.clock()
+            self._sync_discovered_locked(devices)
+        return len(devices)
+
+    def registry(self):
+        """통합 장치 레지스트리(읽기 전용) — 현재 소유자·임대 정보를 붙여 돌려준다."""
+        with self._lock:
+            now = self.clock()
+            entries = []
+            lm = self._lock_manager
+            for did, rec in self._registry.items():
+                out = dict(rec)
+                out["capabilities"] = list(rec.get("capabilities") or [])
+                out["resources"] = list(rec.get("resources") or [])
+                out["metadata"] = dict(rec.get("metadata") or {})
+                lease = None
+                if lm is not None:
+                    for res in out["resources"]:
+                        lease = lm.owner_of(res)
+                        if lease:
+                            break
+                out["current_owner"] = lease.get("owner") if lease else None
+                out["lease_id"] = lease.get("lease_id") if lease else None
+                out["lease_expires_at"] = lease.get("expires_at") if lease else None
+                out["lease_ttl"] = lease.get("ttl") if lease else None
+                out["lease_priority"] = lease.get("priority") if lease else None
+                out["lease_remaining"] = (
+                    None if not lease or lease.get("expires_at") is None
+                    else max(0.0, round(lease["expires_at"] - now, 3)))
+                out["locked"] = bool(lease)
+                entries.append(out)
+            entries.sort(key=lambda e: (0 if e.get("device_type") == "hyperdeck" else 1,
+                                        e.get("device_id", "")))
+            return entries
 
     # ---- 탐지 -----------------------------------------------------------
     def discover(self, force=False):
@@ -135,6 +348,7 @@ class DeviceManager:
             if self._static_devices is not None:
                 self._devices = [dict(d) for d in self._static_devices]
                 self._discovered_at = self.clock()
+                self._sync_discovered_locked(self._devices)
                 return [dict(d) for d in self._devices]
             if self._devices is not None and not force:
                 return [dict(d) for d in self._devices]
@@ -159,6 +373,7 @@ class DeviceManager:
                         devices.append(d)
             self._devices = devices
             self._discovered_at = self.clock()
+            self._sync_discovered_locked(devices)
             if not any(d["output"] for d in devices):
                 self._counters["hardware_required"] += 1
             return [dict(d) for d in self._devices]
@@ -199,13 +414,7 @@ class DeviceManager:
                         by_port[e["port"]] = e
             for num in (1, 2, 3, 4):
                 e = dict(by_port.get(num) or {})
-                raw_role = str(e.get("role") or "").strip()
-                if not raw_role:
-                    role = _DEFAULT_PORT_ROLES[num]
-                else:
-                    role = _ROLE_ALIASES.get(raw_role, raw_role)
-                    if role not in PORT_ROLES:
-                        role = _DEFAULT_PORT_ROLES[num]
+                role = normalize_port_role(num, e.get("role"))
                 device = str(e.get("device") or "").strip()
                 normalized.append({"port": num, "role": role,
                                    "enabled": role != "none", "device": device})
@@ -406,6 +615,7 @@ class DeviceManager:
                 "discovery_error": self._discovery_error,
                 "gpu": self.gpu_status(),
                 "audio": self.audio_status(),
+                "registry": self.registry(),
                 "counters": dict(self._counters),
                 "clock": "time.monotonic",
             }
@@ -417,4 +627,7 @@ __all__ = [
     "HARDWARE_REQUIRED",
     "HARDWARE_REQUIRED_MESSAGE",
     "PORT_ROLES",
+    "DEFAULT_PORT_ROLES",
+    "ROLE_ALIASES",
+    "normalize_port_role",
 ]
