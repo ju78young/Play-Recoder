@@ -824,3 +824,29 @@ def test_v242_preview_stream_code_closes_connection_header():
     assert "self.close_connection = True" in block
     assert "PREVIEW_LOCK_OWNER" in block and "PRIORITY_PREVIEW" in block
     assert "_preview_lease_still_held" in block
+
+
+# --------------------------------------------------------------------------
+# 11) /api/settings — 저장 후 refresh_ffmpeg()
+# --------------------------------------------------------------------------
+def test_v242_settings_calls_refresh_ffmpeg_after_save(client, monkeypatch):
+    calls = []
+
+    def fake_refresh():
+        # 불리는 시점에 이미 새 경로가 파일에 저장돼 있어야 한다
+        on_disk = json.loads(server.SETTINGS_FILE.read_text(encoding="utf-8"))
+        calls.append(on_disk.get("ffmpeg_path"))
+        return "ffmpeg", "ffprobe"
+
+    monkeypatch.setattr(server, "refresh_ffmpeg", fake_refresh)
+    outside = client.tmp / "ffmpeg-bin2"
+    outside.mkdir()
+    (outside / "ffmpeg").write_bytes(b"#!/bin/sh\n")
+    code, d = client.post_json("/api/settings", {"ffmpeg_path": str(outside)},
+                               headers=_auth())
+    assert code == 200 and d["ok"] is True, d
+    assert calls == [str(outside)], "저장 뒤에 refresh_ffmpeg 를 부르지 않았다"
+    # 같은 값으로 다시 저장하면 경로 변화가 없어 refresh 를 부르지 않는다
+    code, d = client.post_json("/api/settings", {"ffmpeg_path": str(outside)},
+                               headers=_auth())
+    assert d["ok"] is True and len(calls) == 1

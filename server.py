@@ -9319,6 +9319,7 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path == "/api/settings":
             d = self._body_json()
             allowed = {k: d[k] for k in DEFAULT_SETTINGS if k in d}
+            ffmpeg_changed = False
             if "audio_delay_ms" in allowed:
                 allowed["audio_delay_ms"] = clamp_audio_delay_ms(allowed["audio_delay_ms"])
             if "ffmpeg_path" in allowed:
@@ -9339,15 +9340,19 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 old_path = str(load_settings().get("ffmpeg_path") or "")
                 allowed["ffmpeg_path"] = path
-                if path != old_path:
-                    refresh_ffmpeg()
+                ffmpeg_changed = path != old_path
             merged = {**load_settings(), **allowed}
             problem = validate_ports(merged)
             if problem:
                 self._json({"ok": False, "message": problem, **load_settings()})
                 return
             warnings = port_warnings(merged)
-            self._json({"ok": True, **save_settings(allowed),
+            # v2.4.2: ffmpeg 경로는 먼저 저장한 뒤에 다시 찾는다 (저장 전에 부르면
+            # 아직 옛 설정을 읽어 새 경로가 바로 적용되지 않는다).
+            saved = save_settings(allowed)
+            if ffmpeg_changed:
+                refresh_ffmpeg()
+            self._json({"ok": True, **saved,
                         "warnings": warnings,
                         "warning": " ".join(warnings)})
         elif u.path == "/api/monitor/select":
