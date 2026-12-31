@@ -5669,6 +5669,10 @@ document.addEventListener("keydown", e => {
             || (t.tagName === "INPUT"
                 && !["checkbox","radio","range","button"].includes(t.type))
             || (t.closest && t.closest("#ctxMenu, #exDrawer")))) return;
+  /* v2.4.2: 대화상자(.hdmodal.on)나 업데이트 바 안에서 누른 Space/Enter 로
+     송출을 조작하지 않는다 (대화상자 버튼을 누르려던 키가 TAKE 가 되는 사고 방지) */
+  if (document.querySelector(".hdmodal.on")) return;
+  if (t && t.closest && t.closest(".hdmodal, #updateBar, [role=\"dialog\"], #uiLockOverlay")) return;
   e.preventDefault();
   if (e.repeat) return;
   if (isEnter) standbySelected();

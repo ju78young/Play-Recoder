@@ -342,3 +342,21 @@ def test_v242_recorder_start_with_stale_part_mkv_finishes_and_numbers():
         if r.status()["recording"]:
             r.stop()
         shutil.rmtree(folder, ignore_errors=True)
+
+
+# --------------------------------------------------------------------------
+# 4) keydown — 대화상자·업데이트 바 안에서는 Space/Enter 송출 조작 무시
+# --------------------------------------------------------------------------
+def test_v242_keydown_ignores_when_modal_or_updatebar():
+    html = (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
+    # Space/Enter (엔터=스탠바이, 스페이스=2×2 상태 머신) 핸들러 블록
+    marker = 'if (e.ctrlKey || e.altKey || e.metaKey) return;'
+    i = html.index(marker)
+    block = html[i:html.index("async function pollRecord(){", i)]
+    assert "document.querySelector(\".hdmodal.on\")" in block
+    assert ".hdmodal, #updateBar, [role=" in block
+    assert "standbySelected" in block and "computeSpaceAction" in block
+    # 검사가 preventDefault·조작보다 앞에 있어야 한다
+    assert (block.index('document.querySelector(".hdmodal.on")')
+            < block.index("if (isEnter) standbySelected();"))
+    assert block.index(".hdmodal, #updateBar") < block.index("computeSpaceAction")
