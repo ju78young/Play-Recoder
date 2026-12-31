@@ -529,7 +529,7 @@ class ProgramPlayer:
         return frame, S.silence(samples)
 
     def _black(self, std):
-        return PROGRAM_BLACK.setdefault(id(std), S._black_frame(std))
+        return S.PROGRAM_BLACK.setdefault(id(std), S._black_frame(std))
 
     def take(self):
         """TAKE: PVW에 대기 중인 항목을 PGM으로 올린다 (v2.4.0 2×2 규칙).
@@ -780,7 +780,7 @@ class ProgramPlayer:
         self._stop_decoders(keep_pvw=True)
         self._open_decoder(idx, frame, self.active)
         self.start_clock()
-        return True, (f"{name} {fmt_seconds(target)}로 이동했습니다 "
+        return True, (f"{name} {S.fmt_seconds(target)}로 이동했습니다 "
                       f"({delta:+.0f}초).")
 
     # --- 시계 -------------------------------------------------------------
@@ -990,8 +990,8 @@ class ProgramPlayer:
             if self.hold:
                 return self.hold
             std = self.std
-        PROGRAM_BLACK.setdefault(id(std), S._black_frame(std))
-        return PROGRAM_BLACK[id(std)]
+        S.PROGRAM_BLACK.setdefault(id(std), S._black_frame(std))
+        return S.PROGRAM_BLACK[id(std)]
 
     # --- 디코더 -----------------------------------------------------------
     def _build_decoder(self, index, position, slot, item=None, std=None):
@@ -1177,7 +1177,7 @@ class ProgramPlayer:
         """디코더 프로세스 끄기를 작업 스레드로 미룬다 (응답·시계를 막지 않는다)."""
         if dec is None:
             return
-        S.threading.Thread(target=ProgramPlayer._stop_decs,
+        S.threading.Thread(target=S.ProgramPlayer._stop_decs,
                          args=([(None, dec)],), daemon=True,
                          name="dec-stop").start()
 
@@ -1451,7 +1451,7 @@ class ProgramPlayer:
                 self.pvw_ready = False
                 self.pvw_hold = None
                 self.pvw_error = ""
-        self.bus.publish(PROGRAM_BLACK.setdefault(id(self.std), S._black_frame(self.std)),
+        self.bus.publish(S.PROGRAM_BLACK.setdefault(id(self.std), S._black_frame(self.std)),
                          S.silence(S.program_samples(self.std, max(1, self._tick_n))))
         if redo_pvw:
             self._cue_pvw_async()
@@ -1514,7 +1514,7 @@ class ProgramPlayer:
             self._take_pack = None
             self._state_seq += 1
         self._stop_decoders(keep_pvw=True, background=True)
-        self.bus.publish(PROGRAM_BLACK.setdefault(id(self.std), S._black_frame(self.std)),
+        self.bus.publish(S.PROGRAM_BLACK.setdefault(id(self.std), S._black_frame(self.std)),
                          S.silence(S.program_samples(self.std, max(1, self._tick_n))))
         name = (item or {}).get("name", "")
         return True, f"⏸ 스탠바이 OFF: {name} 대기를 취소했습니다 (PGM 블랙)."
@@ -1652,7 +1652,7 @@ class ProgramPlayer:
         self._open_decoder(idx, frame, self.active)
         self.start_clock()
         self._cue_pvw_async()
-        return True, f"{fmt_seconds(frame * self.std['den'] / self.std['num'])}로 이동"
+        return True, f"{S.fmt_seconds(frame * self.std['den'] / self.std['num'])}로 이동"
 
     def trim(self, index, trim_start=None, trim_end=None):
         """구간 시작/끝을 바꾸다. 끝만 바뀌면 재생을 끊지 않고 그대로 이어진다."""

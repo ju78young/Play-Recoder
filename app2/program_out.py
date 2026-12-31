@@ -549,8 +549,8 @@ _PREVIEW_ENCODERS_MACOS = ("h264_videotoolbox", "libx264")
 
 def preview_encoder_order(platform=None):
     """미리보기 인코더 시도 순서 (플랫폼별)."""
-    return (_PREVIEW_ENCODERS_MACOS if (platform or S.sys.platform) == "darwin"
-            else _PREVIEW_ENCODERS)
+    return (S._PREVIEW_ENCODERS_MACOS if (platform or S.sys.platform) == "darwin"
+            else S._PREVIEW_ENCODERS)
 
 
 def ffmpeg_encoder_names():
@@ -579,8 +579,8 @@ def preview_encoder_args():
     """
     if S._PREVIEW_ENCODER_CHOICE is not None:
         return S._PREVIEW_ENCODER_CHOICE
-    names = ffmpeg_encoder_names()
-    for enc in preview_encoder_order():
+    names = S.ffmpeg_encoder_names()
+    for enc in S.preview_encoder_order():
         if enc not in names:
             continue
         if enc == "libx264":
@@ -692,7 +692,7 @@ class ProgramFeed:
             self.frames = 0
             self.restarts = self.restarts       # 그대로 (감시 스레드가 센다)
         self.init_ready.clear(); self._pair_state = {}; self.audio_sent = 0  # 재시작하면 이전 짝맞춤 빚을 버린다
-        enc, enc_args = preview_encoder_args()
+        enc, enc_args = S.preview_encoder_args()
         self.encoder = enc
         self.mode = "fmp4" if enc else "mjpeg"
         return self._spawn_ffmpeg(std, enc_args)
@@ -1752,7 +1752,7 @@ class ProgramOutputs:
                 if getattr(out, "_starting", False):
                     continue
                 if (not getattr(out, "was_running", False)
-                        or not _is_hardware_output_device(getattr(out, "device", ""))):
+                        or not S._is_hardware_output_device(getattr(out, "device", ""))):
                     # 사용자가 꺼거나 SDI 하드웨어가 아닌 출력(미리보기) → 감시 대상 아님
                     st.update(fails=0, next=0.0, alerted=False, paused=False)
                     out.reconnecting = False
@@ -1768,7 +1768,7 @@ class ProgramOutputs:
                 if out.running:
                     out.reconnecting = False
                     started = float(getattr(out, "started_at", 0.0) or 0.0)
-                    if started and wall - started > WATCHDOG_STABLE_SECONDS:
+                    if started and wall - started > S.WATCHDOG_STABLE_SECONDS:
                         # 10초 넘게 안정적이면 에피소드 종료 → 다음 끊김은 다시 알린다
                         st.update(fails=0, next=0.0, alerted=False)
                     continue
@@ -1793,7 +1793,7 @@ class ProgramOutputs:
                     st.update(fails=0, next=0.0)
                 else:
                     st["fails"] += 1
-                    if st["fails"] >= WATCHDOG_MAX_FAILS:
+                    if st["fails"] >= S.WATCHDOG_MAX_FAILS:
                         # 계속 실패하면 조용히 멈춘다(콘솔 창·재시도 폭주 방지)
                         out.auto_retry_paused = True
                         out.reconnecting = False
@@ -1808,7 +1808,7 @@ class ProgramOutputs:
                             pass
                     else:
                         st["next"] = now + min(
-                            WATCHDOG_MAX_BACKOFF,
+                            S.WATCHDOG_MAX_BACKOFF,
                             0.5 * (2 ** min(st["fails"] - 1, 6)))
             except Exception:
                 pass
@@ -1819,7 +1819,7 @@ class ProgramOutputs:
         outs = tuple(outs) if outs is not None else (S.PROGRAM_OUT, S.PVW_OUT, S.PASSTHROUGH_OUT)
         state = {}
         while True:
-            S.time.sleep(WATCHDOG_TICK)
+            S.time.sleep(S.WATCHDOG_TICK)
             self._watch_once(outs, state)
 
     def status(self):

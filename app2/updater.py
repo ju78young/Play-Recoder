@@ -24,7 +24,7 @@ def parse_version(text):
 
 
 def version_newer(latest, current):
-    a, b = parse_version(latest), parse_version(current)
+    a, b = S.parse_version(latest), S.parse_version(current)
     if not a or not b:
         return False
     a += (0,) * (3 - len(a))
@@ -136,21 +136,21 @@ def pick_update_asset(assets, platform=None, machine=None):
     - 맞는 파일이 없으면 다른 zip 을 임의로 고르지 않고 None 을 돌려준다.
     """
     items = [a for a in (assets or []) if a.get("browser_download_url")]
-    target = _update_target_os(platform)
-    arch = _norm_machine_arch(machine)
+    target = S._update_target_os(platform)
+    arch = S._norm_machine_arch(machine)
 
     def low(a):
         return str(a.get("name", "")).lower()
 
     def arch_ok(a):
-        a_arch = _asset_machine_arch(a.get("name"))
+        a_arch = S._asset_machine_arch(a.get("name"))
         if a_arch:
             return a_arch == "universal" or (arch and a_arch == arch)
         # 이름에 아키텍처가 없는 파일은 윈도우의 공식 x64 빌드만 허용한다
         return target == "win32" and arch == "x64"
 
     same_os = [a for a in items
-               if _asset_target_os(a.get("name")) == target and arch_ok(a)]
+               if S._asset_target_os(a.get("name")) == target and arch_ok(a)]
     if target == "darwin":
         zips = [a for a in same_os if low(a).endswith(".zip")]
         zips.sort(key=lambda a: 0 if "macos" in low(a) else 1)
@@ -184,7 +184,7 @@ def pick_installer_asset(assets):
                      S.re.IGNORECASE)
         if not m:
             continue
-        ver = parse_version(m.group(1))
+        ver = S.parse_version(m.group(1))
         if not ver:
             continue
         if best is None or ver > best_ver:
@@ -210,7 +210,7 @@ def pick_installer_manifest_asset(assets, version=None):
                      name, S.re.IGNORECASE)
         if not m:
             continue
-        ver = parse_version(m.group(1))
+        ver = S.parse_version(m.group(1))
         if not ver:
             continue
         if want:
@@ -226,7 +226,7 @@ def update_asset_matches_platform(asset, platform=None, machine=None):
     """받아 둔 파일 이름이 이 PC 의 OS·아키텍처에 맞는지 한 번 더 확인한다."""
     if not asset:
         return False
-    chosen = pick_update_asset([asset], platform, machine)
+    chosen = S.pick_update_asset([asset], platform, machine)
     return bool(chosen and chosen.get("browser_download_url")
                 == asset.get("browser_download_url"))
 
@@ -341,7 +341,7 @@ class Updater:
                 "current": self.current,
                 "latest": self.latest,
                 "update_available": bool(
-                    self.latest and version_newer(self.latest, self.current)),
+                    self.latest and S.version_newer(self.latest, self.current)),
                 "state": self.state,
                 "progress": self.progress,
                 "message": self.message,
@@ -400,7 +400,7 @@ class Updater:
         try:
             if new_tmp.exists():
                 S.shutil.rmtree(new_tmp, ignore_errors=True)
-            if old.is_dir() and not _mac_app_bundle_ok(app):
+            if old.is_dir() and not S._mac_app_bundle_ok(app):
                 if app.exists():
                     S.shutil.rmtree(app, ignore_errors=True)
                 S.shutil.move(str(old), str(app))
@@ -439,7 +439,7 @@ class Updater:
         """지금 방송·녹화 작업이 있는지 (시험에서는 busy_check 로 바꿔 끼운다)."""
         if self._busy_check is not None:
             return self._busy_check() or ""
-        return update_busy_reason()
+        return S.update_busy_reason()
 
     # -- 확인 --
     def ensure_checked(self):
@@ -447,7 +447,7 @@ class Updater:
             st = self.state
         if st in ("checking", "downloading", "ready", "restarting"):
             return
-        if S.time.time() - self.checked_at >= UPDATE_CHECK_INTERVAL:
+        if S.time.time() - self.checked_at >= S.UPDATE_CHECK_INTERVAL:
             self.check_async()
 
     def check_async(self, force=False):
@@ -455,7 +455,7 @@ class Updater:
         with self.lock:
             if self.state in ("checking", "downloading", "ready", "restarting"):
                 return False
-            if not force and S.time.time() - self.checked_at < UPDATE_CHECK_INTERVAL:
+            if not force and S.time.time() - self.checked_at < S.UPDATE_CHECK_INTERVAL:
                 return False
             self._gen += 1
             gen = self._gen
@@ -482,13 +482,13 @@ class Updater:
             with self._open(self.api_url) as r:
                 data = S.json.loads(r.read().decode("utf-8"))
             tag = str(data.get("tag_name") or "").lstrip("vV")
-            if not parse_version(tag):
+            if not S.parse_version(tag):
                 raise ValueError("릴리즈 버전을 읽을 수 없습니다.")
-            asset = pick_update_asset(data.get("assets"), self.platform,
+            asset = S.pick_update_asset(data.get("assets"), self.platform,
                                       getattr(self, "machine", None))
-            installer_asset = pick_installer_asset(data.get("assets"))
-            installer_manifest = pick_installer_manifest_asset(data.get("assets"), tag)
-            avail = version_newer(tag, self.current)
+            installer_asset = S.pick_installer_asset(data.get("assets"))
+            installer_manifest = S.pick_installer_manifest_asset(data.get("assets"), tag)
+            avail = S.version_newer(tag, self.current)
             with self.lock:
                 if gen is not None and (gen != self._gen or self.state != "checking"):
                     return                      # 더 최근 작업이 있다 → 이 결과는 버린다
@@ -523,7 +523,7 @@ class Updater:
                 return False, "업데이트를 설치하는 중입니다."
             if self.state == "ready":
                 return True, "업데이트 준비가 끝났습니다. 재시작하면 교체됩니다."
-            if not (self.latest and version_newer(self.latest, self.current)):
+            if not (self.latest and S.version_newer(self.latest, self.current)):
                 return False, "새 버전이 없습니다. 먼저 업데이트 확인을 눌러 주세요."
             installed = (self.install_mode == "installed")
             if installed:
@@ -684,7 +684,7 @@ class Updater:
     def _download(self, gen=None):
         try:
             # OS·아키텍처가 다른 파일을 받지 않는다 (선택 단계와 별개로 한 번 더 확인)
-            if not update_asset_matches_platform(
+            if not S.update_asset_matches_platform(
                     self.asset, self.platform, getattr(self, "machine", None)):
                 raise ValueError("이 PC(운영체제·CPU 아키텍처)에 맞는 업데이트 파일이 "
                                  "아닙니다. 릴리즈 파일을 확인해 주세요.")
@@ -736,12 +736,12 @@ class Updater:
             self._download_file(self.asset["browser_download_url"], archive,
                                 self.asset.get("size") or 0, gen=gen)
         if is_dmg:
-            if not is_dmg_file(archive):
+            if not S.is_dmg_file(archive):
                 raise ValueError("받은 파일이 올바른 .dmg 가 아닙니다. 다시 시도해 주세요.")
         else:
             with S.zipfile.ZipFile(archive) as z:
                 infos = z.infolist()
-            _validate_zip_infos(infos)
+            S._validate_zip_infos(infos)
             names = [i.filename.replace("\\", "/") for i in infos]
             if not any(".app/Contents/MacOS/" in n for n in names):
                 raise ValueError("받은 zip 안에 Play-Recoder.app 이 없습니다. 다시 시도해 주세요.")
@@ -756,7 +756,7 @@ class Updater:
     def _extract(self, zip_path, dest):
         with S.zipfile.ZipFile(zip_path) as z:
             infos = z.infolist()
-            _validate_zip_infos(infos)
+            S._validate_zip_infos(infos)
             dest_resolved = dest.resolve()
             for info in infos:
                 target = (dest / info.filename).resolve()
@@ -775,7 +775,7 @@ class Updater:
         사용자가 지정한 ffmpeg(또는 덱링크가 들어간 ffmpeg)는 업데이트 zip의
         일반 배포 ffmpeg로 바꾸면 녹화·송출이 죽는다 → 그때는 ffmpeg를 지킨다.
         """
-        names = set(UPDATE_PRESERVE)
+        names = set(S.UPDATE_PRESERVE)
         if S.custom_ffmpeg_path() or S.decklink_input_supported() \
                 or S.decklink_output_available():
             names |= {"ffmpeg.exe", "ffprobe.exe", "ffmpeg", "ffprobe"}
@@ -983,13 +983,13 @@ trap - EXIT INT TERM
 rm -rf "$STAGE" "$WORK/unpacked" "$WORK/mnt"
 log "update done"
 """
-        return (tpl.replace("@@LOG@@", _shq(log))
-                   .replace("@@RESULT@@", _shq(result))
-                   .replace("@@ARCHIVE@@", _shq(archive))
-                   .replace("@@WORK@@", _shq(work))
-                   .replace("@@APP@@", _shq(app))
+        return (tpl.replace("@@LOG@@", S._shq(log))
+                   .replace("@@RESULT@@", S._shq(result))
+                   .replace("@@ARCHIVE@@", S._shq(archive))
+                   .replace("@@WORK@@", S._shq(work))
+                   .replace("@@APP@@", S._shq(app))
                    .replace("@@PID@@", str(pid))
-                   .replace("@@VERSION@@", _shq(version))
+                   .replace("@@VERSION@@", S._shq(version))
                    .replace("@@LATEST@@", latest)
                    .replace("@@PORT@@", str(S.PORT)))
 

@@ -26,7 +26,7 @@ def source_input_args(kind, device="", url="", channel=1, resolution="hd",
     """
     if device == "__test__":
         kind = "test"
-    if kind not in SOURCE_KINDS:
+    if kind not in S.SOURCE_KINDS:
         kind = "decklink"
     if kind == "test":
         # 실제 입력처럼 실시간 속도로 나오게 -re를 붙인다
@@ -35,7 +35,7 @@ def source_input_args(kind, device="", url="", channel=1, resolution="hd",
                      "testsrc2=size=1280x720:rate=30000/1001",
                      "-re", "-f", "lavfi", "-i",
                      "sine=frequency=1000:sample_rate=48000"], "")
-        w, h = RESOLUTIONS.get(resolution, RESOLUTIONS["hd"])
+        w, h = S.RESOLUTIONS.get(resolution, S.RESOLUTIONS["hd"])
         return (["-re", "-f", "lavfi", "-i",
                  f"testsrc2=size={w}x{h}:rate=30000/1001,format=yuv422p",
                  "-re", "-f", "lavfi", "-i",
@@ -55,7 +55,7 @@ def source_input_args(kind, device="", url="", channel=1, resolution="hd",
     # url: 인터넷 스트림 (HLS/RTSP/RTMP/SRT 등)
     addr = (url or "").strip()
     scheme = addr.split("://", 1)[0].lower() if "://" in addr else ""
-    if scheme not in URL_SCHEMES:
+    if scheme not in S.URL_SCHEMES:
         return None, ("스트림 주소를 넣어 주세요. "
                       "예: https://…/index.m3u8, rtsp://…, srt://…")
     pre = []
@@ -98,13 +98,13 @@ NVENC_LIMIT_HINTS = (
 def encoder_limit_error(text):
     """GPU 인코더 세션 한도(또는 GPU 초기화 실패)로 보이는 오류인지."""
     low = (text or "").lower()
-    return any(hint in low for hint in NVENC_LIMIT_HINTS)
+    return any(hint in low for hint in S.NVENC_LIMIT_HINTS)
 
 
 def h264_encoder_args(gpu, bitrate="25M", realtime=False, codec="h264"):
     """선택한 GPU 가속으로 H.264/H.265 인코더 인자를 만든다. 없으면 CPU 폴백."""
     info = S.detect_gpu()
-    encoders = GPU_ENCODERS_H265 if codec == "h265" else GPU_ENCODERS
+    encoders = S.GPU_ENCODERS_H265 if codec == "h265" else S.GPU_ENCODERS
     if gpu == "cpu":
         choice = "cpu"
     else:
@@ -143,7 +143,7 @@ def audio_filter_chain(info, mode="auto"):
     tracks = (info or {}).get("audio_tracks") or []
     if not tracks:
         return "", False
-    if mode not in AUDIO_TRACK_MODES:
+    if mode not in S.AUDIO_TRACK_MODES:
         mode = "auto"
     mono12 = (mode != "downmix" and len(tracks) >= 2
               and int(tracks[0].get("channels") or 0) == 1
@@ -158,15 +158,15 @@ def stream_cmd(path, start, resolution="hd", gpu="auto", end=None):
     vf = []
     if info.get("field_order") in ("tt", "bb", "tb", "bt"):
         vf.append("yadif=0:-1:0")
-    maxw = RESOLUTIONS.get(resolution, RESOLUTIONS["hd"])[0]
+    maxw = S.RESOLUTIONS.get(resolution, S.RESOLUTIONS["hd"])[0]
     vf.append(f"scale='min({maxw},iw)':-2")
     vf.append("setpts=PTS-STARTPTS")
     # v2.3.12: 설정 오디오 딜레이(±ms). 0이면 명령이 예전과 똑같다.
-    audio_delay_ms = clamp_audio_delay_ms(S.load_settings().get("audio_delay_ms", 0))
-    venc, _used = h264_encoder_args(gpu, "25M", realtime=True)
+    audio_delay_ms = S.clamp_audio_delay_ms(S.load_settings().get("audio_delay_ms", 0))
+    venc, _used = S.h264_encoder_args(gpu, "25M", realtime=True)
     mode = S.load_settings().get("audio_tracks", "auto")
     if info:
-        achain, has_audio = audio_filter_chain(info, mode)
+        achain, has_audio = S.audio_filter_chain(info, mode)
     else:
         # 파일 정보를 못 읽었으면 소리가 있다고 보고 시도한다 (없으면 브라우저가
         # 영상만 받는다 — 예전 동작과 같게)
@@ -177,7 +177,7 @@ def stream_cmd(path, start, resolution="hd", gpu="auto", end=None):
         if audio_delay_ms > 0:
             adel = f",adelay={audio_delay_ms}:all=1"          # 소리를 그만큼 늦춘다
         elif audio_delay_ms < 0:
-            skip_samples = abs(audio_delay_ms) * AUDIO_RATE // 1000  # 1ms = 48샘플
+            skip_samples = abs(audio_delay_ms) * S.AUDIO_RATE // 1000  # 1ms = 48샘플
             adel = f",atrim=start_sample={skip_samples},asetpts=PTS-STARTPTS"  # 소리를 앞당긴다
         fcomplex = (f"[0:v]{vchain}[v];{achain}aresample=48000:async=1:first_pts=0,"
                     f"asetpts=PTS-STARTPTS{adel}[a]")
@@ -250,7 +250,7 @@ def clamp_audio_delay_ms(value):
         return 0
     if ms != ms or ms in (float("inf"), float("-inf")):
         return 0
-    return max(-AUDIO_DELAY_LIMIT_MS, min(AUDIO_DELAY_LIMIT_MS, int(round(ms))))
+    return max(-S.AUDIO_DELAY_LIMIT_MS, min(S.AUDIO_DELAY_LIMIT_MS, int(round(ms))))
 
 
 def current_audio_delay_ms():
@@ -259,7 +259,7 @@ def current_audio_delay_ms():
 
 
 def is_live_item(item):
-    return bool(item and str(item.get("source") or "") in LIVE_SOURCES)
+    return bool(item and str(item.get("source") or "") in S.LIVE_SOURCES)
 
 
 PROGRAM_STANDARDS = {
@@ -308,7 +308,7 @@ def parse_frame_rate(value):
 
 
 def is_interlaced_info(info):
-    return (info or {}).get("field_order") in INTERLACED_FIELD_ORDERS
+    return (info or {}).get("field_order") in S.INTERLACED_FIELD_ORDERS
 
 
 def is_interlaced_passthrough(std, info):
@@ -319,13 +319,13 @@ def is_interlaced_passthrough(std, info):
     """
     if not std or std.get("setfield") != "tff":
         return False
-    if not is_interlaced_info(info):
+    if not S.is_interlaced_info(info):
         return False
     try:
         out_fps = std["num"] / std["den"]
     except (KeyError, TypeError, ZeroDivisionError):
         return False
-    src_fps = parse_frame_rate((info or {}).get("fps", ""))
+    src_fps = S.parse_frame_rate((info or {}).get("fps", ""))
     if src_fps <= 0:
         return False
     return abs(src_fps - out_fps) <= 0.05
@@ -333,7 +333,7 @@ def is_interlaced_passthrough(std, info):
 
 def should_deinterlace_source(std, info):
     """ProgramPlayer가 RawDecoder에 디인터레이스를 맡길지 판단한다."""
-    return is_interlaced_info(info) and not is_interlaced_passthrough(std, info)
+    return S.is_interlaced_info(info) and not S.is_interlaced_passthrough(std, info)
 
 
 def program_standard(name=None):
@@ -343,7 +343,7 @@ def program_standard(name=None):
             name = S.load_settings().get("program_standard")
         except Exception:
             name = None
-    return PROGRAM_STANDARDS.get(name, PROGRAM_STANDARDS[DEFAULT_STANDARD])
+    return S.PROGRAM_STANDARDS.get(name, S.PROGRAM_STANDARDS[S.DEFAULT_STANDARD])
 
 
 def program_frame_bytes(std):
@@ -357,7 +357,7 @@ def program_samples(std, n):
     누적 오차가 없다 (초당 정확히 48000개).
     """
     num, den = std["num"], std["den"]
-    return (AUDIO_RATE * (n + 1) * den) // num - (AUDIO_RATE * n * den) // num
+    return (S.AUDIO_RATE * (n + 1) * den) // num - (S.AUDIO_RATE * n * den) // num
 
 
 def audio_samples_to_send(std, frame_idx, sent_samples):
@@ -366,7 +366,7 @@ def audio_samples_to_send(std, frame_idx, sent_samples):
     고정 샘플 수를 보내면 48000/29.97=1601.6 때문에 시간이 갈수록
     소리가 밀린다. 누적 이론값과의 차이만 보내 오차를 ±1 샘플 안에 둔다.
     """
-    target_total = round((frame_idx + 1) * AUDIO_RATE * std["den"] / std["num"])
+    target_total = round((frame_idx + 1) * S.AUDIO_RATE * std["den"] / std["num"])
     count = target_total - sent_samples
     return count, sent_samples + count
 
@@ -439,7 +439,7 @@ def crossfade_audio(old, new, fade_ms=20):
     """
     if not old or not new or old == new:
         return new
-    fade = int(AUDIO_RATE * fade_ms / 1000) * 4     # 스테레오 s16 = 4바이트
+    fade = int(S.AUDIO_RATE * fade_ms / 1000) * 4     # 스테레오 s16 = 4바이트
     n = min(len(old), len(new), fade) // 4
     if n <= 0:
         return new

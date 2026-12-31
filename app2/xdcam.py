@@ -42,7 +42,7 @@ class XdcamManager:
         st = S.load_settings()
         self.ip = str(st.get("xdcam_ip") or "").strip()
         model = str(st.get("xdcam_model") or "pdw-hd1500").strip().lower()
-        self.model = model if model in XDCAM_MODELS else "pdw-hd1500"
+        self.model = model if model in S.XDCAM_MODELS else "pdw-hd1500"
         self.user = str(st.get("xdcam_user") or "admin").strip() or "admin"
 
     def _ftp(self):
@@ -52,7 +52,7 @@ class XdcamManager:
         if not host:
             raise ConnectionError("XDCAM IP가 없습니다. 먼저 IP를 넣고 연결하세요.")
         if port == S.HYPERDECK_CONTROL_PORT:
-            port = XDCAM_FTP_PORT
+            port = S.XDCAM_FTP_PORT
         ftp = S.ftplib.FTP()
         ftp.connect(host, port, timeout=10)
         user, password = self._credentials()
@@ -114,7 +114,7 @@ class XdcamManager:
             return False, "XDCAM IP를 넣어 주세요."
         self.ip = ip
         model = (model or "").strip().lower()
-        if model in XDCAM_MODELS:
+        if model in S.XDCAM_MODELS:
             self.model = model
         self.user = (user or "").strip() or "admin"
         self._password = password or ""

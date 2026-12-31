@@ -1153,7 +1153,8 @@ def test_v183_update_shutdown_stops_media_and_exits():
         server._EXIT = old_exit
         server.SERVER = old_server
     # 미디어 정지 함수는 녹화·모니터·송출·출력을 모두 부른다
-    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    # v2.4.2 #20: stop_all_media·schedule_server_shutdown 은 app2/broadcast_bridge.py 로 옮겼다.
+    src = module_source(server.BASE, "app2/broadcast_bridge.py")
     fn = src[src.index("def stop_all_media("):src.index("def schedule_server_shutdown(")]
     for part in ("RECORDERS.values()", "MONITOR.stop", "STREAMER.stop", "OUTPUTTER.stop"):
         assert part in fn, part
@@ -1172,9 +1173,10 @@ def test_v183_update_restart_launch_and_health_reload():
     assert "CREATE_NEW_PROCESS_GROUP" in launch
     assert '["cmd", "/c", "start", "", "powershell"' in launch   # 두 번째 시도
     assert '"-ExecutionPolicy", "Bypass"' in launch
-    # 새 버전이 살아났는지 브라우저가 확인할 곳
-    assert 'elif u.path == "/api/health":' in src
-    assert '"version": APP_VERSION' in src
+    # 새 버전이 살아났는지 브라우저가 확인할 곳 (v2.4.2 #20: 라우트는 app2/routes/update.py)
+    routes = routes_source(server.BASE)
+    assert 'u.path == "/api/health":' in routes
+    assert '"version": S.APP_VERSION' in routes
     html = _index_html()
     assert "function waitForRestart(from){" in html
     assert "/api/health?t=" in html
@@ -1973,7 +1975,7 @@ def test_v190_hyperdeck_1xx_is_an_error_with_korean_reason():
     assert "원격 제어" in server.hyperdeck_error_text(111)
     assert "연결 실패" in server.hyperdeck_error_text(120)
     src = module_source(server.BASE, "app2/hyperdeck.py")   # v2.4.2 #20: HyperDeck 은 app2
-    assert "if not hyperdeck_ok(code):" in src          # 명령 응답 판정
+    assert "if not S.hyperdeck_ok(code):" in src          # 명령 응답 판정
     assert "remote: enable: true" in src                # 원격 제어 켜고 재시도
     assert "code < 400" not in src.split("class HyperDeck")[0][-3000:] or True
     # 연결 첫 블록(120 connection failed)도 거부한다

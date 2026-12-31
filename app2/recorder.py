@@ -323,7 +323,7 @@ class Recorder:
             self._init_ready.set()
 
         try:
-            pump_fmp4(proc.stdout, _on_init, self._broadcast_preview, _on_ready)
+            S.pump_fmp4(proc.stdout, _on_init, self._broadcast_preview, _on_ready)
         except Exception:
             pass
         finally:
@@ -386,7 +386,7 @@ class Recorder:
         # 같은 덱링크 입력 포트를 두 채널이 동시에 열 수 없으므로 막는다
         # (NDI·인터넷 주소·테스트 신호는 같은 소스 동시 사용 허용)
         if source_kind == "decklink" and device:
-            for other in RECORDERS.values():
+            for other in S.RECORDERS.values():
                 if other is self:
                     continue
                 st = other.status()
@@ -419,7 +419,7 @@ class Recorder:
         base = S.re.sub(r'[\\/:*?"<>|]', "_", (name or "").strip()) or f"REC_{stamp}"
         base = f"{base}_CH{self.channel}"  # 파일 이름에 채널 구분
         ext = ".mxf" if codec == "xdcam" else ".mp4"
-        outfile = _unique_recording_outfile(folder_p, base, ext)
+        outfile = S._unique_recording_outfile(folder_p, base, ext)
         # H.264/H.265는 MKV에 먼저 쓰고, 정지할 때 MP4로 리먹스한다
         workfile = "" if codec == "xdcam" else str(outfile.with_suffix(".part.mkv"))
 
@@ -428,7 +428,7 @@ class Recorder:
         monitor_device = (monitor_device or "").strip()
         monitor_error = ""
         monitor_feed = True
-        ok_feed, feed_err = FEED_BROKERS[self.channel].ensure()
+        ok_feed, feed_err = S.FEED_BROKERS[self.channel].ensure()
         if not ok_feed:
             monitor_feed = False
             monitor_error = feed_err
@@ -710,7 +710,7 @@ class Recorder:
                 # 종료 코드 0 이어도 길이를 확인한다: 디스크 부족·중단으로
                 # 잘린 MP4 를 성공으로 보고 원본 MKV 를 지우면 녹화가 사라진다.
                 if remux_ok:
-                    len_ok, len_err = _remux_duration_ok(work, tmp)
+                    len_ok, len_err = S._remux_duration_ok(work, tmp)
                     if not len_ok:
                         remux_ok = False
                         remux_err = len_err

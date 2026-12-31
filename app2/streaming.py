@@ -49,27 +49,27 @@ def oauth_redirect_uri():
 
 def oauth_status():
     """자격증명 값은 절대 내보내지 않고 설정 여부만 알린다."""
-    client = _load_private_json(S.OAUTH_CLIENT_FILE)
-    token = _load_private_json(S.OAUTH_TOKEN_FILE)
+    client = S._load_private_json(S.OAUTH_CLIENT_FILE)
+    token = S._load_private_json(S.OAUTH_TOKEN_FILE)
     return {"has_client": bool(client.get("client_id")
                                and client.get("client_secret")),
             "connected": bool(token.get("refresh_token")
                               or token.get("access_token")),
-            "redirect_uri": oauth_redirect_uri()}
+            "redirect_uri": S.oauth_redirect_uri()}
 
 
 _OAUTH_STATES = set()
 
 
 def oauth_auth_url():
-    client = _load_private_json(S.OAUTH_CLIENT_FILE)
+    client = S._load_private_json(S.OAUTH_CLIENT_FILE)
     if not client.get("client_id") or not client.get("client_secret"):
         return ""
     state = S.secrets.token_urlsafe(24)
-    _OAUTH_STATES.add(state)
+    S._OAUTH_STATES.add(state)
     q = S.urllib.parse.urlencode({
         "client_id": client["client_id"],
-        "redirect_uri": oauth_redirect_uri(),
+        "redirect_uri": S.oauth_redirect_uri(),
         "response_type": "code",
         "scope": S.OAUTH_SCOPE,
         "access_type": "offline",
@@ -88,40 +88,40 @@ def _oauth_token_request(form):
 
 
 def oauth_exchange_code(code):
-    client = _load_private_json(S.OAUTH_CLIENT_FILE)
-    token = _oauth_token_request({
+    client = S._load_private_json(S.OAUTH_CLIENT_FILE)
+    token = S._oauth_token_request({
         "code": code, "client_id": client.get("client_id", ""),
         "client_secret": client.get("client_secret", ""),
-        "redirect_uri": oauth_redirect_uri(),
+        "redirect_uri": S.oauth_redirect_uri(),
         "grant_type": "authorization_code"})
-    old = _load_private_json(S.OAUTH_TOKEN_FILE)
+    old = S._load_private_json(S.OAUTH_TOKEN_FILE)
     if not token.get("refresh_token") and old.get("refresh_token"):
         token["refresh_token"] = old["refresh_token"]
-    _save_private_json(S.OAUTH_TOKEN_FILE, token)
+    S._save_private_json(S.OAUTH_TOKEN_FILE, token)
     return token
 
 
 def oauth_access_token():
-    token = _load_private_json(S.OAUTH_TOKEN_FILE)
+    token = S._load_private_json(S.OAUTH_TOKEN_FILE)
     if token.get("access_token") and token.get("expires_at", 0) > S.time.time() + 60:
         return token["access_token"]
     if not token.get("refresh_token"):
         return token.get("access_token", "")
-    client = _load_private_json(S.OAUTH_CLIENT_FILE)
-    fresh = _oauth_token_request({
+    client = S._load_private_json(S.OAUTH_CLIENT_FILE)
+    fresh = S._oauth_token_request({
         "refresh_token": token["refresh_token"],
         "client_id": client.get("client_id", ""),
         "client_secret": client.get("client_secret", ""),
         "grant_type": "refresh_token"})
     token.update(fresh)
     token["expires_at"] = S.time.time() + int(fresh.get("expires_in", 3600))
-    _save_private_json(S.OAUTH_TOKEN_FILE, token)
+    S._save_private_json(S.OAUTH_TOKEN_FILE, token)
     return token.get("access_token", "")
 
 
 def oauth_fetch_stream_key():
     """유튜브 liveStreams에서 스트림 키를 가져와 저장한다. 키 값은 반환하지 않는다."""
-    access = oauth_access_token()
+    access = S.oauth_access_token()
     if not access:
         return False, "구글 로그인이 필요합니다."
     q = S.urllib.parse.urlencode(
@@ -138,7 +138,7 @@ def oauth_fetch_stream_key():
         key = (item.get("cdn", {}).get("ingestionInfo", {})
                .get("streamName", "")).strip()
         if key:
-            save_stream_key(key)
+            S.save_stream_key(key)
             return True, "유튜브 스트림 키를 가져와 저장했습니다. (••••••••)"
     return False, ("유튜브 채널에 스트림이 없습니다. 유튜브 스튜디오에서 "
                    "라이브 스트림을 먼저 만들어 주세요.")
@@ -170,8 +170,8 @@ class StreamManager:
                     "channel": self.channel if running else 0,
                     "elapsed": (S.time.time() - self.started) if running else 0,
                     "bitrate_kbps": self.bitrate_kbps,
-                    "has_saved_key": bool(load_saved_stream_key()),
-                    "oauth": oauth_status(),
+                    "has_saved_key": bool(S.load_saved_stream_key()),
+                    "oauth": S.oauth_status(),
                     "error": self.error}
 
     def _sanitize(self, text):
@@ -217,14 +217,14 @@ class StreamManager:
                            "녹화 중인 신호를 나눠 송출합니다.")
         if not rec.monitor_feed:
             return False, "송출 피드가 없습니다. 녹화를 다시 시작해 주세요."
-        key = (stream_key or "").strip() or load_saved_stream_key()
+        key = (stream_key or "").strip() or S.load_saved_stream_key()
         if not key:
             return False, "유튜브 스트림 키를 넣어 주세요."
         S.register_secret(key)     # 로그·화면에 키가 남지 않게
         if save_key:
-            save_stream_key(key)
+            S.save_stream_key(key)
         else:
-            clear_saved_stream_key()
+            S.clear_saved_stream_key()
         venc, _used = S.h264_encoder_args(
             gpu, f"{bitrate_kbps}k", realtime=True)
         src = ["-fflags", "nobuffer", "-flags", "low_delay",

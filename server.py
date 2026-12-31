@@ -1829,509 +1829,83 @@ PROGRAM_OUTPUTS = ProgramOutputs()
 # <img src="http://127.0.0.1:8090/api/streamdeck/stop"> 같은 식으로
 # 몰래 정지를 거는 일을 막기 위해서다. 열쇠는 사용자 데이터 폴더에
 # 보관돼 업데이트해도 스트림덱 설정을 다시 할 필요가 없다.
-STREAMDECK_ACTIONS = (
-    {"id": "prev", "label": "⏮ 이전 아이템", "hotkey": "Ctrl+Alt+1"},
-    {"id": "playpause", "label": "▶ 재생/일시정지", "hotkey": "Ctrl+Alt+2"},
-    {"id": "next", "label": "⏭ 다음 아이템", "hotkey": "Ctrl+Alt+3"},
-    {"id": "stop", "label": "■ 정지", "hotkey": "Ctrl+Alt+4"},
-    {"id": "next-standby", "label": "⏸ 다음 아이템 스탠바이", "hotkey": "Ctrl+Alt+5"},
-    {"id": "take", "label": "⇄ TAKE", "hotkey": "Ctrl+Alt+6"},
-    {"id": "manual-hold", "label": "✋ 수동 넘김 ON/OFF", "hotkey": "Ctrl+Alt+7"},
-    {"id": "standby", "label": "⏸ 스탠바이 ON/OFF", "hotkey": "Ctrl+Alt+8"},
+from app2.streamdeck import (  # noqa: E402
+    STREAMDECK_ACTIONS,
+    _STREAMDECK_IDS,
+    _sd_queue,
+    _sd_lock,
+    _sd_token_cache,
+    SD_COMMAND_TTL,
+    streamdeck_token,
+    streamdeck_info,
+    streamdeck_poll,
+    streamdeck_command,
+    _streamdeck_direct,
 )
-_STREAMDECK_IDS = {a["id"] for a in STREAMDECK_ACTIONS}
-_sd_queue = []        # [(action, time.monotonic())] — 오래된 명령은 poll 에서 버린다
-_sd_lock = threading.Lock()
-_sd_token_cache = ""
-SD_COMMAND_TTL = 2.0  # 화면이 가져가지 않은 스트림덱 명령이 유효한 시간(초)
 
 
-def streamdeck_token():
-    """스트림덱 주소에 붙는 열쇠. 없으면 만들어 사용자 폴더에 보관한다."""
-    global _sd_token_cache
-    env = os.environ.get("PLAYRECODER_STREAMDECK_TOKEN", "").strip()
-    if env:
-        return env
-    if _sd_token_cache:
-        return _sd_token_cache
-    f = DATA_DIR / "streamdeck_token.txt"
-    try:
-        tok = f.read_text(encoding="utf-8").strip()
-    except Exception:
-        tok = ""
-    if len(tok) < 16:
-        tok = secrets.token_urlsafe(18)
-        try:
-            DATA_DIR.mkdir(parents=True, exist_ok=True)
-            f.write_text(tok, encoding="utf-8")
-            try:
-                os.chmod(f, 0o600)
-            except OSError:
-                pass
-        except Exception:
-            pass
-    _sd_token_cache = tok
-    register_secret(tok)
-    return tok
 
 
-def streamdeck_info():
-    tok = streamdeck_token()
-    return {"ok": True, "actions": [
-        {**a, "url": f"http://127.0.0.1:{PORT}/api/streamdeck/{a['id']}?key={tok}"}
-        for a in STREAMDECK_ACTIONS]}
 
 
-def streamdeck_poll(now=None):
-    """화면 창이 가져갈 대기 명령. 가져간 것은 비운다 (한 번만 실행).
-
-    v2.4.2: 밀려 있던 명령이 한참 뒤에 실행되지 않도록 SD_COMMAND_TTL(2초)을
-    지난 명령은 버린다.
-    """
-    now = time.monotonic() if now is None else now
-    with _sd_lock:
-        fresh = [a for a, ts in _sd_queue if now - ts <= SD_COMMAND_TTL]
-        dropped = len(_sd_queue) - len(fresh)
-        _sd_queue.clear()
-    out = {"ok": True, "actions": fresh}
-    if dropped:
-        out["dropped"] = dropped
-    return out
 
 
-def streamdeck_command(action, key):
-    """스트림덱 버튼 하나를 실행한다.
-
-    송출 중이면 서버가 바로 실행한다 (화면이 닫혀 있어도 PGM은 동작).
-    송출이 꺼진 로컬 재생과, 선택 항목을 아는 화면이 필요한 스탠바이는
-    화면 창 대기열에 넣어 화면 버튼과 똑같이 실행한다.
-    """
-    action = str(action or "").strip().lower()
-    if action not in _STREAMDECK_IDS:
-        return {"ok": False, "status": 404, "message": "알 수 없는 스트림덱 명령입니다."}
-    if not secrets.compare_digest(str(key or ""), streamdeck_token()):
-        return {"ok": False, "status": 403, "message": "스트림덱 열쇠가 맞지 않습니다. "
-                                        "설정 탭에서 주소를 다시 복사해 주세요."}
-    label = next(a["label"] for a in STREAMDECK_ACTIONS if a["id"] == action)
-    if action != "standby" and PROGRAM_OUT.running:
-        return COMMAND_GATE.execute(
-            "streamdeck:" + action,
-            lambda: _streamdeck_direct(action, label))
-    # v2.4.2: 화면 창이 실행해야 하는 명령은 활성 화면이 없으면 거부한다
-    # (열려 있는 화면이 없으면 대기열에 쌓인 채 아무 일도 일어나지 않는다).
-    if not ui_session_active():
-        return {"ok": False, "status": 409, "action": action, "queued": False,
-                "message": "화면이 열려 있지 않아 실행할 수 없습니다. "
-                           "Play-Recoder 화면을 연 뒤 다시 눌러 주세요."}
-    with _sd_lock:
-        _sd_queue.append((action, time.monotonic()))
-    return {"ok": True, "action": action, "queued": True,
-            "message": f"스트림덱: {label}"}
 
 
-def _streamdeck_direct(action, label):
-    if True:
-        try:
-            if action == "playpause":
-                with PROGRAM.lock:
-                    playing = PROGRAM.mode == "play"
-                ok, msg = PROGRAM.pause() if playing else PROGRAM.play()
-            elif action == "next-standby":
-                ok, msg = PROGRAM.manual_advance()
-            elif action == "take":
-                ok, msg = PROGRAM.take()
-            elif action == "stop":
-                ok, msg = PROGRAM.stop()
-            elif action == "prev":
-                ok, msg = PROGRAM.prev()
-            elif action == "next":
-                # 화면 경로(btnSkip 클릭)와 같은 동작: PVW를 TAKE한다
-                ok, msg = PROGRAM.skip("pgm")
-            elif action == "manual-hold":
-                ok, msg = PROGRAM.set_manual_hold(
-                    not PROGRAM._manual_hold_enabled())
-            else:
-                ok, msg = False, "알 수 없는 스트림덱 명령입니다."
-        except Exception as e:
-            ok, msg = False, f"스트림덱 명령 실패: {e}"
-        return {"ok": ok, "message": msg, "action": action, "queued": False}
 
 
 # --- v2.3.4 방송 상태·명령 중앙 관리 --------------------------------------
-class BroadcastCommandGate:
-    """방송 명령을 한 줄로 세워 실행한다 (중복·동시 실행·순서 역전 방지).
-
-    - 같은 스레드의 중첩 호출(스탠바이→PGM 출력 시작)은 그대로 통과한다.
-    - 다른 스레드의 명령은 앞 명령이 끝날 때까지 기다린다 → ON/OFF가
-      동시에 실행되거나 늦은 응답이 최신 상태를 덮는 일이 없다.
-    - 세대 번호(seq)는 명령마다 올라가 UI가 낡은 응답을 버릴 수 있다.
-    """
-
-    def __init__(self):
-        self._lock = threading.RLock()
-        self._seq = 0
-        self._active = ""
-        self._last = ""
-        self._last_ok = None
-
-    def execute(self, name, fn):
-        with self._lock:
-            outer = not self._active
-            if outer:
-                self._seq += 1
-                self._active = str(name or "")
-            try:
-                result = fn()
-            except Exception:
-                if outer:
-                    self._last, self._last_ok = self._active, False
-                    self._active = ""
-                raise
-            if outer:
-                ok = result[0] if isinstance(result, tuple) and result else None
-                self._last, self._last_ok = self._active, ok
-                self._active = ""
-            return result
-
-    def status(self):
-        # v2.3.5: 잠금을 잡지 않는다. 상태 조회가 이 잠금을 기다리면
-        # PROGRAM.lock을 잡은 채 게이트를 기다리고, 명령 스레드는
-        # 게이트를 잡은 채 PROGRAM.lock을 기다려 교착(스탠바이 멈춤)이 된다.
-        active = self._active
-        return {"seq": self._seq, "active": active,
-                "busy": bool(active), "last": self._last,
-                "last_ok": self._last_ok}
+from app2.output_control import (  # noqa: E402
+    BroadcastCommandGate,
+    COMMAND_GATE,
+    broadcast_state,
+    _output_device_or_preview,
+    _reset_auto_retry,
+    _ensure_watchdog,
+    pgm_output_start,
+    pgm_output_stop,
+    pvw_output_start,
+    pvw_output_stop,
+    passthrough_output_start,
+    passthrough_output_stop,
+    program_onair,
+    standby_on,
+    standby_off_output,
+    cue_pgm,
+    output_off,
+)
 
 
-COMMAND_GATE = BroadcastCommandGate()
 
 
-def broadcast_state():
-    """서버 실제 객체에서 읽은 방송 상태 한 벌 (UI 표시의 기준).
-
-    playback/standby/pgm/pvw/passthrough/audio/decklink를 서로 독립된
-    값으로 돌려준다. UI는 이 값을 그대로 표시하고 자기 추측으로
-    출력 중이라고 표시하지 않는다.
-    """
-    with PROGRAM.lock:
-        mode = PROGRAM.mode
-        current = PROGRAM.current
-    pgm = PROGRAM_OUT.status()
-    pvw = PVW_OUT.status()
-    passthrough = PASSTHROUGH_OUT.status()
-    # 오디오 소유자는 하나만: PGM 출력이 살아 있으면 PGM, 아니면 미리보기.
-    if mode != "play":
-        audio_owner = "none"
-    elif pgm["running"]:
-        audio_owner = "pgm"
-    else:
-        audio_owner = "preview"
-    return {
-        "playback_state": mode,
-        "standby_state": "on" if mode == "standby" else "off",
-        "standby_index": current if mode == "standby" else -1,
-        "pgm_state": ("black" if pgm.get("black_mode") and pgm["running"]
-                      else "on" if pgm["running"] else "off"),
-        "pvw_state": "on" if pvw["running"] else "off",
-        "passthrough_state": "on" if passthrough["running"] else "off",
-        "audio_state": {"owner": audio_owner,
-                        "audible": audio_owner != "none",
-                        "pgm_silent": mode != "play"},
-        "decklink_state": {
-            "pgm": {k: pgm.get(k) for k in
-                    ("connected", "output_supported", "process_running",
-                     "healthy", "frames_flowing", "reconnecting", "error")},
-            "pvw": {k: pvw.get(k) for k in
-                    ("connected", "output_supported", "process_running",
-                     "healthy", "frames_flowing", "reconnecting", "error")},
-            "passthrough": {k: passthrough.get(k) for k in
-                            ("process_running", "healthy", "reconnecting",
-                             "error")},
-        },
-        "command": COMMAND_GATE.status(),
-    }
 
 
-def _output_device_or_preview(settings, role, fallback_key=""):
-    """설정 장치·ffmpeg 지원·인식 여부를 보고 실제 장치 또는 미리보기로 정한다."""
-    dev = role_device(settings, role) or (
-        settings.get(fallback_key, "") if fallback_key else "")
-    detail, _note = decklink_devices_detail()
-    out_supported = decklink_output_available()
-    out_names = [d["name"] for d in detail if d.get("output")]
-    note = ""
-    if dev == "__test__":
-        pass
-    elif not dev:
-        if detail and not out_names:
-            note = "출력 장치가 없어 SDI 송출 없이 화면 미리보기로 동작합니다."
-        elif not out_supported:
-            note = "이 ffmpeg에는 DeckLink 출력이 없어 SDI 송출 없이 화면 미리보기로 동작합니다."
-        elif not detail:
-            note = "DeckLink 장치가 인식되지 않아 SDI 송출 없이 화면 미리보기로 동작합니다."
-    elif not out_supported:
-        note = "이 ffmpeg에는 DeckLink 출력이 없어 SDI 송출 없이 화면 미리보기로 동작합니다."
-        dev = ""
-    elif dev not in out_names:
-        note = f"설정한 DeckLink 출력 장치({dev})를 찾지 못해 SDI 송출 없이 화면 미리보기로 동작합니다."
-        dev = ""
-    return dev, note, out_supported, detail, out_names
 
 
-def _reset_auto_retry(outs):
-    fn = getattr(PROGRAM_OUTPUTS, "reset_auto_retry", None)
-    if callable(fn):
-        fn(outs)
 
 
-def _ensure_watchdog():
-    fn = getattr(PROGRAM_OUTPUTS, "ensure_watchdog", None)
-    if callable(fn):
-        fn()
 
 
-def pgm_output_start():
-    """PGM 출력만 켠다. PVW·패스스루·재생 상태는 건드리지 않는다."""
-    def _run():
-        _reset_auto_retry((PROGRAM_OUT,))
-        _ensure_watchdog()
-        if PROGRAM_OUT.running:
-            PROGRAM_OUT.was_running = True
-            PROGRAM._cue_pvw_async()
-            return True, "PGM 출력 중입니다."
-        settings = load_settings()
-        pgm_dev, preview_note, _sup, _detail, _names = \
-            _output_device_or_preview(settings, "pgm_out", "port_play_out")
-        if preview_note:
-            preview_note = preview_note.replace("화면 미리보기로",
-                                                "화면 미리보기(PGM)로")
-        ok, msg = PROGRAM_OUT.start(pgm_dev)
-        if not ok and pgm_dev:
-            fail_msg = msg
-            ok2, msg2 = PROGRAM_OUT.start("")
-            if ok2:
-                ok, msg = ok2, msg2
-                preview_note = (f"SDI 출력을 시작하지 못해({fail_msg}) "
-                                "SDI 송출 없이 화면 미리보기(PGM)로 동작합니다.")
-        if ok:
-            PROGRAM_OUT.was_running = True
-            PROGRAM_OUT.black_mode = False
-            PROGRAM.start_clock()
-            # v2.3.6: 출력이 켜진 뒤 PVW 다음 항목을 세운다. 스탠바이를
-            # 먼저 하면 출력 꺼짐 상태라 PVW 준비가 건너뛰어져 대기가 없었다.
-            PROGRAM._cue_pvw_async()
-            if preview_note:
-                msg += " · " + preview_note
-        return ok, msg
-    return COMMAND_GATE.execute("pgm_output_start", _run)
 
 
-def pgm_output_stop(mode="disable"):
-    """PGM 출력만 끈다. PVW·패스스루는 계속 작동한다.
-
-    mode="disable": DeckLink 출력 자체를 중지한다(신호 없음, 기본).
-    mode="black": SDI 연결은 유지하고 검은 화면+무음을 송출한다.
-    """
-    def _run():
-        if mode == "black":
-            PROGRAM.stop()          # PGM 버스 = 블랙+무음, PVW 대기는 유지
-            if not PROGRAM_OUT.running:
-                ok, msg = pgm_output_start()
-                if not ok:
-                    return ok, msg
-            PROGRAM_OUT.black_mode = True
-            PROGRAM.start_clock()
-            return True, "PGM 블랙 송출 중입니다 (SDI 연결 유지)."
-        PROGRAM_OUT.was_running = False
-        PROGRAM_OUT.reconnecting = False
-        PROGRAM_OUT.black_mode = False
-        return PROGRAM_OUT.stop()
-    return COMMAND_GATE.execute("pgm_output_stop", _run)
 
 
-def pvw_output_start():
-    """PVW 출력만 켠다. PGM·패스스루는 건드리지 않는다."""
-    def _run():
-        _reset_auto_retry((PVW_OUT,))
-        _ensure_watchdog()
-        if PVW_OUT.running:
-            PVW_OUT.was_running = True
-            return True, "PVW 출력 중입니다."
-        settings = load_settings()
-        pvw_dev = role_device(settings, "pvw_out")
-        if not pvw_dev:
-            return False, "PVW 출력 포트가 배정되지 않았습니다."
-        _dev, _note, out_supported, detail, out_names = \
-            _output_device_or_preview(settings, "pvw_out")
-        if pvw_dev != "__test__" and (not out_supported
-                                      or (detail and pvw_dev not in out_names)):
-            return False, "PVW 출력 장치를 찾지 못했습니다."
-        ok, msg = PVW_OUT.start(pvw_dev)
-        PVW_OUT.was_running = ok
-        if ok:
-            PROGRAM.start_clock()
-            PROGRAM._cue_pvw_async(force=True)
-        return ok, msg
-    return COMMAND_GATE.execute("pvw_output_start", _run)
 
 
-def pvw_output_stop():
-    """PVW 출력만 끈다. PGM 재생·출력에 영향을 주지 않는다."""
-    def _run():
-        PVW_OUT.was_running = False
-        PVW_OUT.reconnecting = False
-        return PVW_OUT.stop()
-    return COMMAND_GATE.execute("pvw_output_stop", _run)
 
 
-def passthrough_output_start():
-    """패스스루 출력만 켠다. PGM 재생에 영향을 주지 않는다."""
-    def _run():
-        _reset_auto_retry((PASSTHROUGH_OUT,))
-        _ensure_watchdog()
-        if PASSTHROUGH_OUT.running:
-            PASSTHROUGH_OUT.was_running = True
-            return True, "패스스루 출력 중입니다."
-        settings = load_settings()
-        pass_dev = role_device(settings, "passthrough_out")
-        pass_in = role_device(settings, "rec_in")
-        if not pass_dev or not pass_in:
-            return False, "하이퍼덱 입력 또는 패스스루 출력 포트가 비어 있습니다."
-        if not (decklink_output_available()
-                or "__test__" in (pass_dev, pass_in)):
-            return False, "이 ffmpeg에는 DeckLink 출력이 없습니다."
-        ok, msg = PASSTHROUGH_OUT.start(pass_in, pass_dev)
-        PASSTHROUGH_OUT.was_running = ok
-        return ok, msg
-    return COMMAND_GATE.execute("passthrough_output_start", _run)
 
 
-def passthrough_output_stop():
-    """패스스루 출력만 끈다. PGM 재생에 영향을 주지 않는다."""
-    def _run():
-        PASSTHROUGH_OUT.was_running = False
-        PASSTHROUGH_OUT.reconnecting = False
-        return PASSTHROUGH_OUT.stop()
-    return COMMAND_GATE.execute("passthrough_output_stop", _run)
 
 
-def program_onair(on=True):
-    """전체 출력 켜기/끄기 (옛 /api/output/start·stop 호환).
-
-    v2.3.4: 개별 출력은 pgm/pvw/passthrough_output_start/stop으로
-    독립 제어하고, 이 함수는 '전체' 명령일 때만 모든 출력을 다룬다.
-    스탠바이 ON/OFF는 이 함수를 쓰지 않는다.
-    """
-    def _run():
-        if on:
-            ok, msg = pgm_output_start()
-            if not ok:
-                return ok, msg
-            settings = load_settings()
-            if role_device(settings, "pvw_out"):
-                pvw_ok, pvw_msg = pvw_output_start()
-                msg += (f" · {role_port(settings, 'pvw_out')}번 PVW 출력도 켰습니다."
-                        if pvw_ok else
-                        " · PVW 출력은 시작하지 못했습니다: " + pvw_msg)
-            if role_device(settings, "passthrough_out") and \
-                    role_device(settings, "rec_in"):
-                pass_ok, pass_msg = passthrough_output_start()
-                msg += " · " + pass_msg if pass_ok else \
-                    " · 패스스루 출력은 시작하지 못했습니다: " + pass_msg
-            PROGRAM._cue_pvw_async(force=True)
-            return ok, msg
-        # 전체 종료: 모든 출력 + 재생 엔진 + 미리보기 피드 + 시계
-        pvw_output_stop()
-        passthrough_output_stop()
-        ok, msg = pgm_output_stop("disable")
-        st = MONITOR.status()
-        if st["running"] and st["source"] == "program":
-            MONITOR.stop()
-            msg += " · 모니터 출력(프로그램)도 멈췄습니다."
-        PROGRAM.stop()
-        try:
-            PROGRAM_FEED.stop()
-            PVW_FEED.stop()
-        except Exception:
-            pass
-        PROGRAM.stop_clock()
-        return ok, msg
-    return COMMAND_GATE.execute("program_onair", _run)
 
 
-def standby_on(index=None):
-    """스탠바이 ON: PGM 첫 화면 대기 + DeckLink PGM 출력만 켠다.
-
-    PVW·패스스루는 기존 상태를 유지한다. 실제 출력 시작 여부를
-    확인해 실패하면 스탠바이를 되돌린다.
-    """
-    def _run():
-        # v2.3.6: 덱링크 출력을 먼저 켜고 그 다음 첫 화면을 댄다.
-        # 반대 순서면 스탠바이 시계가 도는 중에 출력 ffmpeg가 떠서
-        # 시작 구간 쌍이 깨져 재생 때 송출 립싱크만 어긋났다.
-        was_running = PROGRAM_OUT.running
-        if not was_running:
-            ok2, msg2 = pgm_output_start()
-            if not ok2 or not PROGRAM_OUT.running:
-                return False, f"스탠바이를 켜지 못했습니다 (덱링크 출력 시작 실패: {msg2})"
-        else:
-            PROGRAM_OUT.black_mode = False
-        ok, msg = PROGRAM.standby(index)
-        if not ok:
-            if not was_running:
-                pgm_output_stop("disable")
-            return ok, msg
-        if not was_running:
-            msg += " · 덱링크 출력 ON"
-            if not PROGRAM_OUT.status().get("hardware"):
-                msg += " (SDI 장치 없이 화면 미리보기)"
-        return True, msg
-    return COMMAND_GATE.execute("standby_on", _run)
 
 
-def standby_off_output():
-    """스탠바이 OFF: PGM 출력만 비활성화한다 (블랙 신호도 내보내지 않음).
-
-    PVW·패스스루·미리보기 피드·재생 엔진 전체는 끄지 않는다.
-    PGM 미리보기는 블랙 프레임이 계속 게시돼 검게 보인다.
-    """
-    def _run():
-        with PROGRAM.lock:
-            if PROGRAM.mode != "standby":
-                return False, "스탠바이 상태가 아닙니다."
-            item = PROGRAM.current_item()
-        ok, _msg = PROGRAM.standby_off()   # PVW 대기 유지, PGM 블랙 게시
-        if not ok:
-            return ok, _msg
-        ok, msg = pgm_output_stop("disable")
-        name = (item or {}).get("name", "")
-        if not ok:
-            return ok, msg
-        return True, f"⏸ 스탠바이 OFF: {name} 대기를 취소했습니다 (덱링크 출력 OFF · 미리보기 블랙)."
-    return COMMAND_GATE.execute("standby_off", _run)
 
 
-def cue_pgm(index=None):
-    """PGM 대기만 한다. 덱링크 출력 ON/OFF는 건드리지 않는다."""
-    def _run():
-        ok, msg = PROGRAM.standby(index)
-        if ok:
-            PROGRAM._cue_pvw_async(force=True)   # 다음 항목을 PVW에 대기
-        return ok, msg
-    return COMMAND_GATE.execute("cue_pgm", _run)
 
 
-def output_off():
-    """스탠바이 버튼 OFF: 재생 중이어도 정지하고 덱링크 출력을 끈다."""
-    def _run():
-        with PROGRAM.lock:
-            mode = PROGRAM.mode
-        if mode == "standby":
-            return standby_off_output()
-        PROGRAM.stop()
-        ok, msg = pgm_output_stop("disable")
-        return ok, ("덱링크 출력 OFF" if ok else msg)
-    return COMMAND_GATE.execute("standby_off", _run)
 
 
 # --- v2.3.9: E-VCR(Auto-News) 연동 ------------------------------------------
@@ -2339,402 +1913,60 @@ def output_off():
 # 불러온다. 규약 문서: Auto-News docs/EVCR_BRIDGE.md
 #   GET  {E-VCR}/api/clips        → { ok, clips:[{id,name,path,duration_s,size}], count }
 #   evcr-playlist/1.0             → 슬롯별 지정(evcr_clip) / 빈 슬롯(slot_status=empty)
-EVCR_FORMAT = "evcr-playlist/1.0"
-EVCR_CLIPS_PORT = int(os.environ.get("PLAYRECODER_EVCR_PORT", "8780"))
-CLIP_ID_LEN = 12
-_CLIP_PROBE_CACHE = {}
-_CLIP_PROBE_LOCK = threading.Lock()
+from app2.clips import (  # noqa: E402
+    EVCR_FORMAT,
+    EVCR_CLIPS_PORT,
+    CLIP_ID_LEN,
+    _CLIP_PROBE_CACHE,
+    _CLIP_PROBE_LOCK,
+    EVCR_ITEM_KEYS,
+    clip_id_for,
+    clip_library_dirs,
+    clip_probe_duration,
+    clip_entry,
+    list_clips,
+    _evcr_path_key,
+    _evcr_name_key,
+    match_evcr_clip,
+    suggest_clip_for,
+    _evcr_blank_item,
+    evcr_import_items,
+    evcr_normalize_url,
+    evcr_fetch_remote,
+    reveal_in_file_manager,
+    ClipsHandler,
+)
 # 플레이리스트 저장·불러오기에서 그대로 보존할 E-VCR 항목 속성
-EVCR_ITEM_KEYS = ("title", "note", "empty", "slot_status", "evcr_clip",
-                  "evcr_order", "evcr_article_id", "evcr_item_type",
-                  "evcr_status", "evcr_duration", "title_match_key",
-                  "evcr_requested", "suggest_clip", "evcr_missing_reason")
 
 
-def clip_id_for(path):
-    """클립 ID — 파일 경로로 정해지는 안정적인 해시(같은 파일이면 언제나 같은 ID)."""
-    key = os.path.normcase(os.path.abspath(str(path)))
-    return "cl_" + hashlib.sha1(key.encode("utf-8")).hexdigest()[:CLIP_ID_LEN]
 
 
-def clip_library_dirs(settings=None):
-    """클립 목록에 넣을 폴더 — 설정(clip_library_dirs) + 업로드·녹화 폴더."""
-    settings = settings if settings is not None else load_settings()
-    raw = settings.get("clip_library_dirs") or []
-    if isinstance(raw, str):
-        raw = re.split(r"[;\r\n]+", raw)
-    dirs, seen = [], set()
-    for s in list(raw) + [str(UPLOAD_DIR), str(APP_DATA / "recordings")]:
-        s = str(s or "").strip()
-        if not s:
-            continue
-        try:
-            p = Path(s).expanduser()
-            key = os.path.normcase(os.path.abspath(str(p)))
-        except Exception:
-            continue
-        if key in seen:
-            continue
-        seen.add(key)
-        dirs.append(p)
-    return dirs
 
 
-def clip_probe_duration(path):
-    """클립 길이(초) — 파일 크기·수정 시각이 같으면 이전 결과를 다시 쓴다."""
-    try:
-        st = os.stat(path)
-    except OSError:
-        return 0.0
-    sig = (st.st_mtime_ns, st.st_size)
-    key = os.path.normcase(os.path.abspath(str(path)))
-    with _CLIP_PROBE_LOCK:
-        hit = _CLIP_PROBE_CACHE.get(key)
-    if hit and hit[0] == sig:
-        return hit[1]
-    try:
-        info = probe(path)
-    except Exception:
-        info = None
-    dur = float((info or {}).get("duration") or 0.0)
-    with _CLIP_PROBE_LOCK:
-        _CLIP_PROBE_CACHE[key] = (sig, dur)
-    return dur
 
 
-def clip_entry(path, name=None):
-    p = Path(path)
-    try:
-        size = p.stat().st_size
-    except OSError:
-        size = 0
-    return {"id": clip_id_for(p), "name": name or (p.stem or p.name),
-            "path": str(p), "duration_s": round(clip_probe_duration(p), 3),
-            "size": int(size)}
 
 
-def list_clips(settings=None):
-    """E-VCR에 보여 줄 클립 목록 — 클립 폴더 + 업로드·녹화 폴더 + 저장된 플레이리스트의 클립.
-
-    영상 파일만 넣고 경로가 같은 파일은 한 번만 센다.
-    """
-    settings = settings if settings is not None else load_settings()
-    try:
-        migrate_legacy_playlists()
-    except Exception:
-        pass
-    paths, seen = [], set()
-
-    def add(p):
-        try:
-            p = Path(p)
-            if not p.is_file() or p.suffix.lower() not in VIDEO_EXTS:
-                return
-            key = os.path.normcase(os.path.abspath(str(p)))
-        except OSError:
-            return
-        if key in seen:
-            return
-        seen.add(key)
-        paths.append(p)
-
-    for d in clip_library_dirs(settings):
-        try:
-            if d.is_dir():
-                for f in sorted(d.iterdir()):
-                    add(f)
-        except OSError:
-            continue
-    try:
-        saved = sorted(PLAYLIST_DIR.glob("*.json"))
-    except OSError:
-        saved = []
-    for f in saved:
-        try:
-            data = json.loads(f.read_text(encoding="utf-8"))
-        except Exception:
-            continue
-        for e in (data.get("items") or data.get("paths") or []):
-            path = e.get("path") if isinstance(e, dict) else e
-            if path:
-                add(path)
-    clips = [clip_entry(p) for p in paths]
-    clips.sort(key=lambda c: (str(c["name"]).casefold(), str(c["path"]).casefold()))
-    return clips
 
 
-def _evcr_path_key(path):
-    s = str(path or "").strip()
-    if not s:
-        return ""
-    try:
-        return os.path.normcase(os.path.abspath(s))
-    except Exception:
-        return s.lower()
 
 
-def _evcr_name_key(name):
-    return re.sub(r"[\s_\-.]+", "", str(name or "").strip().lower())
 
 
-def match_evcr_clip(clip, clips):
-    """evcr_clip 지정값을 로컬 클립과 맞춘다 — id → path → name 순."""
-    if not isinstance(clip, dict):
-        return None
-    cid = str(clip.get("id") or "").strip()
-    if cid:
-        for c in clips:
-            if c["id"] == cid:
-                return c
-    cpath = _evcr_path_key(clip.get("path"))
-    if cpath:
-        for c in clips:
-            if _evcr_path_key(c["path"]) == cpath:
-                return c
-    cname = str(clip.get("name") or "").strip()
-    if cname:
-        keys = {_evcr_name_key(cname)}
-        if Path(cname).suffix.lower() in VIDEO_EXTS:
-            keys.add(_evcr_name_key(Path(cname).stem))
-        keys.discard("")
-        for c in clips:
-            ck = {_evcr_name_key(c["name"]),
-                  _evcr_name_key(Path(c["path"]).stem),
-                  _evcr_name_key(Path(c["path"]).name)}
-            if keys & ck:
-                return c
-    return None
 
 
-def suggest_clip_for(title_key, clips):
-    """빈 슬롯의 title_match_key로 같은 이름의 완성 영상을 찾아 '추천'만 한다(자동 배정 안 함)."""
-    k = _evcr_name_key(title_key)
-    if not k:
-        return None
-    exact = [c for c in clips if _evcr_name_key(c["name"]) == k]
-    if len(exact) == 1:
-        return dict(exact[0])
-    if len(k) >= 4:
-        part = [c for c in clips
-                if k in _evcr_name_key(c["name"]) or _evcr_name_key(c["name"]) in k]
-        if len(part) == 1:
-            return dict(part[0])
-    return None
 
 
-def _evcr_blank_item(title, extra=None):
-    """빈 슬롯(클립 미지정) 항목 — 큐시트 줄·제목·순서는 남기고 영상 파일만 없다."""
-    item = {"path": "", "name": title, "title": title, "duration": 0, "size": 0,
-            "codec": "", "width": 0, "height": 0, "empty": True,
-            "slot_status": "empty", "evcr_clip": None}
-    for k, v in (extra or {}).items():
-        if v is not None:
-            item[k] = v
-    return item
 
 
-def evcr_import_items(payload, clips=None, source="file"):
-    """evcr-playlist/1.0 → Play-Recoder 플레이리스트 항목 목록.
-
-    - slot_status=assigned + evcr_clip → 로컬 클립과 id→path→name 순으로 맞춰 자동 연결.
-      디스크에 없으면 slot_status=missing 으로 알리고 빈 슬롯처럼 교체할 수 있게 둔다.
-    - slot_status=empty 또는 evcr_clip=null → 버리지 않고 빈 슬롯으로 그대로 추가.
-    """
-    if not isinstance(payload, dict):
-        raise ValueError("evcr-playlist JSON 객체가 아닙니다.")
-    fmt = str(payload.get("format") or "").strip()
-    if fmt and fmt != EVCR_FORMAT:
-        raise ValueError(f"지원하지 않는 형식입니다: {fmt} (evcr-playlist/1.0만 지원)")
-    raw_items = payload.get("items")
-    if not isinstance(raw_items, list):
-        raise ValueError("evcr-playlist에 items 목록이 없습니다.")
-    clips = list_clips() if clips is None else clips
-    out = []
-    counts = {"assigned": 0, "matched": 0, "missing": 0, "empty": 0}
-    for pos, raw in enumerate(raw_items):
-        if not isinstance(raw, dict):
-            continue
-        try:
-            order = int(raw.get("order"))
-        except (TypeError, ValueError):
-            order = pos + 1
-        title = str(raw.get("title") or "").strip() or f"{order}번 항목"
-        base = {"title": title,
-                "note": str(raw.get("note") or raw.get("memo") or "").strip(),
-                "evcr_order": order,
-                "evcr_article_id": str(raw.get("article_id") or ""),
-                "evcr_item_type": str(raw.get("item_type") or raw.get("fmt") or ""),
-                "evcr_status": str(raw.get("status") or ""),
-                "evcr_duration": float(raw.get("duration_sec") or raw.get("duration") or 0),
-                "title_match_key": str(raw.get("title_match_key") or "")}
-        clip = raw.get("evcr_clip") if isinstance(raw.get("evcr_clip"), dict) else None
-        slot = str(raw.get("slot_status") or "").strip().lower()
-        clip_filled = bool(clip and (str(clip.get("id") or "").strip()
-                                     or str(clip.get("path") or "").strip()
-                                     or str(clip.get("name") or "").strip()))
-        if slot == "empty" or not clip_filled:
-            counts["empty"] += 1
-            sug = suggest_clip_for(base["title_match_key"], clips)
-            extra = {**base, "slot_status": "empty"}
-            if sug:
-                extra["suggest_clip"] = sug
-            out.append(_evcr_blank_item(title, extra))
-            continue
-        counts["assigned"] += 1
-        hit = match_evcr_clip(clip, clips)
-        if hit is not None:
-            info = probe(hit["path"]) or {}
-            item = dict(info) if info else {
-                "path": hit["path"], "name": Path(hit["path"]).name,
-                "duration": float(hit.get("duration_s") or 0), "codec": "",
-                "width": 0, "height": 0, "size": int(hit.get("size") or 0)}
-            item.update(base)
-            item.update({"empty": False, "slot_status": "assigned",
-                         "clip_id": hit["id"],
-                         "evcr_clip": {k: v for k, v in clip.items() if v is not None}})
-            counts["matched"] += 1
-            out.append(item)
-        else:
-            counts["missing"] += 1
-            name = str(clip.get("name") or clip.get("path") or title)
-            out.append(_evcr_blank_item(title, {**base, "name": name,
-                                                "slot_status": "missing",
-                                                "evcr_clip": dict(clip),
-                                                "evcr_requested": dict(clip),
-                                                "evcr_missing_reason":
-                                                    "지정된 클립을 이 PC에서 찾지 못했습니다."}))
-    return {"ok": True, "format": EVCR_FORMAT,
-            "date": str(payload.get("date") or ""),
-            "news_id": str(payload.get("news_id") or ""),
-            "news_name": str(payload.get("news_name") or ""),
-            "title": str(payload.get("title") or ""),
-            "status": str(payload.get("status") or ""),
-            "generated_at": str(payload.get("generated_at") or ""),
-            "source": source, "count": len(out),
-            "summary": {"total": len(out), **counts}, "files": out}
 
 
-def evcr_normalize_url(url):
-    url = str(url or "").strip().rstrip("/")
-    if url and "://" not in url:
-        url = "http://" + url
-    return url
 
 
-def evcr_fetch_remote(base_url, date="", news="", token="", timeout=5.0):
-    """Auto-News 서버의 GET /api/hooks/evcr?date=&news= 를 불러와 플레이리스트 항목으로 바꾼다.
-
-    오프라인·미인증·응답 오류에도 예외를 던지지 않고 안내용 JSON을 돌려준다.
-    토큰은 이 요청에만 쓰고 저장·로그하지 않는다.
-    """
-    base = evcr_normalize_url(base_url)
-    if not base:
-        return {"ok": False, "status": "unconfigured",
-                "message": "Auto-News 서버 주소를 넣어 주세요."}
-    parts = urllib.parse.urlparse(base)
-    if parts.scheme not in ("http", "https") or not parts.netloc:
-        return {"ok": False, "status": "invalid",
-                "message": "Auto-News 주소가 올바르지 않습니다. 예: http://192.168.0.10:8780"}
-    qs = {}
-    if date:
-        qs["date"] = date
-    if news:
-        qs["news"] = news
-    url = base + "/api/hooks/evcr" + (("?" + urllib.parse.urlencode(qs)) if qs else "")
-    headers = {"Accept": "application/json"}
-    if token:
-        headers["Authorization"] = "Bearer " + token
-    try:
-        req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            raw = r.read()
-    except urllib.error.HTTPError as e:
-        if e.code in (401, 403):
-            return {"ok": False, "status": "unauthorized",
-                    "message": f"Auto-News 로그인이 필요합니다 (HTTP {e.code}). "
-                               "로그인 토큰을 넣거나 Auto-News에서 내보낸 JSON 파일을 가져오세요."}
-        return {"ok": False, "status": "offline",
-                "message": f"Auto-News가 응답하지 않았습니다 (HTTP {e.code})."}
-    except Exception as e:
-        return {"ok": False, "status": "offline",
-                "message": f"Auto-News 서버에 연결할 수 없습니다: {e}"}
-    try:
-        payload = json.loads(raw.decode("utf-8-sig"))
-    except Exception:
-        return {"ok": False, "status": "bad_response",
-                "message": "Auto-News 응답이 JSON이 아닙니다."}
-    try:
-        res = evcr_import_items(payload, source="autonews")
-    except ValueError as e:
-        return {"ok": False, "status": "bad_response", "message": str(e)}
-    res["status"] = "connected"
-    res["server_url"] = base
-    return res
 
 
-def reveal_in_file_manager(path, platform=None, popen=None):
-    """파일 위치 열기 — 윈도우는 탐색기에서 선택, 맥은 Finder에서 보기."""
-    p = Path(str(path or ""))
-    if not str(path or "").strip() or not p.exists():
-        return False, "파일을 찾을 수 없습니다."
-    plat = platform or sys.platform
-    run = popen or _popen_hidden
-    try:
-        if plat == "darwin":
-            argv = ["open", "-R", str(p)]
-        elif plat.startswith("win") or os.name == "nt":
-            argv = ["explorer", "/select," + str(p)]
-        else:
-            argv = ["xdg-open", str(p.parent)]
-        run(argv, stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except Exception as e:
-        return False, f"파일 위치를 열지 못했습니다: {e}"
-    return True, "파일 위치를 열었습니다."
 
 
-class ClipsHandler(BaseHTTPRequestHandler):
-    """E-VCR 클립 목록 전용 읽기 전용 서버 (LAN 공개 · 0.0.0.0:8780).
-
-    Auto-News 서버가 GET /api/clips 로 클립 목록을 조회한다.
-    읽기 외의 어떤 요청도 받지 않는다 (파일 쓰기·설정 변경·재생 조작 없음).
-    """
-    protocol_version = "HTTP/1.1"
-
-    def log_message(self, *args):
-        pass
-
-    def _send_json(self, obj, code=200):
-        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(body)
-
-    def do_OPTIONS(self):
-        self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
-        self.send_header("Content-Length", "0")
-        self.end_headers()
-
-    def do_GET(self):
-        u = urllib.parse.urlparse(self.path)
-        if u.path == "/api/clips":
-            clips = list_clips()
-            self._send_json({"ok": True, "clips": clips, "count": len(clips)})
-        elif u.path == "/api/health":
-            self._send_json({"ok": True, "app": "play-recoder",
-                             "version": APP_VERSION})
-        else:
-            self._send_json({"ok": False, "message": "이 포트는 클립 목록(/api/clips)만 제공합니다."}, 404)
-
-    def do_POST(self):
-        self._send_json({"ok": False, "message": "읽기 전용 포트입니다."}, 405)
 
 
 # v2.4.2 #20: HTTP 라우트(기능별 위임) — app2/routes/*
@@ -3204,654 +2436,105 @@ _EXIT = os._exit  # 시험에서 바꿔 끼울 수 있게 (프로세스를 실�
 # --- Broadcast OS Core (Phase 2) 비침습 브리지 --------------------------
 # 기존 재생·녹화·송출 흐름은 그대로 두고, 읽기 전용 상태 조회(GET /api/os/status)
 # 용도로 app.bootstrap → app.application 의 Core 인스턴스만 조립한다.
-_BROADCAST_OS = None
-_BROADCAST_OS_ERROR = ""
+from app2.broadcast_bridge import (  # noqa: E402
+    _BROADCAST_OS,
+    _BROADCAST_OS_ERROR,
+    broadcast_os,
+    _DL_OWNERSHIP_CHANNELS,
+    _hardware_locks,
+    _output_ownership,
+    _decklink_lock_resource,
+    _preview_lease_still_held,
+    _lock_conflict_dict,
+    _with_lock_conflict,
+    _acquire_ownership_channels,
+    _release_ownership_channels,
+    _attach_hardware_wiring,
+    _cached_decklink_probe,
+    _hyperdeck_registry_entries,
+    _sync_hyperdeck_registry,
+    _sync_decklink_registry,
+    _hyperdeck_lock_owner,
+    _HD_EXPECTED_STATE,
+    _hyperdeck_acquire,
+    _hyperdeck_release,
+    _PROGRAM_OS_ROUTES,
+    _PROGRAM_OS_ADAPTER,
+    _ProgramPlayoutAdapter,
+    _program_playout_adapter,
+    _attach_program_adapter,
+    _program_media_status,
+    _attach_media_observer,
+    _program_command,
+    broadcast_os_status,
+    stop_all_media,
+    schedule_server_shutdown,
+)
 
 
-def broadcast_os():
-    """Broadcast OS Core 인스턴스를 반환한다 (실패해도 기존 기능에는 영향 없음)."""
-    global _BROADCAST_OS, _BROADCAST_OS_ERROR
-    if _BROADCAST_OS is None:
-        try:
-            _BROADCAST_OS = _init_broadcast_os(app_version=APP_VERSION)
-        except Exception as e:  # 방어용: Core 초기화 실패가 서버를 막지 않는다
-            _BROADCAST_OS_ERROR = str(e)
-    if _BROADCAST_OS is not None:
-        try:
-            _attach_program_adapter(_BROADCAST_OS)
-        except Exception:
-            pass
-        try:
-            _attach_media_observer(_BROADCAST_OS)
-        except Exception:
-            pass
-        try:
-            _attach_hardware_wiring(_BROADCAST_OS)
-        except Exception:
-            pass
-    return _BROADCAST_OS
 
 
 # --- Broadcast OS v2.4.1: 실경로 HardwareLockManager·장치 레지스트리 연결 ---
 # server.py 의 실제 출력·녹화·HyperDeck 명령 경로가 이 잠금을 먼저 얻는다.
-_DL_OWNERSHIP_CHANNELS = {
-    "pgm_out": (("pgm_video", "pgm_audio"), "playout"),
-    "pvw_out": (("pvw_video", "pvw_audio"), "preview_engine"),
-}
 
 
-def _hardware_locks():
-    """현재 Broadcast OS 앱의 HardwareLockManager (초기화 실패 시 None)."""
-    try:
-        app = broadcast_os()
-    except Exception:
-        app = None
-    return getattr(app, "hardware_locks", None) if app is not None else None
 
 
-def _output_ownership():
-    try:
-        app = broadcast_os()
-    except Exception:
-        app = None
-    return getattr(app, "output_ownership", None) if app is not None else None
 
 
-def _decklink_lock_resource(role, device, direction="out"):
-    """역할·장치 → 실장비 잠금 자원 ID.
-
-    실제 DeckLink/UltraStudio 장치는 물리 포트 자원 ``decklink.device:<장치>``.
-    UltraStudio 4K Mini 같은 풀듀플렉스 장치는 방향을 나눠 ``:out``/``:in``
-    으로 입력·출력 동시 사용을 허용한다. __test__·파일 출력은 역할 자원
-    ``decklink.role:<역할>`` 을 쓴다.
-    """
-    dev = str(device or "").strip()
-    if dev and dev != "__test__" and not dev.startswith("file:"):
-        if is_full_duplex_device(dev):
-            return f"decklink.device:{dev}:{direction}"
-        return f"decklink.device:{dev}"
-    return f"decklink.role:{role}"
 
 
-def _preview_lease_still_held(lm, resource, lease_id):
-    """미리보기가 잡은 입력 잠금이 아직 그대로인지 (녹화가 선점하면 False)."""
-    try:
-        held = lm.owner_of(resource)
-    except Exception:
-        return False
-    return bool(held and held.get("owner") == PREVIEW_LOCK_OWNER
-                and held.get("lease_id") == lease_id)
 
 
-def _lock_conflict_dict(res):
-    """HardwareLockManager 실패 결과를 일관된 충돌 응답 dict 로 정리한다."""
-    if not isinstance(res, dict) or res.get("ok"):
-        return None
-    out = dict(res)
-    out.setdefault("code", RESOURCE_LOCKED)
-    if not out.get("message"):
-        out["message"] = (f"{out['code']}: {out.get('resource', '')} 자원을 "
-                          f"사용할 수 없습니다.")
-    return out
 
 
-def _with_lock_conflict(payload, conflict):
-    """응답에 RESOURCE_LOCKED 구조 필드를 붙인다(409 응답용)."""
-    conflict = _lock_conflict_dict(conflict)
-    if conflict is None:
-        return dict(payload)
-    out = dict(payload)
-    out["ok"] = False
-    out["code"] = conflict.get("code", RESOURCE_LOCKED)
-    out["owner"] = conflict.get("owner")
-    out["resource"] = conflict.get("resource")
-    out["reason"] = conflict.get("reason")
-    out["conflict"] = conflict
-    if not out.get("message"):
-        out["message"] = conflict.get("message", "")
-    return out
 
 
-def _acquire_ownership_channels(role, owner, item_id=""):
-    """OutputOwnership 의 PGM/PVW 채널 소유권을 1:1 로 함께 잡는다(fail-closed).
-
-    반환: ``(conflict_or_None, newly_acquired_channels)`` — 이미 같은 소유자
-    (PlayoutEngine 등)가 갖고 있던 채널은 새로 얻은 것이 아니므로 해제 대상에서 뺀다.
-    """
-    spec = _DL_OWNERSHIP_CHANNELS.get(role)
-    oo = _output_ownership()
-    if spec is None or oo is None:
-        return None, []
-    channels, engine = spec
-    newly = []
-    for ch in channels:
-        try:
-            res = oo.acquire(ch, owner, engine=engine, item_id=str(item_id or ""))
-        except Exception as exc:
-            res = {"ok": False, "reason": f"ownership_error: {exc}"}
-        if not res.get("ok") and res.get("reason") != "already_owner":
-            for done in newly:
-                try:
-                    oo.release(done, owner, reason="acquire_rollback")
-                except Exception:
-                    pass
-            cur = None
-            try:
-                cur = oo.owner(ch)
-            except Exception:
-                cur = None
-            return {
-                "ok": False, "code": RESOURCE_LOCKED,
-                "reason": str(res.get("reason") or "ownership_conflict"),
-                "resource": str(ch),
-                "owner": (cur or {}).get("consumer_id"),
-                "message": (f"RESOURCE_LOCKED: {ch} 출력 채널은 "
-                            f"{(cur or {}).get('consumer_id') or '다른 소유자'} "
-                            f"이(가) 사용 중입니다 "
-                            f"({res.get('reason', 'ownership_conflict')})."),
-                "conflict": True,
-            }, newly
-        if res.get("reason") == "acquired":
-            newly.append(ch)
-    return None, newly
 
 
-def _release_ownership_channels(channels, owner, reason="released"):
-    oo = _output_ownership()
-    if oo is None:
-        return
-    for ch in (channels or []):
-        try:
-            oo.release(ch, owner, reason=reason)
-        except Exception:
-            pass
 
 
-def _attach_hardware_wiring(app):
-    """Broadcast OS 앱의 DeviceManager 를 서버 실장비 목록·HyperDeck 레지스트리에 연결."""
-    dm = getattr(app, "device_manager", None)
-    if dm is not None and not getattr(dm, "_server_wired", False):
-        try:
-            dm.set_probes(probe=_cached_decklink_probe, gpu_probe=detect_gpu)
-            dm._server_wired = True
-        except Exception:
-            pass
-    _sync_hyperdeck_registry(app)
 
 
-def _cached_decklink_probe(force=False):
-    """서버 DeckLink 장치 캐시만 돌려준다 (상태 조회가 ffmpeg 를 새로 띄우지 않게)."""
-    if force:
-        detail, _note = decklink_devices_detail(force=True)
-        return detail
-    cache = _DECKLINK_DETAIL_CACHE
-    if cache.get("detail") is not None:
-        return [dict(d) for d in cache["detail"]]
-    return []
 
 
-def _hyperdeck_registry_entries():
-    entries = []
-    try:
-        settings = load_settings()
-    except Exception:
-        settings = {}
-    for idx, deck in sorted(getattr(HYPERDECKS, "decks", {}).items()):
-        try:
-            st = deck.status(refresh=False)
-        except Exception:
-            st = {"connected": False, "state": "연결 안 됨"}
-        ip_text = (getattr(deck, "ip_text", "") or
-                   str(settings.get(f"hyperdeck{idx}_ip", "") or ""))
-        host, port = parse_hyperdeck_host(ip_text)
-        connected = bool(st.get("connected"))
-        entries.append({
-            "device_id": f"hyperdeck:{idx}",
-            "device_type": "hyperdeck",
-            "name": f"HyperDeck {idx}",
-            "model": str(st.get("model") or getattr(deck, "model", "") or ""),
-            "host": host, "port": port,
-            "input_channels": 0, "output_channels": 1, "audio_channels": 2,
-            "capabilities": ["playback", "record"],
-            "resources": [f"hyperdeck:{idx}"],
-            "status": "online" if connected else "offline",
-            "device_status": ("connect" if connected else "offline"),
-            "connected": connected,
-            "current_mode": str(st.get("raw_status") or st.get("state") or ""),
-            "hardware_required": not connected,
-            "metadata": {
-                "state": st.get("state", ""),
-                "raw_status": st.get("raw_status", ""),
-                "timecode": st.get("timecode", ""),
-                "remaining": st.get("remaining"),
-                "slot_status": st.get("slot_status", ""),
-                "volume": st.get("volume", ""),
-                "video_format": st.get("video_format", ""),
-                "clip_name": st.get("clip_name", ""),
-                "error": st.get("error", ""),
-                "control_protocol": "tcp",
-                "last_command": dict(getattr(deck, "last_command", {}) or {}),
-            },
-        })
-    return entries
 
 
-def _sync_hyperdeck_registry(app=None):
-    app = app if app is not None else globals().get("_BROADCAST_OS")
-    if app is None:
-        return
-    dm = getattr(app, "device_manager", None)
-    if dm is None:
-        return
-    try:
-        for entry in _hyperdeck_registry_entries():
-            dm.register_device(entry)
-    except Exception:
-        pass
 
 
-def _sync_decklink_registry(detail=None):
-    """DeckLink 상세 목록을 이미 떠 있는 Broadcast OS 레지스트리에 반영한다."""
-    app = globals().get("_BROADCAST_OS")
-    if app is None:
-        return
-    dm = getattr(app, "device_manager", None)
-    if dm is None or detail is None:
-        return
-    try:
-        dm.sync_decklink_detail(detail)
-    except Exception:
-        pass
 
 
-def _hyperdeck_lock_owner(action):
-    if action == "record":
-        return "recording"
-    if action == "play":
-        return "playback"
-    return None
 
 
-_HD_EXPECTED_STATE = {"play": "play", "record": "record", "stop": "stopped"}
 
 
-def _hyperdeck_acquire(deck, owner, action, priority=None):
-    """HyperDeck 전송(재생/녹화) 잠금을 얻는다. 실패하면 충돌 dict."""
-    try:
-        resource = f"hyperdeck:{int(deck.index)}"
-    except Exception:
-        resource = f"hyperdeck:{deck.index}"
-    lm = _hardware_locks()
-    if lm is None:      # Broadcast OS 초기화 실패: 기존 동작 보존
-        return {"ok": True, "resource": resource, "lease_id": None,
-                "owner": owner, "reason": "no_lock_manager"}
-    if priority is None:
-        priority = PRIORITY_RECORD if action == "record" else PRIORITY_PGM
-    res = lm.acquire(resource, owner, priority=priority, ttl=None,
-                     engine="hyperdeck",
-                     meta={"action": action, "index": getattr(deck, "index", 0),
-                           "host": getattr(deck, "host", ""),
-                           "port": getattr(deck, "port", HYPERDECK_CONTROL_PORT)})
-    if res.get("ok"):
-        res["owner"] = owner
-        return res
-    return _lock_conflict_dict(res) or res
 
 
-def _hyperdeck_release(deck, owner=None, lease_id=None, reason="released"):
-    lm = _hardware_locks()
-    if lm is None:
-        return {"ok": True, "reason": "no_lock_manager"}
-    resource = f"hyperdeck:{getattr(deck, 'index', '')}"
-    try:
-        return lm.release(resource, owner=owner, lease_id=lease_id, reason=reason)
-    except Exception as exc:
-        return {"ok": False, "reason": str(exc)}
 
 
 # --- Broadcast OS Phase 3: 핵심 /api/program 명령 라우팅 어댑터 ---------
 # 기존 ProgramPlayer 동작(결과·메시지·응답 상태)은 한 글자도 바꾸지 않는다.
 # 가능한 명령만 StateManager → PlayoutEngine → OutputOwnership 경로를 거치고,
 # 상태가 맞지 않으면 기존 메서드를 그대로 실행하는 폴백으로 보존한다.
-_PROGRAM_OS_ROUTES = {
-    "play": "PLAY",
-    "take": "TAKE",
-    "pause": "PAUSE",
-    "stop": "STOP",
-    "resume": "RESUME",
-    "hold": "HOLD",
-}
-_PROGRAM_OS_ADAPTER = None
 
 
-class _ProgramPlayoutAdapter:
-    """PlayoutEngine ↔ 기존 PROGRAM(ProgramPlayer) 파사드 어댑터.
-
-    실제 조작은 기존 ProgramPlayer 가 하고(legacy_call), 이 어댑터는
-    confirm_output 확인과 읽기 전용 상태 관찰만 제공한다.
-    """
-    name = "ProgramPlayer"
-
-    def __init__(self, player_getter):
-        self._player_getter = player_getter
-
-    @property
-    def player(self):
-        return self._player_getter()
-
-    def confirm_on_air(self):
-        p = self.player
-        with p.lock:
-            return p.mode == "play"
-
-    def confirm_stopped(self):
-        p = self.player
-        with p.lock:
-            return p.mode == "stop"
-
-    def can_execute(self, command, context=None):
-        p = self.player
-        with p.lock:
-            if command == "PAUSE":
-                return p.mode == "play"
-            if command == "RESUME":
-                return p.mode == "pause"
-        return True
-
-    def status(self):
-        """ProgramPlayer 상태를 읽기 전용 dict 로 요약한다(가벼운 복사)."""
-        p = self.player
-        with p.lock:
-            item = p.current_item()
-            std = p.std
-            total = 0.0
-            position = 0.0
-            if item and not is_live_item(item):
-                total = p.item_frames(item) * std["den"] / std["num"]
-                position = round(p.position * std["den"] / std["num"], 3)
-            return {
-                "mode": p.mode,
-                "current": p.current,
-                "item": (item or {}).get("name", ""),
-                "position": position,
-                "duration": round(total, 3),
-                "live": is_live_item(item),
-                "pvw_index": p.pvw_index,
-                "pvw_ready": bool(p.pvw_ready),
-                "pvw_pending": bool(p.pvw_pending),
-                "pvw_error": p.pvw_error,
-                "loop": p.loop,
-            }
 
 
-def _program_playout_adapter():
-    global _PROGRAM_OS_ADAPTER
-    if _PROGRAM_OS_ADAPTER is None:
-        _PROGRAM_OS_ADAPTER = _ProgramPlayoutAdapter(lambda: PROGRAM)
-    return _PROGRAM_OS_ADAPTER
 
 
-def _attach_program_adapter(app):
-    engine = getattr(app, "playout_engine", None)
-    if engine is None:
-        return
-    adapter = _program_playout_adapter()
-    if getattr(engine, "adapter", None) is not adapter:
-        try:
-            app.set_playout_adapter(adapter)
-        except Exception:
-            set_adapter = getattr(engine, "set_adapter", None)
-            if callable(set_adapter):
-                set_adapter(adapter)
 
 
 # --- Broadcast OS Phase 4: 기존 PROGRAM 미디어 상태 읽기 전용 관찰 ---------
-def _program_media_status():
-    """기존 ProgramPlayer·FFmpeg 상태를 읽기 전용으로 요약한다(동작 변경 없음).
-
-    Phase 4 미디어 파이프라인은 아직 실제 재생을 대체하지 않으므로,
-    서버에서는 이 관찰값만 ``/api/os/status`` 의 ``media.legacy`` 로 노출한다.
-    """
-    p = PROGRAM
-    ff = ffmpeg_status()
-    with p.lock:
-        std = dict(p.std or {})
-        decs = getattr(p, "decoders", None) or {}
-        decoders_alive = {}
-        for slot in ("A", "B"):
-            dec = decs.get(slot) if isinstance(decs, dict) else None
-            try:
-                decoders_alive[slot] = bool(dec is not None and dec.alive)
-            except Exception:
-                decoders_alive[slot] = False
-        item = p.current_item()
-        lipsync = _decoder_audio_stats(
-            decs.get(getattr(p, "active", "A")) if isinstance(decs, dict) else None)
-        return {
-            "source": "ProgramPlayer",
-            "mode": p.mode,
-            "standard": f"{std.get('num', 0)}/{std.get('den', 1)}",
-            "width": std.get("w", 0),
-            "height": std.get("h", 0),
-            "current": p.current,
-            "item": (item or {}).get("name", ""),
-            "decoders_alive": decoders_alive,
-            "frames_out": int(getattr(p, "frames_out", 0) or 0),
-            "dropped": int(getattr(p, "dropped", 0) or 0),
-            "audio_rate": AUDIO_RATE,
-            "av_offset_ms": lipsync["av_offset_ms"],
-            "audio_late_ms": lipsync["audio_late_ms"],
-            "audio_dropped_bytes": lipsync["audio_dropped_bytes"],
-            "audio_delay_ms": lipsync["audio_delay_ms"],
-            "lipsync": lipsync,
-            "ffmpeg": {"ok": bool(ff.get("ok")),
-                        "path": ff.get("path", ""),
-                        "message": ff.get("message", "")},
-            "clock": "time.monotonic",
-        }
 
 
-def _attach_media_observer(app):
-    """Phase 4 미디어 파이프라인에 읽기 전용 관찰자를 연결한다(관문 아님)."""
-    mp = getattr(app, "media_pipeline", None)
-    fn = getattr(mp, "set_legacy_observer", None)
-    if callable(fn):
-        fn(_program_media_status)
 
 
-def _program_command(action, legacy):
-    """핵심 ProgramPlayer 조작을 Broadcast OS 경로로 보내고 기존 결과를 그대로 돌려준다.
-
-    StateManager 상태표상 명령이 맞지 않거나 경로 오류가 나면 기존 동작을
-    그대로 보존한다. 예외는 기존 Handler 와 같은 문구로 돌려준다.
-    """
-    try:
-        app = broadcast_os()
-    except Exception:
-        app = None
-    engine = getattr(app, "playout_engine", None) if app is not None else None
-    command = _PROGRAM_OS_ROUTES.get(str(action or "").lower())
-    if engine is None or command is None or not hasattr(engine, "submit_command"):
-        return legacy()
-    try:
-        result = engine.submit_command(command, source="ui",
-                                       legacy_call=legacy,
-                                       allow_fallback=True)
-        legacy_res = result.get("legacy") or {}
-        return bool(legacy_res.get("ok")), legacy_res.get("message", "")
-    except Exception as e:  # 라우팅 오류가 기존 동작을 막지 않는다
-        return False, f"프로그램 명령 실패: {e}"
 
 
-def broadcast_os_status():
-    """GET /api/os/status 응답: Core 상태·출력 소유권·자원 요약·잠금·장치 레지스트리·최근 이벤트."""
-    try:
-        app = broadcast_os()
-        if app is None:
-            return {"ok": False, "message": "Broadcast OS Core를 초기화하지 못했습니다.",
-                    "error": _BROADCAST_OS_ERROR}
-        # v2.4.1: HyperDeck·DeckLink 장치 레지스트리를 최신으로 맞춘 뒤 읽기 전용 스냅샷
-        _sync_hyperdeck_registry(app)
-        try:
-            app.device_manager.discover()
-        except Exception:
-            pass
-        snap = app.status_snapshot()
-        return {"ok": True, **snap}
-    except Exception as e:  # 방어용
-        return {"ok": False, "message": f"Broadcast OS 상태 조회 실패: {e}"}
 
 
-def stop_all_media(timeout=4.0, finalize_timeout=300.0):
-    """녹화·미리보기·모니터·송출·출력 ffmpeg를 모두 끝낸다.
-
-    업데이트 교체 전에 자식 프로세스가 남아 있으면 exe/ffmpeg 파일이 잠겨
-    새 파일로 바꾸지 못하고 재시작이 멈춘 것처럼 보인다. 그래서 끄기 전에
-    반드시 먼저 정리한다. 한 곳이 매달려도 전체가 늦어지지 않게 각각
-    스레드에서 멈추고 정해진 시간까지만 기다린다.
-
-    v2.4.2: 녹화 중(recording)이면 멈춰서 파일을 저장하게 하고, 이미 저장
-    중(saving — MP4 마무리)인 채널도 끝날 때까지 기다린다 (finalize_timeout).
-    """
-    calls = []
-    for rec in RECORDERS.values():
-        def stop_rec(r=rec):
-            try:
-                st = r.status()
-                # recording 일 때만 멈춘다. saving 은 이미 다른 스레드가
-                # _finalize 를 돌리는 중이므로 아래에서 끝나기를 기다린다.
-                if st.get("recording"):
-                    r.stop()          # 녹화 중이면 q 신호 → _finalize 로 마무리
-            except Exception:
-                pass
-        calls.append(stop_rec)
-    calls.append(MONITOR.stop)
-    calls.append(lambda: PROGRAM_OUT.stop())
-    calls.append(lambda: PVW_OUT.stop())
-    calls.append(lambda: PASSTHROUGH_OUT.stop())
-    calls.append(lambda: PROGRAM_FEED.stop())
-    calls.append(lambda: PVW_FEED.stop())
-    calls.append(lambda: STREAMER.stop("업데이트 재시작으로 송출을 멈췄습니다."))
-    for kind in list(OUTPUTTER.status().keys()):
-        calls.append(lambda k=kind: OUTPUTTER.stop(k))
-
-    threads = []
-    for call in calls:
-        def run(c=call):
-            try:
-                c()
-            except Exception:
-                pass
-        t = threading.Thread(target=run, daemon=True)
-        t.start()
-        threads.append(t)
-    end = time.time() + max(0.1, timeout)
-    for t in threads:
-        t.join(max(0.0, end - time.time()))
-    # 녹화 파일 마무리(리먹스)는 오래 걸릴 수 있다 — 저장 중인 채널이 모두
-    # 끝날 때까지 따로 기다린다. 여기서 기다리지 않고 프로세스를 끊으면
-    # .remux.mp4 가 반쯤 쓰인 채로 남고 MP4 가 완성되지 않는다.
-    fin_end = time.time() + max(0.0, float(finalize_timeout or 0))
-    while True:
-        busy = False
-        for rec in RECORDERS.values():
-            try:
-                st = rec.status()
-            except Exception:
-                continue
-            if st.get("recording") or st.get("saving"):
-                busy = True
-                break
-        if not busy or time.time() >= fin_end:
-            break
-        time.sleep(0.1)
-    # 그래도 살아 있는 ffmpeg는 강제로 끝낸다 (파일 잠금 해제)
-    leftover = [getattr(rec, "proc", None) for rec in RECORDERS.values()]
-    # v2.3.6: 출력·미리보기·모니터 ffmpeg도 남으면 강제 종료한다
-    for obj in (PROGRAM_OUT, PVW_OUT, PASSTHROUGH_OUT,
-                PROGRAM_FEED, PVW_FEED, MONITOR, STREAMER):
-        leftover.append(getattr(obj, "proc", None))
-    for dec in list(getattr(PROGRAM, "decoders", {}).values()):
-        leftover.append(getattr(dec, "proc", None))
-    for kind in list(OUTPUTTER.status().keys()):
-        info = OUTPUTTER.procs.get(kind) if hasattr(OUTPUTTER, "procs") else None
-        if info:
-            leftover.append(info.get("proc"))
-    for proc in leftover:
-        try:
-            if proc is not None and proc.poll() is None:
-                proc.kill()
-        except Exception:
-            pass
 
 
-def schedule_server_shutdown(delay=0.3):
-    """응답을 보낸 뒤 서버를 확실히 끝낸다 (업데이터가 파일을 교체하고 다시 켠다).
-
-    브라우저가 응답을 받을 짧은 시간만 기다린 뒤, 남은 ffmpeg를 정리하고
-    os._exit로 프로세스를 즉시 끝낸다. shutdown()이 매달려도 영향이 없게
-    별도 스레드에 맡기고 기다리지 않는다 (예전에는 여기서 멈춰 교체가
-    시작되지 않는 일이 있었다).
-    """
-    def _stop():
-        time.sleep(max(0.0, delay))
-        # 실제 재시작 직전에 방송 작업 상태를 다시 확인한다 (방송 중이면 강제 종료하지 않는다)
-        try:
-            restarting = (getattr(UPDATER, "state", "") == "restarting")
-        except Exception:
-            restarting = False
-        if restarting:
-            reason = update_busy_reason()
-            if reason:
-                try:
-                    UPDATER.abort_restart(reason)
-                except Exception:
-                    pass
-                try:
-                    log_event("update", "재시작 취소 — " + reason)
-                except Exception:
-                    pass
-                return
-        try:
-            stop_all_media()
-        except Exception:
-            pass
-        if restarting:
-            # 미디어를 정리한 뒤에 업데이터 스크립트를 띄운다
-            try:
-                script = getattr(UPDATER, "script", None)
-                ok, err = (UPDATER._launch_updater(script) if script
-                           else (False, "업데이터 스크립트가 없습니다."))
-            except Exception as e:
-                ok, err = False, str(e)
-            if not ok:
-                try:
-                    UPDATER.abort_restart(f"재시작을 시작하지 못했습니다: {err}")
-                except Exception:
-                    pass
-                try:
-                    log_event("update", f"재시작 실행 실패: {err}")
-                except Exception:
-                    pass
-                return
-        try:
-            if SERVER is not None:
-                threading.Thread(target=SERVER.shutdown, daemon=True).start()
-                time.sleep(0.2)
-                try:
-                    SERVER.server_close()
-                except Exception:
-                    pass
-        except Exception:
-            pass
-        for stream in (sys.stdout, sys.stderr):
-            try:
-                if stream:
-                    stream.flush()
-            except Exception:
-                pass
-        _EXIT(0)
-    threading.Thread(target=_stop, daemon=True).start()
 
 
 def windows_desktop_dir():

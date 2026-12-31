@@ -18,12 +18,12 @@ def parse_hyperdeck_host(value):
     """'192.168.100.11' 또는 '192.168.100.11:9993' -> (호스트, 제어 포트)."""
     text = (value or "").strip()
     if not text:
-        return "", HYPERDECK_CONTROL_PORT
+        return "", S.HYPERDECK_CONTROL_PORT
     if ":" in text:
         host, _, port = text.rpartition(":")
         if host and port.isdigit():
             return host.strip(), int(port)
-    return text, HYPERDECK_CONTROL_PORT
+    return text, S.HYPERDECK_CONTROL_PORT
 
 
 HYPERDECK_ERRORS = {
@@ -47,7 +47,7 @@ HYPERDECK_ERRORS = {
 
 def hyperdeck_error_text(code, title=""):
     """하이퍼덱 실패 응답(100~199)을 한국어 사유로 바꾼다."""
-    reason = HYPERDECK_ERRORS.get(code) or (title or "알 수 없는 오류")
+    reason = S.HYPERDECK_ERRORS.get(code) or (title or "알 수 없는 오류")
     return f"응답 {code} · {reason}"
 
 
@@ -80,7 +80,7 @@ class HyperDeck:
         self.sock = None
         self.rfile = None
         self.host = ""
-        self.port = HYPERDECK_CONTROL_PORT
+        self.port = S.HYPERDECK_CONTROL_PORT
         self.ip_text = ""
         self.model = ""
         self.connected = False
@@ -110,7 +110,7 @@ class HyperDeck:
         self.connected = False
 
     def connect(self, ip_text):
-        host, port = parse_hyperdeck_host(ip_text)
+        host, port = S.parse_hyperdeck_host(ip_text)
         if not host:
             return False, "IP 주소를 넣어 주세요. 예: 192.168.100.11"
         with self.lock:
@@ -122,13 +122,13 @@ class HyperDeck:
                 self.rfile = self.sock.makefile("r", encoding="utf-8",
                                                 errors="replace", newline="\n")
                 # 접속하면 500 connection info 블록이 먼저 온다
-                code, title, fields, _l = _parse_protocol_block(self._read_block_locked())
-                if not hyperdeck_ok(code) and code != 500:
+                code, title, fields, _l = S._parse_protocol_block(self._read_block_locked())
+                if not S.hyperdeck_ok(code) and code != 500:
                     # 120 connection failed 등은 "연결됨"으로 보이면 안 된다
                     self._close_locked()
                     self.state = "연결 안 됨"
                     self.error = ("하이퍼덱이 연결을 거부했습니다 ("
-                                  + hyperdeck_error_text(code, title) + ")")
+                                  + S.hyperdeck_error_text(code, title) + ")")
                     return False, self.error
                 self.model = fields.get("model", "")
                 self.connected = True
@@ -207,7 +207,7 @@ class HyperDeck:
             raise ConnectionError("하이퍼덱이 연결되어 있지 않습니다. 먼저 연결하세요.")
         self.sock.sendall((command + "\n").encode("utf-8"))
         for _ in range(20):
-            code, title, fields, lines = _parse_protocol_block(
+            code, title, fields, lines = S._parse_protocol_block(
                 self._read_block_locked())
             if 500 <= code < 600:
                 continue  # transport/slot 변경 알림 등
@@ -252,7 +252,7 @@ class HyperDeck:
                 if code == 111:
                     # 원격 제어가 꺼져 있으면 켜고 한 번 더 시도한다
                     c2, t2, _f2, _l2 = self._command_locked("remote: enable: true")
-                    if hyperdeck_ok(c2) or c2 == 200:
+                    if S.hyperdeck_ok(c2) or c2 == 200:
                         code, title, _f, _l = self._command_locked(cmds[action])
                     else:
                         if action in ("play", "record"):
@@ -266,9 +266,9 @@ class HyperDeck:
                             "observed_label": self.state, "at": S.time.time(),
                         }
                         return False, ("하이퍼덱의 원격 제어를 켤 수 없습니다 ("
-                                       + hyperdeck_error_text(c2, t2) + "). "
+                                       + S.hyperdeck_error_text(c2, t2) + "). "
                                        "덱 화면의 SETUP › Remote에서 켜 주세요.")
-                if not hyperdeck_ok(code):
+                if not S.hyperdeck_ok(code):
                     if action in ("play", "record"):
                         self._release_transport_lease_locked(reason="command_rejected")
                     self.last_command = {
@@ -280,7 +280,7 @@ class HyperDeck:
                         "observed_label": self.state, "at": S.time.time(),
                     }
                     return False, (f"하이퍼덱이 {labels[action]} 명령을 거부했습니다. ("
-                                   + hyperdeck_error_text(code, title) + ")")
+                                   + S.hyperdeck_error_text(code, title) + ")")
                 S.time.sleep(0.2)
                 self._refresh_locked()
                 confirmed = self._confirm_state_locked(action)
@@ -320,7 +320,7 @@ class HyperDeck:
     def _refresh_locked(self):
         """transport info + slot info로 상태·타임코드·남은 시간을 갱신한다."""
         code, _t, f, _l = self._command_locked("transport info")
-        if hyperdeck_ok(code):
+        if S.hyperdeck_ok(code):
             raw = (f.get("status") or "").lower()
             self.raw_status = raw
             self.state = {"record": "녹화 중", "play": "재생 중",
@@ -334,7 +334,7 @@ class HyperDeck:
                 self._release_transport_lease_locked(reason="device_stopped")
         try:
             code, _t, f, _l = self._command_locked("slot info")
-            if hyperdeck_ok(code):
+            if S.hyperdeck_ok(code):
                 self.slot_status = f.get("status", self.slot_status)
                 self.volume = f.get("volume name", self.volume)
                 self.video_format = f.get("video format", self.video_format)
@@ -375,7 +375,7 @@ class HyperDeckManager:
     """하이퍼덱 2대 + 파일 전송 작업(변환 후 FTP 업로드 / FTP 다운로드)."""
 
     def __init__(self):
-        self.decks = {1: HyperDeck(1), 2: HyperDeck(2)}
+        self.decks = {1: S.HyperDeck(1), 2: S.HyperDeck(2)}
         self.together_started = set()  # PC 녹화와 같이 시작한 하이퍼덱 번호
         self.jobs = []
         self.jobs_lock = S.threading.Lock()
@@ -477,15 +477,15 @@ class HyperDeckManager:
                     cmd = (f"goto: clip id: {name}" if name.isdigit()
                            else f"goto: clip: {name}")
                     code, title, _f, _l = deck._command_locked(cmd)
-                    if not hyperdeck_ok(code):
+                    if not S.hyperdeck_ok(code):
                         deck._release_transport_lease_locked(reason="cue_failed")
                         return False, ("클립을 고르지 못했습니다 ("
-                                       + hyperdeck_error_text(code, title) + ")")
+                                       + S.hyperdeck_error_text(code, title) + ")")
                 code, title, _f, _l = deck._command_locked("play")
-                if not hyperdeck_ok(code):
+                if not S.hyperdeck_ok(code):
                     deck._release_transport_lease_locked(reason="cue_failed")
                     return False, ("재생 명령 실패 ("
-                                   + hyperdeck_error_text(code, title) + ")")
+                                   + S.hyperdeck_error_text(code, title) + ")")
                 S.time.sleep(0.4)      # 첫 프레임이 SDI로 나올 시간
                 deck._command_locked("stop")
                 deck._refresh_locked()
@@ -537,15 +537,15 @@ class HyperDeckManager:
                 cmd = (f"goto: clip id: {name}" if name.isdigit()
                        else f"goto: clip: {name}")
                 code, title, _f, _l = deck._command_locked(cmd)
-                if not hyperdeck_ok(code):
+                if not S.hyperdeck_ok(code):
                     deck._release_transport_lease_locked(reason="play_clip_failed")
                     return False, ("클립을 고르지 못했습니다 ("
-                                   + hyperdeck_error_text(code, title) + ")")
+                                   + S.hyperdeck_error_text(code, title) + ")")
                 code, title, _f, _l = deck._command_locked("play")
-                if not hyperdeck_ok(code):
+                if not S.hyperdeck_ok(code):
                     deck._release_transport_lease_locked(reason="play_clip_failed")
                     return False, ("재생 명령 실패 ("
-                                   + hyperdeck_error_text(code, title) + ")")
+                                   + S.hyperdeck_error_text(code, title) + ")")
                 deck._refresh_locked()
                 confirmed = deck._confirm_state_locked("play")
                 deck.last_command = {
@@ -609,12 +609,12 @@ class HyperDeckManager:
         host = deck.host
         if not host:
             settings = S.load_settings()
-            host, _p = parse_hyperdeck_host(
+            host, _p = S.parse_hyperdeck_host(
                 settings.get(f"hyperdeck{deck.index}_ip", ""))
         if not host:
             raise ConnectionError("하이퍼덱 IP가 없습니다. 먼저 IP를 넣고 연결하세요.")
         ftp = S.ftplib.FTP()
-        ftp.connect(host, HYPERDECK_FTP_PORT, timeout=10)
+        ftp.connect(host, S.HYPERDECK_FTP_PORT, timeout=10)
         ftp.login()  # 익명 로그인 (아이디·비밀번호 없음)
         ftp.set_pasv(True)
         return ftp
@@ -686,8 +686,8 @@ class HyperDeckManager:
 
     def _convert_h264(self, src, job):
         """하이퍼덱에서 재생되게 H.264 MP4로 변환한다. 진행률을 작업에 반영."""
-        HYPERDECK_TMP_DIR.mkdir(parents=True, exist_ok=True)
-        dest = HYPERDECK_TMP_DIR / (src.stem + ".mp4")
+        S.HYPERDECK_TMP_DIR.mkdir(parents=True, exist_ok=True)
+        dest = S.HYPERDECK_TMP_DIR / (src.stem + ".mp4")
         info = S.probe(src) or {}
         duration = float(info.get("duration") or 0)
         enc_args, _choice = S.h264_encoder_args(
@@ -819,12 +819,12 @@ def hyperdeck_summary():
     화면에서 바로 볼 수 있게 한다 (1단계: 녹화 실패 알림).
     """
     out = {}
-    for idx, deck in HYPERDECKS.decks.items():
+    for idx, deck in S.HYPERDECKS.decks.items():
         try:
             st = deck.status(refresh=False)
         except Exception:
             continue
         out[str(idx)] = {"connected": st["connected"], "state": st["state"],
                          "error": st["error"],
-                         "together": idx in HYPERDECKS.together_started}
+                         "together": idx in S.HYPERDECKS.together_started}
     return out

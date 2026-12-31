@@ -200,7 +200,8 @@ def test_v242_frontend_sends_session_header_and_sets_cookie():
     # v2.4.2 #20: 라우트는 app2/routes/ 로 나뉘었다 (OAuth 콜백은 stream)
     assert 'u.path == "/oauth/callback":' in (
         Path(server.BASE) / "app2" / "routes" / "stream.py").read_text(encoding="utf-8")
-    assert "class ClipsHandler" in src
+    assert "class ClipsHandler" in (
+        Path(server.BASE) / "app2" / "clips.py").read_text(encoding="utf-8")
 
 
 # --------------------------------------------------------------------------
