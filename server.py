@@ -9478,8 +9478,24 @@ class Handler(BaseHTTPRequestHandler):
             # v2.3.6: 화면 [종료] 버튼. 창만 닫으면 서버가 백그라운드에
             # 남아 작업관리자에 계속 보이므로, 미디어를 정리하고
             # 프로세스까지 완전히 끝낸다.
+            # v2.4.2: 녹화 중·저장 중(마무리) 모두 확인해, 녹화를 멈추고
+            # 파일 저장이 끝난 뒤 종료한다 (stop_all_media 가 마무리까지 대기).
             self._body_json()
-            self._json({"ok": True, "message": "Play-Recoder를 종료합니다."})
+            rec_states = []
+            for r in RECORDERS.values():
+                try:
+                    st = r.status()
+                except Exception:
+                    continue
+                if st.get("recording") or st.get("saving"):
+                    rec_states.append(st.get("state") or "recording")
+            message = "Play-Recoder를 종료합니다."
+            if rec_states:
+                message = ("녹화를 멈추고 파일 저장(마무리)이 끝난 뒤 종료합니다…")
+            self._json({"ok": True, "message": message,
+                        "recording": any(s in ("recording", "starting")
+                                         for s in rec_states),
+                        "saving": bool(rec_states)})
             schedule_server_shutdown()
         elif u.path == "/api/upload/retry":
             self._body_json()
@@ -10050,17 +10066,29 @@ def broadcast_os_status():
         return {"ok": False, "message": f"Broadcast OS 상태 조회 실패: {e}"}
 
 
-def stop_all_media(timeout=4.0):
+def stop_all_media(timeout=4.0, finalize_timeout=300.0):
     """녹화·미리보기·모니터·송출·출력 ffmpeg를 모두 끝낸다.
 
     업데이트 교체 전에 자식 프로세스가 남아 있으면 exe/ffmpeg 파일이 잠겨
     새 파일로 바꾸지 못하고 재시작이 멈춘 것처럼 보인다. 그래서 끄기 전에
     반드시 먼저 정리한다. 한 곳이 매달려도 전체가 늦어지지 않게 각각
     스레드에서 멈추고 정해진 시간까지만 기다린다.
+
+    v2.4.2: 녹화 중(recording)이면 멈춰서 파일을 저장하게 하고, 이미 저장
+    중(saving — MP4 마무리)인 채널도 끝날 때까지 기다린다 (finalize_timeout).
     """
     calls = []
     for rec in RECORDERS.values():
-        calls.append(rec.stop)
+        def stop_rec(r=rec):
+            try:
+                st = r.status()
+                # recording 일 때만 멈춘다. saving 은 이미 다른 스레드가
+                # _finalize 를 돌리는 중이므로 아래에서 끝나기를 기다린다.
+                if st.get("recording"):
+                    r.stop()          # 녹화 중이면 q 신호 → _finalize 로 마무리
+            except Exception:
+                pass
+        calls.append(stop_rec)
     calls.append(MONITOR.stop)
     calls.append(lambda: PROGRAM_OUT.stop())
     calls.append(lambda: PVW_OUT.stop())
@@ -10084,6 +10112,23 @@ def stop_all_media(timeout=4.0):
     end = time.time() + max(0.1, timeout)
     for t in threads:
         t.join(max(0.0, end - time.time()))
+    # 녹화 파일 마무리(리먹스)는 오래 걸릴 수 있다 — 저장 중인 채널이 모두
+    # 끝날 때까지 따로 기다린다. 여기서 기다리지 않고 프로세스를 끊으면
+    # .remux.mp4 가 반쯤 쓰인 채로 남고 MP4 가 완성되지 않는다.
+    fin_end = time.time() + max(0.0, float(finalize_timeout or 0))
+    while True:
+        busy = False
+        for rec in RECORDERS.values():
+            try:
+                st = rec.status()
+            except Exception:
+                continue
+            if st.get("recording") or st.get("saving"):
+                busy = True
+                break
+        if not busy or time.time() >= fin_end:
+            break
+        time.sleep(0.1)
     # 그래도 살아 있는 ffmpeg는 강제로 끝낸다 (파일 잠금 해제)
     leftover = [getattr(rec, "proc", None) for rec in RECORDERS.values()]
     # v2.3.6: 출력·미리보기·모니터 ffmpeg도 남으면 강제 종료한다
@@ -12448,8 +12493,14 @@ def update_busy_reason():
 
     업데이트 준비(apply)와 실제 재시작 직전에 모두 이 함수로 다시 확인한다.
     """
-    if any(r.status()["recording"] for r in RECORDERS.values()):
-        return "녹화 중에는 업데이트할 수 없습니다. 녹화를 멈춘 뒤 다시 눌러 주세요."
+    for r in RECORDERS.values():
+        st = r.status()
+        if st["recording"]:
+            return "녹화 중에는 업데이트할 수 없습니다. 녹화를 멈춘 뒤 다시 눌러 주세요."
+        if st.get("saving"):
+            # v2.4.2: 녹화를 멈춘 뒤 파일 마무리(저장) 중인 구간도 방송 작업으로 본다
+            return ("녹화 파일을 저장하는 중에는 업데이트할 수 없습니다. "
+                    "마무리가 끝난 뒤 다시 눌러 주세요.")
     if STREAMER.status().get("streaming"):
         return "유튜브 송출 중에는 업데이트할 수 없습니다. 송출을 멈춘 뒤 다시 눌러 주세요."
     for out in (PROGRAM_OUT, PVW_OUT):

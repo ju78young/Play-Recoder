@@ -454,3 +454,107 @@ def test_v242_frontend_confirms_delete_of_onair_item():
     seg = html[i:i + 260]
     assert "deleteItem(i);" in seg
     assert 'add("🗑 삭제", () => deleteItem(i)' in html
+
+
+# --------------------------------------------------------------------------
+# 6) /api/quit · stop_all_media · update_busy_reason — recording + saving 검사·마무리 대기
+# --------------------------------------------------------------------------
+class _FakeRec:
+    """recording/saving 상태를 흉내 내는 가짜 Recorder."""
+
+    def __init__(self, recording=False, saving=False, finalize_secs=0.0):
+        self.proc = None
+        self.channel = 1
+        self.recording = recording
+        self.saving = saving
+        self.finalize_secs = finalize_secs
+        self.stop_calls = 0
+        if saving and finalize_secs > 0:
+            # 이미 저장 중인 채널 — 잠시 뒤 마무리가 끝난다
+            import time
+
+            def _done():
+                time.sleep(finalize_secs)
+                self.saving = False
+            threading.Thread(target=_done, daemon=True).start()
+
+    def status(self):
+        state = ("recording" if self.recording else
+                 "saving" if self.saving else "idle")
+        return {"recording": self.recording, "saving": self.saving, "state": state}
+
+    def stop(self):
+        self.stop_calls += 1
+        self.recording = False
+        self.saving = True
+
+        def _fin():
+            import time
+            time.sleep(self.finalize_secs)
+            self.saving = False
+        if self.finalize_secs > 0:
+            threading.Thread(target=_fin, daemon=True).start()
+        else:
+            self.saving = False
+        return True, "ok", "out.mp4"
+
+
+def test_v242_update_busy_reason_includes_saving(monkeypatch):
+    from test_server import _program_reset
+    _program_reset()
+    try:
+        assert server.update_busy_reason() == ""
+        for flags, word in (((True, False), "녹화"), ((False, True), "저장")):
+            fake = _FakeRec(recording=flags[0], saving=flags[1])
+            monkeypatch.setattr(server, "RECORDERS", {1: fake})
+            reason = server.update_busy_reason()
+            assert word in reason, (flags, reason)
+    finally:
+        _program_reset()
+
+
+def test_v242_stop_all_media_stops_recording_and_waits_for_finalize(monkeypatch):
+    import time
+    rec = _FakeRec(recording=True, saving=False, finalize_secs=0.4)
+    idle = _FakeRec()
+    monkeypatch.setattr(server, "RECORDERS", {1: rec, 2: idle})
+    t0 = time.time()
+    server.stop_all_media(timeout=0.05, finalize_timeout=5.0)
+    waited = time.time() - t0
+    assert rec.stop_calls == 1, "recording 채널의 stop 을 부르지 않았다"
+    assert waited >= 0.35, f"저장 마무리를 기다리지 않았다 ({waited:.2f}초)"
+    assert rec.saving is False and rec.recording is False
+    assert idle.stop_calls == 0
+
+
+def test_v242_stop_all_media_waits_for_channel_already_saving(monkeypatch):
+    import time
+    rec = _FakeRec(recording=False, saving=True, finalize_secs=0.3)
+    monkeypatch.setattr(server, "RECORDERS", {1: rec})
+    t0 = time.time()
+    server.stop_all_media(timeout=0.05, finalize_timeout=5.0)
+    waited = time.time() - t0
+    assert rec.stop_calls == 0, "이미 saving 인 채널 stop 을 또 불렀다"
+    assert waited >= 0.25, f"saving 마무리를 기다리지 않았다 ({waited:.2f}초)"
+    assert rec.saving is False
+
+
+def test_v242_quit_reports_recording_and_saving_and_waits(monkeypatch, tmp_path):
+    c = _Client(monkeypatch, tmp_path)
+    calls = []
+    monkeypatch.setattr(server, "schedule_server_shutdown",
+                        lambda *a, **k: calls.append("shutdown"))
+    try:
+        for rec_flags, exp_saving, exp_msg in (
+                ((True, False), True, "저장"),
+                ((False, True), True, "저장"),
+                ((False, False), False, "종료합니다")):
+            monkeypatch.setattr(server, "RECORDERS", {
+                1: _FakeRec(recording=rec_flags[0], saving=rec_flags[1])})
+            code, d = c.post_json("/api/quit", {}, headers=_auth())
+            assert code == 200 and d["ok"] is True, d
+            assert d["saving"] == exp_saving, d
+            assert exp_msg in d["message"], d
+        assert calls == ["shutdown"] * 3
+    finally:
+        c.close()
