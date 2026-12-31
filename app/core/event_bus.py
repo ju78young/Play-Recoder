@@ -124,10 +124,6 @@ class EventBus:
         payload["engine"] = _value_of(payload.get("engine", ""))
         payload["state"] = _value_of(payload.get("state", ""))
         payload["item_id"] = _value_of(payload.get("item_id", ""))
-        ts = payload.get("timestamp")
-        if ts is None:
-            ts = time.monotonic()
-        payload["timestamp"] = float(ts)  # 단조 증가 시계(또는 호출자 지정)
         payload.setdefault("iso_time", _wall_iso())  # 표시 전용 별도 필드
         if "request_id" in payload and payload["request_id"] is None:
             payload["request_id"] = ""
@@ -135,6 +131,13 @@ class EventBus:
         with self._lock:
             self._seq += 1
             self._published += 1
+            # v2.4.2: 타임스탬프 부여를 이력 추가와 같은 잠금 안에서 한다.
+            # 잠금 밖에서 시각을 찍으면 스레드 간에 순서가 뒤바뀌어
+            # 이력의 시각이 단조 증가하지 않을 수 있었다(test_concurrent_publish_thread_safe).
+            ts = payload.get("timestamp")
+            if ts is None:
+                ts = time.monotonic()
+            payload["timestamp"] = float(ts)  # 단조 증가 시계(또는 호출자 지정)
             payload["seq"] = self._seq
             stored = dict(payload)
             self._history.append(stored)

@@ -1021,3 +1021,33 @@ def test_v242_upload_jobs_and_other_innerhtml_escape():
     # 존재하지 않는 #recList 코드는 지웠다 (JS·CSS 모두)
     assert "recList" not in html
     assert 'id="recList"' not in html
+
+
+# --------------------------------------------------------------------------
+# 16) EventBus.publish — 타임스탬프 부여·이력 추가를 같은 잠금 안에서
+# --------------------------------------------------------------------------
+def test_v242_eventbus_timestamps_follow_history_order_under_threads():
+    import time
+    from app.core.event_bus import EventBus
+    # 짧은 간격으로 많은 이벤트를 내보내 순서 뒤바뀜을 유도한다
+    for trial in range(3):
+        bus = EventBus(history_size=2000)
+        got = []
+        lock = threading.Lock()
+        bus.subscribe(lambda e: (lock.acquire(), got.append(e["seq"]), lock.release()))
+        threads = [threading.Thread(
+            target=lambda n=n: [bus.publish(f"T{n}") for _ in range(150)])
+            for n in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        hist = bus.history()
+        assert [e["seq"] for e in hist] == list(range(1, 1201))
+        stamps = [e["timestamp"] for e in hist]
+        assert stamps == sorted(stamps), f"시각 순서 뒤바뀜 (trial {trial})"
+        assert sorted(got) == list(range(1, 1201))
+        # 호출자가 준 타임스탬프는 그대로 유지
+        r = bus.publish("X", timestamp=123.5)
+        assert r["timestamp"] == 123.5
+        assert bus.history()[-1]["timestamp"] == 123.5
