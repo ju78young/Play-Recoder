@@ -35,8 +35,10 @@ def test_feed_skips_pairs_while_starting():
 
 
 def test_standby_starts_output_before_standby():
-    src = inspect.getsource(server.standby_on)
-    assert src.index("pgm_output_start()") < src.index("PROGRAM.standby(index)")
+    """v2.4.3: 덱링크 출력 ON 은 SDI 출력만 켜고 재생 엔진 스탠바이를 부르지 않는다."""
+    src = inspect.getsource(server.decklink_output_on)
+    assert "pgm_output_start()" in src
+    assert "PROGRAM.standby" not in src
 
 
 def test_pgm_output_start_cues_pvw():

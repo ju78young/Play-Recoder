@@ -305,56 +305,47 @@ def program_onair(on=True):
     return S.COMMAND_GATE.execute("program_onair", _run)
 
 
-def standby_on(index=None):
-    """스탠바이 ON: PGM 첫 화면 대기 + DeckLink PGM 출력만 켠다.
+def decklink_output_on():
+    """덱링크 출력 ON — DeckLink SDI 송출(PGM + 배정돼 있으면 PVW)만 켠다.
 
-    PVW·패스스루는 기존 상태를 유지한다. 실제 출력 시작 여부를
-    확인해 실패하면 스탠바이를 되돌린다.
+    v2.4.3 단일 엔진: 재생 엔진(mode·current·PVW)은 절대 건드리지 않는다
+    (스탠바이·재생은 Enter/Space·재생 버튼이 따로 한다). 실패하면 켠 출력을 되돌린다.
     """
     def _run():
-        # v2.3.6: 덱링크 출력을 먼저 켜고 그 다음 첫 화면을 댄다.
-        # 반대 순서면 스탠바이 시계가 도는 중에 출력 ffmpeg가 떠서
-        # 시작 구간 쌍이 깨져 재생 때 송출 립싱크만 어긋났다.
         was_running = S.PROGRAM_OUT.running
-        if not was_running:
-            ok2, msg2 = S.pgm_output_start()
-            if not ok2 or not S.PROGRAM_OUT.running:
-                return False, f"스탠바이를 켜지 못했습니다 (덱링크 출력 시작 실패: {msg2})"
-        else:
-            S.PROGRAM_OUT.black_mode = False
-        ok, msg = S.PROGRAM.standby(index)
-        if not ok:
+        ok, msg = S.pgm_output_start()
+        if not ok or not S.PROGRAM_OUT.running:
             if not was_running:
                 S.pgm_output_stop("disable")
-            return ok, msg
-        if not was_running:
-            msg += " · 덱링크 출력 ON"
-            if not S.PROGRAM_OUT.status().get("hardware"):
-                msg += " (SDI 장치 없이 화면 미리보기)"
-        return True, msg
-    return S.COMMAND_GATE.execute("standby_on", _run)
+            return False, f"덱링크 출력을 켜지 못했습니다 ({msg})"
+        settings = S.load_settings()
+        if S.role_device(settings, "pvw_out"):
+            pvw_ok, pvw_msg = S.pvw_output_start()
+            msg += (f" · {S.role_port(settings, 'pvw_out')}번 PVW 출력도 켰습니다."
+                    if pvw_ok else
+                    " · PVW 출력은 시작하지 못했습니다: " + pvw_msg)
+        S.PROGRAM.start_clock()
+        S.PROGRAM._cue_pvw_async(force=True)
+        if S.PROGRAM_OUT.status().get("hardware"):
+            return True, "덱링크 출력 ON · SDI 송출 중"
+        return True, "덱링크 출력 ON · SDI 장치 없이 화면 미리보기"
+    return S.COMMAND_GATE.execute("decklink_output_on", _run)
 
 
-def standby_off_output():
-    """스탠바이 OFF: PGM 출력만 비활성화한다 (블랙 신호도 내보내지 않음).
+def decklink_output_off():
+    """덱링크 출력 OFF — SDI 송출(PGM, 켜져 있으면 PVW)만 끈다.
 
-    PVW·패스스루·미리보기 피드·재생 엔진 전체는 끄지 않는다.
-    PGM 미리보기는 블랙 프레임이 계속 게시돼 검게 보인다.
+    재생 엔진(mode·current·PVW)과 미리보기 피드는 그대로 둔다.
     """
     def _run():
-        with S.PROGRAM.lock:
-            if S.PROGRAM.mode != "standby":
-                return False, "스탠바이 상태가 아닙니다."
-            item = S.PROGRAM.current_item()
-        ok, _msg = S.PROGRAM.standby_off()   # PVW 대기 유지, PGM 블랙 게시
-        if not ok:
-            return ok, _msg
+        settings = S.load_settings()
+        if S.role_device(settings, "pvw_out") and S.PVW_OUT.running:
+            S.pvw_output_stop()
         ok, msg = S.pgm_output_stop("disable")
-        name = (item or {}).get("name", "")
         if not ok:
             return ok, msg
-        return True, f"⏸ 스탠바이 OFF: {name} 대기를 취소했습니다 (덱링크 출력 OFF · 미리보기 블랙)."
-    return S.COMMAND_GATE.execute("standby_off", _run)
+        return True, "덱링크 출력 OFF · 미리보기 전용 (재생 엔진·PVW 유지)"
+    return S.COMMAND_GATE.execute("decklink_output_off", _run)
 
 
 def cue_pgm(index=None):
@@ -365,16 +356,3 @@ def cue_pgm(index=None):
             S.PROGRAM._cue_pvw_async(force=True)   # 다음 항목을 PVW에 대기
         return ok, msg
     return S.COMMAND_GATE.execute("cue_pgm", _run)
-
-
-def output_off():
-    """스탠바이 버튼 OFF: 재생 중이어도 정지하고 덱링크 출력을 끈다."""
-    def _run():
-        with S.PROGRAM.lock:
-            mode = S.PROGRAM.mode
-        if mode == "standby":
-            return S.standby_off_output()
-        S.PROGRAM.stop()
-        ok, msg = S.pgm_output_stop("disable")
-        return ok, ("덱링크 출력 OFF" if ok else msg)
-    return S.COMMAND_GATE.execute("standby_off", _run)

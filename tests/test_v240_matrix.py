@@ -41,7 +41,7 @@ def test_static_js_modules_exist_and_index_loads_them():
     for name in MODULES:
         p = BASE / "static" / "js" / name
         assert p.is_file(), name
-        assert p.stat().st_size > 1500, name
+        assert p.stat().st_size > 500, name
     idx = _index_only()
     # index.html 이 모듈 스크립트를 먼저(본문 스크립트보다 앞서) 불러온다 — 빌드 단계 없음
     main = idx.index("<script>\nconst $ = id => document.getElementById(id);")
@@ -54,30 +54,38 @@ def test_static_js_modules_exist_and_index_loads_them():
 
 
 def test_moved_logic_lives_only_in_modules():
-    """index.html 안에 옛 정의가 남아 있지 않고, 모듈이 단일 원천이다."""
+    """index.html 안에 옛 정의가 남아 있지 않고, 모듈이 단일 원천이다.
+
+    v2.4.3 단일 엔진: 로컬 A/B <video> 재생 엔진은 삭제했다 — preview-ab.js 는 PVW 스틸만,
+    audio-meter.js 는 PGM 미리보기 소리만 맡는다."""
     idx = _index_only()
     for gone in ("function swapToElement(", "function startColdSwap(", "function preloadNext(",
                  "function swapPlayback(", "function advanceTo(", "function cancelColdSwap(",
                  "function releasePreload(", "function refreshPvwStill(", "function stopPvwPreview(",
                  "function ensurePlayMeter(", "function startMeter()", "function applyPreviewAudio(",
                  "let coldSwap = null;", "let preloadIdx = -1;", "const playMeters = new WeakMap();",
-                 "const playMeterGains = new WeakMap();"):
+                 "const playMeterGains = new WeakMap();", "function playDirect(",
+                 "function cueStandby(", "function bindPlayVideo(", "progState.onair"):
         assert gone not in idx, gone
-    # 모듈 안에 각각 한 번씩 있다
+    # preview-ab.js: PVW 스틸만
     ab = _js("preview-ab.js")
-    for fn in ("function swapToElement(", "function startColdSwap(", "function preloadNext(",
-               "function swapPlayback(", "function advanceTo(", "function cancelColdSwap(",
-               "function releasePreload(", "function refreshPvwStill(", "function stopPvwPreview(",
-               "function idleVideo()", "coldSwap", "_loadToken"):
+    for fn in ("function refreshPvwStill(", "function stopPvwPreview(", "pvwStillKey",
+               "pvwStillPending", "const pre = new Image();"):
         assert fn in ab, fn
+    for gone in ("swapToElement", "startColdSwap", "preloadNext", "coldSwap", "_loadToken",
+                 "idleVideo", "createMediaSource"):
+        assert gone not in ab, gone
+    # audio-meter.js: PGM 미리보기 소리만
     am = _js("audio-meter.js")
-    for fn in ("function ensurePlayMeter(", "function applyPreviewAudio(", "function startMeter()",
-               "playMeters", "playMeterGains", "computeGain", "ensurePlayMeter"):
+    for fn in ("function previewMutedNow()", "function applyPreviewAudio()",
+               "D.isPreviewMuted()", "D.isSdiOn()", "getProgramPreviewEl"):
         assert fn in am, fn
+    for gone in ("createMediaElementSource", "AnalyserNode", "WeakMap", "computeGain"):
+        assert gone not in am, gone
     # index.html 은 배선과 호출만 한다
-    for use in ("PRPreviewAB.create(", "PRAudioMeter.create({", "PRSwitcherState.computeSpaceAction(",
-                "PRSwitcherState.computeTakeOutcome(", "PRSwitcherState.computeEndOutcome(",
-                "PRSwitcherState.canTake(", "PRSwitcherState.isHoldMode(items)"):
+    for use in ("PRPreviewAB.create(", "PRAudioMeter.create({",
+                "PRSwitcherState.computeSpaceAction(", "PRSwitcherState.canTake(",
+                "PRSwitcherState.isHoldMode(items)"):
         assert use in idx, use
 
 
@@ -164,7 +172,7 @@ def _run_js_modules(script_body, tmp_path):
 
 def _matrix_harness_body():
     return r"""
-const S = window.PRSwitcherState, M = window.PRAudioMeter;
+const S = window.PRSwitcherState;
 const phases = ["playing", "standby", "paused", "ended", "stopped"];
 const out = {outputDiff: [], space: {}, take: {}, end: {}, canTake: {}, matrix: S.matrix()};
 for (const hold of [true, false]) {
@@ -195,17 +203,6 @@ out.modes = {
   empty: S.playModeOf([]),
 };
 out.holdFlag = [S.isHoldMode([{}]), S.isHoldMode([{endAction: "next"}])];
-out.gains = [
-  M.computeGain({onAir: true, isActive: true}),
-  M.computeGain({onAir: true, isActive: false}),
-  M.computeGain({onAir: false, isActive: true}),
-  M.computeGain({onAir: false, isActive: false}),
-  M.computeGain({onAir: false, isActive: true, previewMuted: true}),
-  M.computeGain({onAir: false, isActive: true, locked: true}),
-  M.computeGain({onAir: false, isActive: true, pgmAudible: true}),
-  M.computeMuted({onAir: true, isActive: true}),
-  M.computeMuted({onAir: false, isActive: false}),
-];
 let encoded = JSON.stringify(out);
 document.getElementById('out').textContent = encoded;
 """
@@ -257,8 +254,8 @@ def test_switcher_state_2x2_matrix_in_chromium(tmp_path):
     assert m["excludedNext"] == "hold" and m["emptyNextSlot"] == "hold"
     assert m["empty"] == "hold"
     assert r["holdFlag"] == [True, False]
-    # 게인 규칙: 송출 ON(onAir)이면 활성·비활성 모두 0, OFF면 활성만 1, 음소거·잠금·PGM이면 0
-    assert r["gains"] == [0, 0, 1, 0, 0, 0, 0, True, True]
+    # v2.4.3: 옛 A/B <video> 게인 규칙(computeGain)은 audio-meter 단순화와 함께 없앴다
+    assert "computeGain" not in _js("audio-meter.js")
 
 
 # --- 3) 서빙 경로 · PyInstaller/Inno 포함 --------------------------------------
@@ -275,7 +272,7 @@ def test_server_serves_static_js_modules(monkeypatch):
                 assert r.status == 200
                 assert "javascript" in (r.headers.get("Content-Type") or "")
                 body = r.read().decode("utf-8")
-                assert len(body) > 1500
+                assert len(body) > 500
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as r:
             page = r.read().decode("utf-8")
         for name in MODULES:
@@ -450,10 +447,11 @@ def test_playlist_load_restores_end_action(tmp_path, monkeypatch):
         httpd.shutdown()
         httpd.server_close()
     idx = _index_only()
-    # 불러오기: 목록을 통째로 채우고 옛 스트림·대기 자리를 정리한다
+    # 불러오기: 목록을 통째로 채우고 대기 자리를 정리한다 (로컬 스트림 정리 코드는 없음)
     assert "items = Array.isArray(d.files) ? d.files : [];" in idx
-    assert "standbyIdx = -1; pendingManualIdx = -1;" in idx
+    assert "standbyIdx = -1;" in idx
     assert "scrollListTo(0);" in idx
+    assert "releasePreload" not in idx
 
 
 # --- 6) 유지 필수 기능: sticky 헤더·종료·Setup 자동 업데이트 ---------------------

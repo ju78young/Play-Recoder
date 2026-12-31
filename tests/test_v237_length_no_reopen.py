@@ -30,10 +30,10 @@ def test_trim_and_adjust_length_never_reopen_decoder():
 
 def test_preview_stream_url_has_no_end():
     html = _html()
-    i = html.index("function streamUrl")
-    body = html[i:html.index("}", i)]
-    assert "end=" not in body
-    # 길이 변경으로 미리보기 스트림을 다시 열지 않는다
+    # v2.4.3: 브라우저 로컬 미리보기 스트림(streamUrl)은 없앴다 — 서버 PGM 미리보기 하나
+    assert "function streamUrl" not in html
+    assert "/stream?path=" not in html
+    # 길이 변경으로 스트림·디코더를 다시 열지 않는다
     j = html.index("function commitTrim")
     commit = html[j:html.index("async function stepLength", j)]
     assert "needReload" not in commit

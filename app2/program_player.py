@@ -50,6 +50,7 @@ class ProgramPlayer:
         self.pvw_live = False            # PVW가 실시간 SDI 입력(하이퍼덱 1)인가
         self.pvw_error = ""
         self.pvw_token = 0                # 준비 작업 무효화 번호
+        self._pvw_epoch = 0               # PVW 준비 작업 세대 (조작 세대 _epoch 와 분리)
         self.pgm_peak = 0.0               # PGM 오디오 레벨(0~1)
         self.pgm_peak_db = [-60.0, -60.0]  # PGM peak dBFS [L, R]
         self.rec_peak_db = [-60.0, -60.0]  # REC 입력(하이퍼덱) peak dBFS
@@ -161,6 +162,7 @@ class ProgramPlayer:
                 total = self.item_frames(item) * std["den"] / std["num"]
                 remain = max(0.0, total - self.position * std["den"] / std["num"])
             out_st = S.PROGRAM_OUT.status()
+            sdi_on = bool(S.PROGRAM_OUT.running)   # 덱링크 출력 ON/OFF 게이트(물리 SDI 송출)
             # v2.3.12: 립싱크 계측값(현재 PGM 디코더 기준). 고정 오프셋과 전환 직후
             # 밀림을 구분하는 데 쓴다. av_offset_ms +=오디오가 늦음, −=빠름.
             lipsync = S._decoder_audio_stats(self.decoders.get(self.active))
@@ -180,9 +182,11 @@ class ProgramPlayer:
                 "standard": S.load_settings().get("program_standard",
                                                 S.DEFAULT_STANDARD),
                 "standard_label": std.get("label", ""),
-                "onair": S.PROGRAM_OUT.running,
-                "onair_hardware": bool(S.PROGRAM_OUT.running and out_st.get("hardware")),
-                "preview_only": bool(S.PROGRAM_OUT.running and not out_st.get("hardware")),
+                # onair = 옛 이름 호환. 단일 엔진(v2.4.3)에서는 SDI 게이트 상태만 뜻한다.
+                "onair": sdi_on,
+                "sdi_on": sdi_on,
+                "onair_hardware": bool(sdi_on and out_st.get("hardware")),
+                "preview_only": bool(sdi_on and not out_st.get("hardware")),
                 "alert": dict(self.alert) if self.alert else {},
                 "frames_out": self.frames_out,
                 "dropped": self.dropped,
@@ -249,6 +253,7 @@ class ProgramPlayer:
         with self.lock:
             live = self.mode == "play"
             return {"onair": bool(S.PROGRAM_OUT.running),
+                    "sdi_on": bool(S.PROGRAM_OUT.running),
                     "mode": self.mode,
                     "pgm_peak_db": (list(self.pgm_peak_hold_db) if live
                                     else [-60.0, -60.0]),
@@ -288,6 +293,16 @@ class ProgramPlayer:
             self._epoch += 1
             return self._cmd_token
 
+    def _next_pvw_epoch(self):
+        """PVW 준비 작업 세대를 올린다.
+
+        조작 세대(_epoch)와 따로 둬서 pause·탐색 같은 명령이 준비 중인 PVW
+        작업을 취소하지 않게 한다 (v2.4.3).
+        """
+        with self.lock:
+            self._pvw_epoch += 1
+            return self._pvw_epoch
+
     def _flush_transition_locked(self):
         """클립 시작·전환 시 누적 카운터를 초기화한다 (버퍼 flush와 한 세트)."""
         self._frame_idx = 0
@@ -307,12 +322,8 @@ class ProgramPlayer:
         with self.lock:
             self.play_mode = mode
             self._epoch += 1         # 이전 모드의 비동기 PVW/프리로드 결과 폐기
-            self.pvw_token += 1
             if self.pvw_pending:
-                self.pvw_pending = False
-                self.pvw_index = -1
-                self.pvw_ready = False
-                self.pvw_hold = None
+                self._clear_pvw_locked()
             self._preload_token += 1
             self.preload_idx = -1
         self._cue_pvw_async()
@@ -335,16 +346,17 @@ class ProgramPlayer:
                     return first
             return nxt
 
-    def cue_pvw(self, index=None, epoch=None):
+    def cue_pvw(self, index=None, epoch=None, retry=False):
         """PVW 엔진에 다음 항목을 열어 첫 프레임에서 세워 둔다(재생은 안 함).
 
         - PVW 소리는 무음이다 (PGM에서만 소리를 낸다).
         - PGM과 같은 화면을 PVW에 세우지 않는다(같은 화면 동시 출력 금지).
         - 준비는 작업 스레드에서 한다(ffprobe+ffmpeg 시작에 100ms 이상 걸린다).
-        - epoch: 예약 당시의 세대. 그 사이 정지·모드 전환 등이 있으면 버린다.
+        - epoch: 예약 당시의 PVW 세대. 그 사이 새 예약·초기화가 있으면 버린다.
+        - retry: 실패 뒤 한 번 더 시도하는 예약인가 (재시도는 한 번만).
         """
         with self.lock:
-            if epoch is not None and epoch != self._epoch:
+            if epoch is not None and epoch != self._pvw_epoch:
                 return False, "이전 작업이 취소되어 PVW를 세우지 않았습니다."
             if not self.items:
                 self._clear_pvw_locked()
@@ -367,8 +379,11 @@ class ProgramPlayer:
                 return True, "PVW 첫 화면을 준비하는 중입니다."
             self.pvw_token += 1
             token = self.pvw_token
-            epoch = self._next_epoch()
+            epoch = self._next_pvw_epoch()
             self.pvw_index = index
+            # v2.4.3: 예약 즉시 경로를 맞춰 둔다 — 준비 중에 load() 가 와도
+            # '다른 항목'으로 오탐해 PVW 를 지우지 않게.
+            self.pvw_path = self.items[index].get("path", "")
             self.pvw_ready = False
             self.pvw_pending = True
             self.pvw_hold = None
@@ -377,13 +392,14 @@ class ProgramPlayer:
             std = self.std
             item = dict(self.items[index])
         t = S.threading.Thread(target=self._pvw_worker,
-                             args=(index, slot, token, std, item, epoch),
+                             args=(index, slot, token, std, item, epoch, retry),
                              daemon=True, name="pvw-cue")
         t.start()
         return True, f"PVW {index + 1}번 {item['name']} 준비 중"
 
     def _clear_pvw_locked(self):
         self.pvw_token += 1
+        self._pvw_epoch += 1
         self.pvw_index = -1
         self.pvw_ready = False
         self.pvw_pending = False
@@ -392,15 +408,15 @@ class ProgramPlayer:
         self.pvw_live = False
         self.pvw_error = ""
 
-    def _pvw_worker(self, index, slot, token, std, item, epoch=None):
+    def _pvw_worker(self, index, slot, token, std, item, epoch=None, retried=False):
         """PVW 항목의 디코더를 열고 첫 프레임을 받아 둔다 (세로 막지 않게)."""
         def _stale():
             return (token != self.pvw_token or self.pvw_index != index
-                    or (epoch is not None and epoch != self._epoch))
+                    or (epoch is not None and epoch != self._pvw_epoch))
 
         def _discard_if_stale(stop_dec=True):
             """무효화된 작업 정리. 이 작업이 맡고 있던 '준비 중' 표시가 남았으면
-            지우고 새 세대로 다시 예약한다 (정지·모드 전환 뒤에도 PVW 스탠바이 유지)."""
+            지우고 다시 예약한다 (정지·모드 전환 뒤에도 PVW 스탠바이 유지)."""
             if stop_dec and dec is not None:
                 try:
                     dec.stop()
@@ -414,7 +430,15 @@ class ProgramPlayer:
                     self.pvw_ready = False
                     self.pvw_error = ""
             if restart:
-                self._cue_pvw_async()
+                self._cue_pvw_async(force=True)
+
+        def _claim_retry():
+            """v2.4.3(F7): 실패·타임아웃이면 아직 유효한 작업일 때 한 번만 다시 시도한다."""
+            with self.lock:
+                if retried or _stale() or not self.pvw_pending:
+                    return False
+                self._clear_pvw_locked()
+                return True
 
         try:
             _it, dec = self._build_decoder(index, 0, slot, item=item, std=std)
@@ -424,8 +448,11 @@ class ProgramPlayer:
         except Exception as e:
             ok, dec, err = False, None, str(e)
         if not ok:
+            stale = _stale()
+            if not stale and _claim_retry():
+                self._cue_pvw_async(index=index, force=True, retry=True)
+                return
             with self.lock:
-                stale = _stale()
                 if not stale:
                     self.pvw_ready = False
                     self.pvw_pending = False
@@ -435,13 +462,27 @@ class ProgramPlayer:
             else:
                 self._set_alert(f"{item.get('name', '')} PVW 준비 실패: {err}")
             return
-        # 기다리는 사이 정지·모드 전환·다른 조작이 있으면 이 결과는 버린다
+        # 기다리는 사이 새 예약·초기화가 있으면 이 결과는 버린다
         with self.lock:
             pre_stale = _stale()
         if pre_stale:
             _discard_if_stale(stop_dec=True)
             return
         first = dec.take_frame(4.0)
+        with self.lock:
+            stale = _stale()
+        if stale:
+            _discard_if_stale(stop_dec=True)
+            return
+        if first is None and not S.is_live_item(item):
+            # v2.4.3(F7): 첫 프레임 타임아웃은 한 번 다시 시도한다.
+            if _claim_retry():
+                try:
+                    dec.stop()
+                except Exception:
+                    pass
+                self._cue_pvw_async(index=index, force=True, retry=True)
+                return
         with self.lock:
             stale = _stale()
             old = None
@@ -468,35 +509,25 @@ class ProgramPlayer:
             except Exception as e:
                 self._set_alert(f"하이퍼덱 1 큐잉 실패: {e}")
 
-    def _cue_pvw_async(self, index=None, force=False):
-        # v2.3.10: 덱링크 송출 OFF에서도 엔터(스탠바이)·스페이스(재생)로 운용하므로
-        # 출력이 꺼져 있다는 이유만으로 PVW 예약을 건너뛰지 않는다 (그러면 다음
-        # 아이템이 PVW 창에 대기하지 않는다). 출력도 꺼져 있고 모드도 정지(stop)일
-        # 때만 미룬다 (아무것도 안 할 때 꺼져 있으면 디코더만 생긴다).
+    def _cue_pvw_async(self, index=None, force=False, retry=False):
+        # v2.4.3 단일 엔진: 덱링크 출력(물리 SDI)과 무관하게, 항목이 있고 현재 항목이
+        # 유효하면(재생 중이거나 고른 항목이 있으면) 언제나 PVW 를 예약한다.
+        # 아무것도 안 고른 정지 상태(현재 항목 없음)일 때만 미룬다.
         if not force:
             with self.lock:
-                active = self.mode != "stop"
-            if not (S.PROGRAM_OUT.running or active):
+                active = ((self.mode != "stop") or self.current >= 0) and bool(self.items)
+            if not active:
                 return
         with self.lock:
-            epoch = self._epoch
+            epoch = self._pvw_epoch
         def run():
-            # 큐에 있는 사이 정지·모드 전환·다른 조작으로 세대가 바뀌었으면 버린다
+            # 큐에 있는 사이 새 예약·초기화가 있었으면 버린다 (그 예약이 맡는다)
             with self.lock:
-                stale = (self._epoch != epoch)
-                # v2.3.13: TAKE는 엔진을 바꿔 끼운 직후(pvw_index=-1, pvw_pending=True)에
-                # 이 예약을 건다. 세대가 바뀌어 이 스레드가 취소되면 '준비 중' 표시만
-                # 켜진 채 PVW가 영영 비므로, 그 상태가 남아 있으면 새 세대로 다시 예약한다.
-                redo = bool(stale and self.pvw_pending and self.pvw_index < 0
-                            and not self.pvw_ready)
-                if redo:
-                    self.pvw_pending = False
+                stale = (self._pvw_epoch != epoch)
             if stale:
-                if redo:
-                    self._cue_pvw_async(index=index, force=force)
                 return
             try:
-                self.cue_pvw(index, epoch=epoch)
+                self.cue_pvw(index, epoch=epoch, retry=retry)
             except Exception as e:
                 self._set_alert(f"PVW 준비 오류: {e}")
         S.threading.Thread(target=run, daemon=True, name="pvw-cue-bg").start()
@@ -780,6 +811,7 @@ class ProgramPlayer:
         self._stop_decoders(keep_pvw=True)
         self._open_decoder(idx, frame, self.active)
         self.start_clock()
+        self._cue_pvw_async()
         return True, (f"{name} {S.fmt_seconds(target)}로 이동했습니다 "
                       f"({delta:+.0f}초).")
 
@@ -1185,9 +1217,12 @@ class ProgramPlayer:
     def load(self, items, current=None):
         """플레이리스트를 서버에 올린다 (경로·구간·멈춤·제외).
 
-        current: 조작기(브라우저)가 알려 준 지금 재생 항목의 새 자리 번호.
-        재생 중에 앞쪽에 파일을 끼워 넣으면 지금 항목의 번호가 밀리는데,
-        그때 같은 파일이면 번호만 따라 옮기고 재생·송출을 끊지 않는다.
+        v2.4.3 단일 엔진: 재생 엔진의 현재 항목(self.current)이 권위다.
+        - 조작기가 보낸 current 힌트는 서버가 현재 항목을 잃었을 때만 쓴다.
+        - 목록이 바뀌어 자리 번호가 밀리면 같은 파일의 새 자리로 따라간다.
+        - 현재 항목이 목록에서 빠지면 다음 전환(TAKE·다음·정지)까지 보류(_held_item)로
+          유지한다 — 목록 sync 로 재생·송출이 끊기지 않게.
+        - 빈 목록은 지금 목록을 지우지 않는다 (다른 창·새로 연 화면의 빈 sync).
 
         ⚠︎ 켜져 있는 송출을 목록 sync 가 지우면 안 된다:
         - 빈 목록(다른 창·새로 연 화면이 아직 목록을 못 읽은 상태)은 무시한다.
@@ -1230,10 +1265,9 @@ class ProgramPlayer:
                 entry["duration"] = float(info.get("duration") or 0)
             clean.append(entry)
         with self.lock:
-            # 빈 목록은 켜져 있는 송출을 지우지 않는다 (다른 창의 빈 sync·새로 연 화면)
-            if not clean and self.items and (S.PROGRAM_OUT.running
-                                             or self.mode != "stop"):
-                S.log_event("program", "빈 목록 sync 무시 (송출 중인 목록 유지)")
+            # 빈 목록은 지금 목록을 지우지 않는다 (다른 창의 빈 sync·새로 연 화면)
+            if not clean and self.items:
+                S.log_event("program", "빈 목록 sync 무시 (지금 목록 유지)")
                 return len(self.items)
             keep = self.current
             old_item = (self.items[keep] if 0 <= keep < len(self.items)
@@ -1241,28 +1275,14 @@ class ProgramPlayer:
             if old_item is None and self._held_item is not None:
                 old_item = self._held_item
             old_path = old_item["path"] if old_item else None
-            active = self.mode in ("play", "pause", "standby", "end-hold")
             try:
                 nc = int(current) if current is not None else -1
             except (TypeError, ValueError):
                 nc = -1
-            # 새 목록에서 지금 항목 찾기.
-            # - 조작기가 알려 준 자리(nc)가 목록 안이면 그 자리가 같은 파일인지로 판단한다
-            #   (다른 파일을 가리키면 예전처럼 정지).
-            # - nc 가 -1 이면(조작기에서 지금 항목을 지운 경우) 새 목록에서 같은 파일을 찾고,
-            #   없으면 다음 전환까지 보류(_held_item)로 유지한다.
-            nc_ok = 0 <= nc < len(clean)
+            # 새 목록에서 지금 항목 찾기 (같은 파일 = 같은 경로 / 이름 같은 빈 슬롯)
             found = -1
             if old_item is not None:
-                if nc_ok:
-                    if old_path:
-                        if clean[nc]["path"] == old_path:
-                            found = nc
-                    elif (not clean[nc]["path"] and clean[nc].get("empty")
-                          and old_item.get("empty")
-                          and clean[nc].get("name") == old_item.get("name")):
-                        found = nc
-                elif old_path:
+                if old_path:
                     for i, c in enumerate(clean):
                         if c["path"] == old_path:
                             found = i
@@ -1277,29 +1297,22 @@ class ProgramPlayer:
             self.items = clean
             held_now = False
             changed = False
-            if active and old_item is not None:
+            if old_item is not None:
                 if found >= 0:
                     # 앞쪽에 파일을 끼워 넣어 자리 번호가 밀렸으면 같은 파일 자리로 따라간다
                     self.current = keep = found
                     self._held_item = None
-                elif nc_ok:
-                    # 조작기가 다른 항목을 가리킨다 → 예전처럼 정지 (목록 이동 등)
-                    self.current = keep if 0 <= keep < len(clean) else -1
-                    self._held_item = None
-                    self.mode = "stop"
-                    self.position = 0
-                    changed = True
                 else:
                     # v2.4.2: PGM 에 올라간 항목이 목록에서 빠졌다 → 다음 전환(TAKE·다음·정지)까지
                     # 지금 클립을 그대로 유지한다 (목록에서 지웠다고 송출이 검게 끊기지 않게).
                     self.current = -1
                     self._held_item = dict(old_item)
                     held_now = True
-                    S.log_event("program", "송출 중 항목이 목록에서 빠져 다음 전환까지 유지: "
+                    S.log_event("program", "목록과 달라진 항목은 다음 전환까지 유지: "
                                          + str(old_item.get("name", "")))
-            elif not (0 <= keep < len(clean)) or clean[keep]["path"] != old_path:
+            else:
                 self._held_item = None
-                # 서버가 재생 중인 항목이 없으면 조작기가 알려 준 자리를 채택한다
+                # 서버에 현재 항목이 없을 때만 조작기가 알려 준 자리를 채택한다
                 # (재생을 시작하지는 않는다: 스탠바이 상태로 둔다)
                 if 0 <= nc < len(clean):
                     self.current = keep = nc
@@ -1307,26 +1320,43 @@ class ProgramPlayer:
                     if self.mode == "stop":
                         self.mode = "standby"
                     changed = True
-                else:
+                elif self.mode != "stop" or keep >= 0:
                     self.current = -1
                     self.position = 0
                     self.mode = "stop"
                     changed = True
-            else:
-                self._held_item = None
             if changed or held_now:
                 self._state_seq += 1
-        if changed:
-            self._stop_decoders()
-        # 목록이 바뀌어 PVW 항목 자리가 어긋났으면 다시 세운다
-        with self.lock:
-            stale_pvw = (self.pvw_index >= len(self.items)
-                         or (0 <= self.pvw_index < len(self.items)
-                             and self.pvw_path
-                             and self.items[self.pvw_index]["path"] != self.pvw_path))
+            # PVW 항목도 같은 파일의 새 자리로 따라간다.
+            # 목록에서 사라졌거나 PGM 과 같은 항목이 됐을 때만 비우고 곧바로 다시 세운다.
+            stale_pvw = False
+            if self.pvw_index >= 0:
+                if self.pvw_index >= len(self.items):
+                    stale_pvw = True
+                elif not self.pvw_path:
+                    # 경로를 모르는 예약은 그대로 둔다
+                    pass
+                else:
+                    if self.items[self.pvw_index]["path"] == self.pvw_path:
+                        pvw_new = self.pvw_index
+                    else:
+                        pvw_new = -1
+                        for i, c in enumerate(self.items):
+                            if c["path"] == self.pvw_path:
+                                pvw_new = i
+                                break
+                    if pvw_new < 0 or (pvw_new == self.current and self.mode != "stop"):
+                        stale_pvw = True
+                    else:
+                        self.pvw_index = pvw_new
             if stale_pvw:
                 self._clear_pvw_locked()
-        self._cue_pvw_async()
+        if changed:
+            self._stop_decoders()
+        # v2.4.3: 항목이 있는 동안 서버 시계는 항상 돈다 (단일 엔진)
+        if clean:
+            self.start_clock()
+        self._cue_pvw_async(force=stale_pvw)
         return len(clean)
 
     def play(self):
@@ -1427,6 +1457,8 @@ class ProgramPlayer:
             self.mode = "pause"
             self._state_seq += 1
             item = self.current_item()
+        # v2.4.3: pause 는 PVW 준비 세대를 건드리지 않는다 (준비 중인 다음 항목 유지)
+        self._cue_pvw_async()
         return True, f"일시정지: {(item or {}).get('name', '')} (소리는 무음)"
 
     def stop(self):
@@ -1442,19 +1474,15 @@ class ProgramPlayer:
         # PVW 대기 항목은 살려 둔다: PGM을 멈춰도 4번 출력의 스탠바이 화면은 유지
         # (디코더 프로세스를 끄는 일은 뒤로 미룬다 → 모드 전환 응답이 바로 돌아온다)
         self._stop_decoders(keep_pvw=True, background=True)
-        # 준비 중이던 PVW 작업은 새 세대로 다시 세운다 (오래된 작업이 뒤늦게 붙지 않게)
+        # 준비 중이던 PVW 작업은 버리고(세대·토큰 올림) 처음부터 다시 세운다
         with self.lock:
-            redo_pvw = bool(self.pvw_pending)
-            if redo_pvw:
-                self.pvw_token += 1
-                self.pvw_pending = False
-                self.pvw_ready = False
-                self.pvw_hold = None
-                self.pvw_error = ""
+            if self.pvw_pending:
+                self._clear_pvw_locked()
         self.bus.publish(S.PROGRAM_BLACK.setdefault(id(self.std), S._black_frame(self.std)),
                          S.silence(S.program_samples(self.std, max(1, self._tick_n))))
-        if redo_pvw:
-            self._cue_pvw_async()
+        # v2.4.3: 정지 상태에서도 PVW 는 다음 항목을 세운다 (덱링크 출력 ON/OFF 무관).
+        # 고아가 된 pvw_index 도 여기서 새 예약으로 정리된다.
+        self._cue_pvw_async(force=True)
         return True, "정지했습니다 (PGM 블랙 + 무음 · PVW 스탠바이 유지)."
 
     def standby(self, index=None):
@@ -1494,30 +1522,6 @@ class ProgramPlayer:
         self.start_clock()
         self._cue_pvw_async()
         return True, f"재생 준비중: {item['name']} 첫 화면에서 대기합니다."
-
-    def standby_off(self):
-        """스탠바이 OFF: 첫 화면 대기를 취소하고 PGM을 블랙으로 내린다.
-
-        항목 선택(current)은 그대로 둬서 다시 스탠바이를 켜거나
-        재생을 누르면 그 항목부터 시작할 수 있다. PVW 대기는 유지한다.
-        """
-        self._next_cmd_epoch()
-        with self.lock:
-            if self.mode != "standby":
-                return False, "스탠바이 상태가 아닙니다."
-            item = self.current_item()
-            self.mode = "stop"
-            self._held_item = None
-            self.position = 0
-            self.hold = None
-            self.hold_pending = -1
-            self._take_pack = None
-            self._state_seq += 1
-        self._stop_decoders(keep_pvw=True, background=True)
-        self.bus.publish(S.PROGRAM_BLACK.setdefault(id(self.std), S._black_frame(self.std)),
-                         S.silence(S.program_samples(self.std, max(1, self._tick_n))))
-        name = (item or {}).get("name", "")
-        return True, f"⏸ 스탠바이 OFF: {name} 대기를 취소했습니다 (PGM 블랙)."
 
     def next(self):
         # 수동 넘김 ON + Hold면 다음 아이템 스탠바이까지만 (재생은 스페이스바)

@@ -47,100 +47,70 @@ def _block(start, end):
 # --- PGM 미리보기: 보이는 <video> src를 바로 덮어쓰지 않는다 ----------------------
 
 def test_play_auto_switch_swaps_instead_of_overwriting_visible_src():
-    """자동 전환({user:false}·재생)은 보이는 화면이 떠 있으면 원자적 교체 경로로 간다."""
-    play = _block("function play(i, startAt, keepPaused){", "function playDirect(i, at, it, keepPaused, opts){")
-    assert "if (opts.user === false && !opts.direct && video.src && video.readyState >= 2) {" in play
-    assert "if (ab.isPreloadReady(i) && Math.abs(at - trimStart(it)) < 0.01" in play
-    # 미리 받아 둔 버퍼가 준비돼 있으면 즉시 스왑
-    assert "&& swapPlayback(i)) { render(); return; }" in play
-    # 아니면 반대쪽 <video>에 받아 첫 프레임(loadeddata) 뒤 스왑
-    assert "if (startColdSwap(i, at, it)) return;" in play
-    # v2.4.0: 홀드 스탠바이(keepPaused)도 같은 콜드 스왑으로 무블랙 정지 화면을 만든다
-    assert "else if (startColdSwap(i, at, it, { keepPaused: true })) {" in play
-    assert "playDirect(i, at, it, keepPaused, opts);" in play
-    assert play.index("startColdSwap(i, at, it)") < play.index("playDirect(i, at, it, keepPaused, opts);")
-    # 보이는 video.src를 직접 바꾸는 문장은 playDirect 쪽에만 있다
-    assert "video.src = streamUrl" not in play
+    """v2.4.3 단일 엔진: 브라우저는 프로그램을 직접 재생하지 않는다 (로컬 A/B <video>·스왑 없음).
+    play() 는 서버 goto 명령만 보낸다."""
+    html = _html()
+    play = _block("function play(i, startAt, keepPaused){", "function renderStandbyTag(){")
+    assert 'progCmd("goto", { index: i, t: at, play: !keepPaused })' in play
+    for gone in ("video.src", "startColdSwap", "swapPlayback", "playDirect", "preloadNext"):
+        assert gone not in play, gone
 
 
 def test_play_direct_keeps_original_behavior_for_user_play_and_seek():
-    """사용자가 직접 고른 재생·탐색(seekTo 등)과 스탠바이(keepPaused)는 기존 직접 열기."""
-    direct = _block("function playDirect(i, at, it, keepPaused, opts){", "/* A/B 더블 버퍼 무블랙 엔진")
-    assert "releasePreload();" in direct
-    assert "video.src = streamUrl(it, offset, (++streamSeq) + \"-\" + Date.now());" in direct
-    assert "if (opts.user !== false)\n    progCmd(\"goto\", { index: i, t: offset, play: !keepPaused });" in direct
+    """v2.4.3: 로컬 직접 열기(playDirect)는 없앴다 — 사용자 재생·탐색도 서버 goto/seekrel 하나."""
+    html = _html()
+    assert "function playDirect(" not in html
+    assert 'progCmd("goto", { index: current, t: t, play: progState.mode === "play" })' in html
+    assert 'progCmd("seekrel", { delta:d })' in html
 
 
 def test_cold_swap_loads_into_hidden_video_then_swaps_on_loadeddata():
-    """startColdSwap은 idleVideo()에 새 스트림을 받아 loadeddata(readyState>=2) 직후 스왑한다."""
-    body = _block("function startColdSwap(i, at, it, opts){", "function preloadNext(){")
-    assert "const el = idleVideo();" in body
-    assert "if (!el || el === D.getVideo()) return false;" in body
-    assert "el.src = D.streamUrl(it, at, D.nextStreamTag());" in body
-    assert "video.src" not in body          # 보이는 <video>의 소스는 건드리지 않는다
-    assert "el.addEventListener(\"loadeddata\", () => {" in body
-    assert "swapToElement(el, i, at, { keepPaused: keepPaused });" in body
-    assert body.index("el.addEventListener(\"loadeddata\"") < body.index("swapToElement(el, i, at, { keepPaused: keepPaused });")
-    assert body.index("el.src = D.streamUrl") < body.index("el.load();")
-    # 스트림을 못 열면 예전처럼 지금 화면에서 연다 (무한 재시도 방지 direct:true)
-    assert "D.play(i, at, false, { user: false, direct: true });" in body
-    # 받는 사이 옛 화면의 ended로 자동 넘김이 끼어들지 않게 가드
-    assert "D.beginSeekGuard();" in body
-    # 받기 전에는 절대 소리 내지 않는다
-    assert "el.muted = true;" in body
+    """v2.4.3: 콜드 스왑(startColdSwap)·미리 받기(preloadNext) 로컬 경로는 삭제했다.
+    전환의 무블랙은 서버 ProgramPlayer(PVW 미리 준비·역할 교체)가 맡는다."""
+    html = _html()
+    for gone in ("function startColdSwap", "function preloadNext", "function idleVideo",
+                 "function swapToElement", "coldSwap", "_loadToken"):
+        assert gone not in html, gone
+    src = (server.BASE and Path(server.BASE) / "app2" / "program_player.py").read_text(encoding="utf-8")
+    assert "def take(" in src and "_switch_to_pvw" in src
 
 
 def test_do_take_output_off_still_switches_via_play_user_false():
-    """v2.3.13 동작 유지: 출력 OFF TAKE 뒤 로컬 미리보기는 play(..., {user:false})로 넘어간다."""
-    body = _block("async function doTake(){", "function stopProgPreview(){")
-    assert "if (d && d.ok && d.program && !d.program.onair" in body
-    assert 'if (nextMode === "standby") {' in body
-    assert "play(idx, trimStart(items[idx]), true, { user:false });" in body
-    assert "play(idx, trimStart(items[idx]), false, { user:false });" in body
-    assert body.index("progCmd(\"take\")") < body.index("play(idx, trimStart(items[idx])")
+    """v2.3.13 동작 유지: 덱링크 출력 OFF 에서도 TAKE 는 서버 take 명령 하나로 같은 결과다."""
+    body = _block("async function doTake(){", "/* v1.9.0 3단계: 장치 점검")
+    assert 'const d = await progCmd("take");' in body
+    assert "play(idx" not in body and "user:false" not in body
     assert "video.src" not in body
 
 
 def test_swap_playback_shares_atomic_swap():
-    """미리 받기 스왑과 TAKE 콜드 스왑 모두 swapToElement 하나로 합친다."""
-    body = _block("function swapPlayback(i){", "function advanceTo(i){")
-    assert "return swapToElement(next, i, D.trimStart(it));" in body
-    assert "classList.add(\"live\")" not in body
+    """v2.4.3: 로컬 스왑 함수(swapPlayback·swapToElement)는 없앴다."""
+    html = _html()
+    assert "function swapPlayback(" not in html
+    assert "function swapToElement(" not in html
+    assert 'progCmd("take")' in html
 
 
 def test_old_video_cleanup_keeps_frame_during_opacity_fade():
-    """옛 <video>는 live가 빠진 투명 전환(0.12초)이 끝난 뒤에 소스를 지운다."""
-    body = _block("function swapToElement(next, i, at, opts){", "function swapPlayback(i){")
-    cleanup = body[body.index("const cleanup = () => {"):body.index("if (next.readyState >= 3)")]
-    assert "old.classList.remove(\"live\");" in cleanup
-    assert "setTimeout(() => {" in cleanup
-    assert "}, 200);" in cleanup
-    # 같은 줄에서 바로 소스를 지우지 않는다 (검은 덧칠 방지)
-    assert "old.classList.remove(\"live\");\n    try { old.pause(); old.removeAttribute(\"src\"); old.load(); }" not in cleanup
-    assert cleanup.index("old.classList.remove(\"live\");") < cleanup.index("old.removeAttribute(\"src\");")
-    # 새 화면은 live로 올리고 video 참조를 바꾼 뒤 재생한다
-    assert "next.classList.add(\"live\");" in body
-    assert "D.setActive(next);" in body
-    assert "next.play().catch(() => {});" in body
+    """v2.4.3: 로컬 A/B <video> 전환·정리 코드는 없다 — 화면 요소는 PGM 미리보기 하나뿐이다."""
+    html = _html()
+    assert "const cleanup = () => {" not in html
+    assert 'id="video"' not in html and 'id="videoB"' not in html
+    assert 'id="progPreview"' in html
 
 
 def test_preload_next_and_cold_swap_do_not_clobber_each_other():
-    """미리 받기의 '잠깐 재생 후 멈춤' 타이머가 TAKE 전환으로 재사용된 요소를 멈추지 않는다."""
+    """v2.4.3: 로컬 미리 받기·콜드 스왑 상태는 삭제했다 (서버 프리로드·PVW 가 대신한다)."""
     html = _html()
-    assert "let coldSwap = null;" in html
-    assert "function cancelColdSwap(){" in html
-    pre = _block("function preloadNext(){", "/* 준비된 반대쪽 <video>로 화면을 바꿔 끼운다")
-    assert "if (coldSwap) return;" in pre
-    assert "el._loadToken === preTok" in pre
-    rel = _block("function releasePreload(){", "function startColdSwap(")
-    assert "cancelColdSwap();" in rel
-    assert "el._loadToken = (el._loadToken || 0) + 1;" in rel
+    for gone in ("let coldSwap = null;", "function cancelColdSwap(){", "function releasePreload(){",
+                 "preloadIdx", "preloadReady"):
+        assert gone not in html, gone
+    src = (Path(server.BASE) / "app2" / "program_player.py").read_text(encoding="utf-8")
+    assert "def _maybe_preload" in src and "def _pvw_worker" in src
 
-
-# --- PVW 미리보기: TAKE 직후 스틸을 지우지 않는다 ---------------------------------
 
 def test_refresh_pvw_still_keeps_still_while_next_item_is_pending():
-    body = _block("function refreshPvwStill(st){", "function startPvwPreview(){")
+    body = _block("function refreshPvwStill(st){", "function stopPvwPreview(){")
     # TAKE 직후(pvw_pending, pvw_index=-1)에는 기존 스틸을 그대로 둔다
     assert "if (st.pvw_pending && !(st.pvw_index >= 0 && st.pvw_ready)) return;" in body
     assert body.index("if (st.pvw_pending") < body.index("if (!key)")

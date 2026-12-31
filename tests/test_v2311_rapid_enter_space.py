@@ -141,23 +141,21 @@ def test_standby_response_does_not_override_newer_play_ui():
 
 
 def test_local_play_releases_standby_hold_guard():
-    """UI: 스페이스로 로컬 재생을 시작하면 스탠바이 첫 화면 가드(holdStill)가 풀려
-    늦게 standbyIdx가 다시 세워져도 <video>를 일시정지하지 않는다."""
+    """v2.4.3 단일 엔진: 로컬 <video> 첫 화면 가드(holdStill·_holdKey)와 로컬 재생 코드는 없앴다.
+    스탠바이·재생은 모두 서버 명령 하나로 처리된다."""
     html = _html()
-    assert "let holdSeq = 0;" in html
-    assert "const holdKey = ++holdSeq;" in html
-    assert "video._holdKey === holdKey" in html
-    assert "standbyIdx = -1; video._holdKey = 0; applyPreviewAudio(); video.play();" in html
-    # 일반 재생(keepPaused=false)도 옛 가드를 푼다
-    assert "  } else {\n    video._holdKey = 0;\n    video.play().catch(()=>{});" in html
+    for gone in ("let holdSeq = 0;", "const holdKey = ++holdSeq;", "video._holdKey", "video.play()"):
+        assert gone not in html, gone
+    assert 'const action = progState.mode === "play" ? "pause" : "play";' in html
 
 
 def test_local_play_pause_shows_server_message():
-    """UI: 송출 OFF 로컬 재생/일시정지도 서버 응답 메시지('재생: …'/'일시정지: …')로
-    문구를 맞춰, 늦게 온 스탠바이 응답의 'PGM 대기' 문구가 남지 않는다."""
+    """UI: 재생/일시정지 버튼은 서버 응답 메시지('재생: …'/'일시정지: …')를 그대로 보여 준다."""
     html = _html()
-    assert 'progCmd("pause").then(d => {\n      if (d && d.message) msg(d.message);' in html
-    assert 'progCmd("play").then(d => {\n      if (d && d.message) msg(d.message);' in html
+    assert 'const action = progState.mode === "play" ? "pause" : "play";' in html
+    assert "progCmd(action).then(d => {" in html
+    assert 'if (d && d.message) msg(d.message);' in html
+    assert 'if (d && d.ok === false) showAlert("⚠ " + d.message);' in html
 
 
 def test_v2311_version_unified():

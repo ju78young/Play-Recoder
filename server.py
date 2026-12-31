@@ -871,10 +871,9 @@ from app2.output_control import (  # noqa: E402
     passthrough_output_start,
     passthrough_output_stop,
     program_onair,
-    standby_on,
-    standby_off_output,
+    decklink_output_on,
+    decklink_output_off,
     cue_pgm,
-    output_off,
 )
 
 
@@ -1021,9 +1020,11 @@ class Handler(BaseHTTPRequestHandler):
             elif action == "standby":
                 ok, msg = cue_pgm(d.get("index"))
             elif action == "outputon":
-                ok, msg = standby_on(d.get("index"))
+                # v2.4.3: 덱링크 출력(물리 SDI)만 켠다 — 엔진 mode·current·PVW 는 그대로
+                ok, msg = decklink_output_on()
             elif action == "standbyoff":
-                ok, msg = output_off()
+                # v2.4.3: 덱링크 출력(물리 SDI)만 끈다 — 엔진 mode·current·PVW 는 그대로
+                ok, msg = decklink_output_off()
             elif action == "manualhold":
                 ok, msg = PROGRAM.set_manual_hold(bool(d.get("on")))
             elif action == "manualadvance":
@@ -1058,7 +1059,7 @@ class Handler(BaseHTTPRequestHandler):
                 ok, msg = PROGRAM.set_loop(d.get("mode") or "off")
                 save_settings({"program_loop": d.get("mode") or "off"})
             elif action == "output":
-                ok, msg = False, "덱링크 출력은 스탠바이 ON/OFF로만 켜고 끕니다."
+                ok, msg = False, "덱링크 출력은 [덱링크 출력 ON/OFF] 버튼으로만 켜고 끕니다."
             elif action == "monitor":
                 src = d.get("source") or "program"
                 ok, msg = MONITOR.set_source(src)
@@ -1679,7 +1680,8 @@ def ui_window_already_open(url, fetcher=None):
 
 
 def program_auto_onair():
-    """시작 시 장치만 점검한다. 덱링크 출력은 스탠바이 ON으로만 켠다."""
+    """시작 시 장치만 점검한다. 덱링크 출력은 앱을 켜면 OFF(미리보기 전용)로 시작하고
+    화면의 [덱링크 출력 ON] 버튼으로만 켠다 (v2.4.3 단일 엔진)."""
     try:
         if not load_settings().get("auto_output", True):
             return
@@ -1690,7 +1692,7 @@ def program_auto_onair():
                                   f"장치={len(env.get('devices') or [])}개")
         except Exception as e:
             log_event("decklink", f"시작 점검 실패: {e}")
-        log_event("program", "덱링크 출력은 스탠바이 ON으로만 켜집니다")
+        log_event("program", "덱링크 출력은 OFF로 시작합니다 — 화면의 덱링크 출력 ON으로만 켜집니다")
     except Exception as e:
         log_event("program", f"자동 송출 시작 오류: {e}")
 

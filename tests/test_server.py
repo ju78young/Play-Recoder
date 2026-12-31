@@ -492,7 +492,7 @@ def test_record_layout_and_thumbnail_markup():
     assert "function cycleItemMode(" not in html
     assert 'id="btnViewBoth"' in html and 'id="btnViewPgm"' in html
     assert "<h2>플레이리스트</h2>" in html
-    assert "video.pause();" in html
+    assert "video.pause" not in html       # v2.4.3: 브라우저 로컬 <video> 재생 없음
     # v2.0: 2단 너비는 경계 1곳(.splitter1)만 끌어서 왼쪽 플레이리스트 38~68%(기본 54%)를 조절
     assert 'class="splitter splitter1" data-col="1"' in html
     assert 'class="splitter splitter2"' not in html
@@ -520,8 +520,8 @@ def test_record_layout_and_thumbnail_markup():
     assert "excluded:!!x.excluded" in html  # 플레이리스트 저장에 제외 포함
     # 오디오 레벨은 비디오 좌(L)·우(R) 세로 미터, 하단 미터 없음
     assert 'class="previewwrap videorow"' in html
-    assert html.index('id="meterL"') < html.index('id="video"')
-    assert html.index('id="video"') < html.index('id="meterR"')
+    assert html.index('id="meterL"') < html.index('id="progPreview"')
+    assert html.index('id="progPreview"') < html.index('id="meterR"')
     assert "meterwrap" not in html
 
 
@@ -612,30 +612,18 @@ def test_open_browser_falls_back_to_os():
 
 def test_seek_does_not_skip_to_next_file():
     html = frontend_source(Path(server.BASE))
-    # +/-10초: 조각난 MP4 스트림은 seekable이 [0,0]이라 currentTime을 바꾸면
-    # 윈도우 크롬·엣지가 0으로 되돌려 처음부터 재생된다. 항상 서버 스트림을
-    # 목표 지점부터 다시 열고, 주소 캐시 재사용도 막는다.
+    # v2.4.3 단일 엔진: 탐색(±10초·진행 막대)은 서버에 맡긴다 (브라우저 로컬 스트림 없음)
     assert "video.currentTime = local" not in html
-    assert "play(current, t, video.paused)" in html
-    assert "function streamUrl(it, start, tag)" in html
-    assert '(++streamSeq) + "-" + Date.now()' in html
-    assert "seekable" in html
+    assert 'progCmd("goto", { index: current, t: t, play: progState.mode === "play" })' in html
+    assert 'progCmd("seekrel", { delta:d })' in html
+    assert "function streamUrl" not in html and "/stream?path=" not in html
     # 길이가 0인 항목도 -10초/+10초가 처음으로 되돌아가지 않는다
-    assert "function itemDuration(it, el)" in html
+    assert "function itemDuration(it){" in html
     assert "길이를 모르면 상한 없이" in html
-    # 길이 ±1초는 시간만 바꾼다: 스트림을 다시 열지 않는다 (v2.3.7)
-    # 구간 끝을 스트림에 넘기지 않으므로 streamEnd는 항상 null이고,
-    # 옛 needReload 재오픈 경로는 없어야 한다.
+    # 길이 ±1초는 시간만 바꾼다: 서버 디코더를 다시 열지 않는다 (v2.3.7)
     assert "needReload" not in html
-    assert "streamEnd = null" in html
     # 버튼 클릭이 행 드래그에 씹히지 않는다
     assert "guardButton" in html and "pointerdown" in html
-    # 재로딩 중 온 옛 스트림의 ended는 무시하고, 재생이 시작되면 가드를 푼다
-    assert "function beginSeekGuard()" in html
-    assert 'el.addEventListener("playing"' in html
-    assert 'if (el !== video) return;' in html
-    assert "if (seeking) return;" in html
-    assert "setTimeout(()=> seeking=false, 600)" not in html
     # 파일 끝을 넘어가려 해도 다음 파일로 넘기지 않는다
     assert "다음 파일로 넘기려면 다음 스킵을 누르세요" in html
     # 쇼츠메이커식 밝은 레이아웃
@@ -698,12 +686,15 @@ def test_playlist_over_eight_and_column_heights():
 
 
 def test_skip_on_stop_item_pauses_at_end_screen():
+    """v2.4.3 단일 엔진: 멈춤(Hold) 항목의 끝 화면·다음 전환은 서버가 정한다.
+    브라우저 로컬 pauseAtEndScreen·cueStandby 경로는 없다."""
     html = frontend_source(Path(server.BASE))
-    assert "function pauseAtEndScreen()" in html
-    assert "cur().stopAfter && video.src && !atEndScreen()" in html
-    # v1.9.3: 다음 항목 첫 화면 대신 이 항목의 마지막 화면을 프리즈로 잡고 멈춘다
-    assert "멈춤 항목이라 마지막 화면에서 멈췄습니다" in html
+    assert "function pauseAtEndScreen()" not in html
+    assert "atEndScreen()" not in html
     assert "cueStandby(nxtStandby" not in html
+    assert 'progCmd("skip", { target:"pgm" })' in html
+    src = module_source(server.BASE, "app2/program_player.py")
+    assert "def _manual_next_standby" in src and "def skip(" in src
 
 
 def test_app_icon_files_and_screen_display():
@@ -790,16 +781,14 @@ def test_v201_bulk_loop_only():
 
 def test_standby_and_context_menu():
     html = frontend_source(Path(server.BASE))
-    assert "function cueStandby(i, why)" in html
+    # v2.4.3: 스탠바이는 서버 명령(standby) 하나 — 로컬 cueStandby 경로는 없다
+    assert "function cueStandby(i, why)" not in html
     assert "standbyIdx" in html
     assert 'id="standbyTag"' in html
-    # v2.0.7: Hold 항목이 끝나면 다음 항목 첫 화면에서 대기한다
-    assert "cueStandby(nxtHold" in html
-    assert "Hold: 끝나면 다음 클립 첫 화면을 띄워 놓고 대기한다" in html
-    # 우클릭 메뉴: 스탠바이·스킵
+    assert 'progCmd("standby", { index: i })' in html
+    # 우클릭 메뉴: PVW에 바로 올리기(Cue)·스탠바이·스킵
     assert 'addEventListener("contextmenu"' in html
     assert "function showCtxMenu(i, x, y)" in html
-    # v2.3.9: 우클릭 메뉴 개편 — PVW에 바로 올리기(Cue), 클립 등록·교체·비우기, 복제·이동 등
     assert "📺 PVW에 바로 올리기 (Cue)" in html
     assert "function skipItem(i)" in html
     # 글자 압축(fitFixedPages)은 쓰지 않는다. v1.8.4의 화면 배율은 1600×900 기준을 비율로만 키우는 방식
@@ -819,8 +808,8 @@ def test_preview_time_total_remain_and_one_click_update():
     assert "남은 시간 <b id=\"remainBig\">" in html
     assert "function updateTimeDisplays()" in html
     assert "function ensureDuration(" in html
-    # 10초 감기: 스트림 타임스탬프가 0이 아니어도 위치 계산이 어긋나지 않게
-    assert "streamBase" in html
+    # 10초 감기: 위치 계산은 서버 상태(progStatusAt 기준 경과)로만 한다
+    assert "progStatusAt" in html
     cmd = server.stream_cmd("x.mp4", 10, end=60)
     assert any("setpts=PTS-STARTPTS" in c for c in cmd)
     assert any("asetpts=PTS-STARTPTS" in c for c in cmd)
@@ -895,9 +884,9 @@ def test_v182_playlist_row_shows_duration_and_state_big():
     assert ".st.standby{color:#fff;background:#b45309}" in html
     assert ("grid-template-columns:26px 52px minmax(110px,1fr) 72px 90px 80px 24px"
             in html)
-    # 길이를 못 읽은 항목도 브라우저가 읽은 길이·스트림 끝으로 대신한다
-    assert "function itemDuration(it, el)" in html
-    assert "if (it && !it.duration && isFinite(el.duration) && el.duration > 0)" in html
+    # 길이를 못 읽은 항목은 ensureDuration 이 서버(/api/probe)에 다시 묻는다 (v2.4.3)
+    assert "function itemDuration(it){" in html
+    assert 'fetch("/api/probe?path="' in html
 
 
 def test_v182_seek_buttons_do_not_restart_and_jog_is_gone():
@@ -928,7 +917,7 @@ def test_v182_standby_button_and_ready_label():
     assert 'id="btnStandby"' in play
     assert play.index("<h2>플레이리스트</h2>") < play.index('id="btnStandby"')
     assert "재생 준비중" in html
-    assert "cueStandby(i);" in html
+    assert 'progCmd("standby", { index: i })' in html
     assert '<span class="st standby">⏸ 준비중</span>' in html
     assert 'tag.textContent = on ? "⏸ 스탠바이 · "' in html
     # 영상 위에는 남은 시간만 (총 길이는 아래 시간줄에)
@@ -999,26 +988,18 @@ def test_v183_hyper_preview_column_and_settings_column():
 
 
 def test_v182_ab_preload_removes_black_gap():
+    """v2.4.3 단일 엔진: 브라우저 A/B 로컬 <video>·미리 받기 경로는 삭제했다 (전환은 서버 엔진이 맡는다)."""
     html = _index_html()
     play = _section(html, 'id="pagePlay"', 'id="pageRec"')
-    assert 'id="video" playsinline></video><video id="videoB" playsinline></video>' in play
-    assert 'const videoB = $("videoB");' in html
-    assert "function idleVideo()" in html
-    assert "function preloadNext()" in html
-    assert "function swapPlayback(i)" in html
-    assert "function advanceTo(i)" in html
-    # 끝나기 8초 전에 반대쪽 <video>로 미리 받기 (무음)
-    assert "if (left <= 8 && left > 0.3) preloadNext();" in html
-    assert "el.muted = true;" in html
-    # 넘어갈 때 미리 받은 화면으로 바로 교체하고, 새 화면이 뜬 뒤에 옛 화면 정리
-    assert "if (preloadIdx === i && preloadReady && swapPlayback(i)) return true;" in html
-    assert 'next.classList.add("live");' in html
-    assert "if (next.readyState >= 3) setTimeout(cleanup, 300);" in html
-    assert "#pagePlay .videobox video.live{opacity:1}" in html
-    # 두 요소 모두 같은 처리(활성 요소만 반영)
-    assert "bindPlayVideo(videoA);" in html and "bindPlayVideo(videoB);" in html
-    assert 'if (el !== video) return;' in html
-    assert "if (nxt >= 0) advanceTo(nxt);" in html
+    for gone in ('id="video" playsinline', 'id="videoB"', "const videoB =",
+                 "function idleVideo()", "function preloadNext()",
+                 "function swapPlayback(i)", "function advanceTo(i)",
+                 "function startColdSwap", "function swapToElement", "bindPlayVideo"):
+        assert gone not in html, gone
+    # 화면은 서버 PGM 미리보기 하나만 보여 준다
+    assert 'id="progPreview"' in play
+    assert "#playVideoBox.progmon .progprev{display:block" in html
+    assert "if (left <= 8 && left > 0.3) preloadNext();" not in html
 
 
 def test_v182_trim_one_second_in_preview_and_list():
@@ -1064,29 +1045,24 @@ def test_v182_vcr_deck_layout():
 def test_v183_next_prev_never_clear_excluded():
     """스킵으로 제외한 항목이 '다음·이전'을 누르면 풀려서 재생되던 버그."""
     html = _index_html()
-    # 다음 버튼은 오직 다음 재생 항목으로 넘어가기만 한다 (제외 토글 없음)
-    skip = _section(html, "function nextItem(){", '\n$(\"btnSelExclude\")')
-    assert "nextPlayable(current)" in skip
-    assert "advanceTo(nxt)" in skip
+    # v2.4.3: 다음 버튼은 서버 skip 하나 — 제외 여부는 서버가 정한다 (화면에서 토글하지 않음)
+    skip = _section(html, "function nextItem(){", '\n$("btnSelExclude")')
+    assert 'progCmd("skip", { target:"pgm" })' in skip
     assert "excluded = false" not in skip and "it.excluded = !it.excluded" not in skip
-    assert '$(\"btnSkip\").onclick = nextItem;' in html
+    assert '$("btnSkip").onclick = nextItem;' in html
     # 제외/해제는 따로 있는 버튼과 우클릭 메뉴에서만
     assert 'id="btnSelExclude"' in html
-    assert '$(\"btnSelExclude\").onclick' in html
+    assert '$("btnSelExclude").onclick' in html
     assert "function toggleExcludeAt(i){" in html
     assert "toggleExcludeAt(i);\n}" in html      # skipItem(우클릭)도 같은 함수
-    # 제외된 항목으로는 절대 넘어가지 않는다
-    adv = _section(html, "function advanceTo(i){", "}\n")
-    assert "if (D.isExcluded(items[i])) return false;" in adv
-    # 이전 버튼도 재생 가능한 항목만 고른다
-    assert "const prev = prevPlayable(current);" in html
+    # 이전 버튼도 서버 prev 명령만 보낸다
+    assert 'progCmd("prev")' in html
     assert "function prevPlayable(from){" in html
     # 제외된 항목을 재생하려 하면 막고 안내만 한다
-    play_fn = _section(html, "function play(i, startAt, keepPaused){", "releasePreload();")
+    play_fn = _section(html, "function play(i, startAt, keepPaused){", "function renderStandbyTag(){")
     assert "if (isExcluded(items[i])) {" in play_fn
     assert "return;" in play_fn
-    # 자동 넘김(끝났을 때)도 같은 규칙
-    assert "const nxt = nextPlayable(current);" in html
+    assert 'progCmd("goto", { index: i, t: at, play: !keepPaused })' in play_fn
 
 
 def test_v183_playlist_top_standby_red_and_sel_exclude():
@@ -1850,11 +1826,14 @@ def test_v190_program_api_and_ui_wiring():
     assert 'id="onairBar"' in html and 'id="btnProgOn"' in html
     assert 'id="progPreview"' in html and "/api/program/preview" in html
     assert 'id="panePgm"' in html and 'id="panePvw"' in html and 'id="progStandard"' in html
-    for cmd in ('progCmd("goto"', 'progCmd("pause"', 'progCmd("stop"',
-                'progCmd("pvw"', 'progCmd("loop"', 'progCmd("next"',
+    for cmd in ('progCmd("goto"', 'progCmd("stop"',
+                'progCmd("pvw"', 'progCmd("loop"',
                 'progCmd("trim"', 'progCmd("load"', 'progCmd("take"',
-                'progCmd("skip"', 'progCmd("seekrel"'):
+                'progCmd("skip"', 'progCmd("seekrel"', 'progCmd("standby"'):
         assert cmd in html, cmd
+    # 재생/일시정지 버튼은 서버 상태를 보고 pause/play 명령을 고른다
+    assert 'const action = progState.mode === "play" ? "pause" : "play";' in html
+    assert "progCmd(action)" in html
     # 조작은 서버로도 가고 화면 상태는 서버에서 받아 표시한다
     assert "async function pollProgram()" in html
     assert "setInterval(pollProgram, 1000);" in html
@@ -2390,7 +2369,8 @@ def test_v201_mode_buttons_switch_and_no_mode_column():
     assert "dvh - 620px" not in html
     assert ("body.modePlay #pagePlay .left>.card>.previewwrap{flex:0 0 auto;min-height:0}"
             in html)
-    assert 'st.onair_hardware ? "● PGM 송출 중" : "● 미리보기 전용 (SDI 장치 없음)"' in html
+    assert 'st.onair_hardware ? "● 덱링크 출력 ON · SDI 송출 중" : "● 덱링크 출력 ON · 미리보기"' in html
+    assert '"● 덱링크 출력 OFF · 미리보기 전용"' in html
     assert "● 스탠바이 중" not in html
     assert 'id="ffmpegWarn"' in html
 
@@ -2495,10 +2475,12 @@ def test_v193_program_load_keeps_playing_when_item_index_shifts():
         assert st["mode"] == "play", st
         assert st["current"] == 2 and st["item"] == "b.mp4"
         assert st["position"] > before["position"] + 0.2
-        # 조작기가 다른 파일을 가리키면(같은 파일이 아님) 예전처럼 정지
+        # v2.4.3(F6): 조작기가 다른 자리를 보내도 서버 current 가 권위다 — 정지하지 않는다
         server.PROGRAM.load([{"path": x}, {"path": x}, {"path": a}, {"path": b}], current=0)
+        time.sleep(0.4)
         st = server.PROGRAM.status()
-        assert st["mode"] == "stop"
+        assert st["mode"] == "play", st
+        assert st["item"] == "b.mp4" and st["current"] == 3
     finally:
         _program_reset()
         server.shutil.rmtree(folder, ignore_errors=True)
@@ -2729,41 +2711,32 @@ def test_v194_deinterlace_stays_for_progressive_mismatch_and_browser():
 
 
 def test_v194_onair_browser_follows_server_without_auto_goto():
-    """송출 중 자동 넘김·반복은 서버만 결정하고 브라우저는 goto를 보내지 않는다."""
+    """v2.4.3 단일 엔진: 브라우저는 늘 서버 재생 상태를 따르고 스스로 결정하지 않는다.
+
+    v1.9.4 의 '송출 중(onair)' 분기와 로컬 재생 분기는 없앴다 — 기준은 언제나 서버 하나다."""
     html = _index_html()
-    play = _section(html, "function play(i, startAt, keepPaused){", "function playDirect(i, at, it, keepPaused, opts){")
-    assert "if (progState.onair) {" in play
-    assert 'progCmd("goto", { index: i, t: at, play: !keepPaused });' in play
-    assert "if (opts.user !== false)" in html
-    adv = _section(html, "function advanceTo(i){", "}\n")
-    assert "user: false" in adv and "progCmd(\"goto\"" not in adv
-    ended = _section(html, 'el.addEventListener("ended", () => {', 'el.addEventListener("error"')
-    assert "if (progState.onair) return;" in ended
-    assert 'play(current, null, false, { user:false });' in ended
-    assert 'play(first, null, false, { user:false });' in ended
-    # 끝난 클립에서 자동으로 goto를 보내던 예전 호출이 없다
-    assert "play(current);   // 한 파일 반복" not in html
-    assert "if (first >= 0) { play(first);" not in html
-    # 송출 중 조작 버튼은 서버 명령만 보낸다
-    nxt = _section(html, "function nextItem(){", "\n$(\"btnSkip\").onclick")
-    assert nxt.index("if (progState.onair)") < nxt.index('progCmd("next")')
-    assert "advanceTo(nxt)" in nxt
-    assert "if (progState.onair) { progCmd(\"prev\"); return; }" in html
+    # onair 로 갈라지는 이원화 분기가 화면 어디에도 없다
+    assert "progState.onair" not in html
+    assert "sdi_on" in html and "sdiIsOn" in html
+    play = _section(html, "function play(i, startAt, keepPaused){", "function renderStandbyTag(){")
+    assert 'progCmd("goto", { index: i, t: at, play: !keepPaused })' in play
+    # 로컬 <video> 의 ended 자동 넘김 리스너가 없다 (자동 넘김·반복은 서버만 결정)
+    assert 'addEventListener("ended"' not in html
+    # 다음 버튼은 서버 skip 명령 하나
+    nxt = _section(html, "function nextItem(){", '\n$("btnSkip").onclick')
+    assert 'progCmd("skip", { target:"pgm" })' in nxt
+    assert 'progCmd("prev")' in html
     # ▶ 재생: 서버 상태를 보고 재생/일시정지를 보내고, 서버가 준 이유를 화면에 보여 준다
     assert 'const action = progState.mode === "play" ? "pause" : "play";' in html
     assert "if (d && d.message) msg(d.message);" in html
-    # 송출 중에는 서버가 준 클립·위치로 화면을 맞추고 로컬 영상을 멈춘다
+    # 서버 상태를 그대로 따른다 (followProgramState 는 늘 실행)
     assert "function followProgramState(st){" in html
+    assert "if (!st || !st.onair) return;" not in html
     assert "if (idx !== current) { current = idx; dirty = true; }" in html
-    sp = _section(html, "function startProgPreview(){", "function stopProgPreview(){")
-    # v2.0.3: pause + 음소거를 한 곳(muteLocalVideos)으로 모아 확실히 막는다
-    assert "muteLocalVideos();" in sp
-    mute = _section(html, "function muteLocalVideos(){", "function startProgPreview(){")
-    assert "[videoA, videoB].forEach(v => {" in mute
-    assert "v.pause(); v.muted = true;" in mute
     rp = _section(html, "function renderProgState(st){", "let lastProgAlertId")
-    assert "sp.disabled = !!st.onair;" in rp and 'sp.value = "1";' in rp
-    assert '$("speed").value = "1"; return;' in _section(html, '$("speed").onchange', '};')
+    assert "sp.disabled = true;" in rp and 'sp.value = "1";' in rp
+    assert "refreshPvwStill(st);" in rp and "followProgramState(st);" in rp
+    assert '$("speed").value = "1";' in _section(html, '$("speed").onchange', '};')
 
 
 def test_v194_workflow_actually_applied_and_docs_updated():
@@ -2955,7 +2928,8 @@ def test_v200_ui_has_switcher_panes_take_and_space():
     assert 'id="btnTake"' in html and "스페이스바" in html
     assert 'id="pvwStill"' in html and "/api/program/still" in html
     assert 'id="pgmBadge"' in html and 'id="pvwBadge"' in html
-    assert ".swpane.pgm{border-color:#dc2626" in html      # PGM 빨강
+    assert ".swpane.pgm{border-color:#475569" in html      # PGM 기본 테두리 (덱링크 OFF)
+    assert ".swpane.pgm.sdi-on{border-color:#dc2626" in html  # 덱링크 출력 ON = 빨간 테두리
     assert ".swpane.pvw{border-color:#16a34a" in html      # PVW 초록
     assert ".switcher{display:grid;grid-template-columns:1fr 1fr" in html
     assert "e.code === \"Space\"" in html
@@ -3431,7 +3405,7 @@ def test_v201_ui_recovers_when_server_playlist_is_empty():
     html = _index_html()
     sync = _section(html, "function progSyncSoon(){", "function sendProgSync(){")
     assert "if (!items.length) return;" in sync, "빈 목록을 서버로 보내면 송출이 지워진다"
-    rp = _section(html, "function renderProgState(st){", "/* PGM(빨강)")
+    rp = _section(html, "function renderProgState(st){", "let lastProgAlertId")
     assert "if (!st.total_items && items.length) progSyncSoon();" in rp
     # 목록에 기대는 명령은 목록을 먼저 올린 뒤 보낸다 (재생 전에 목록이 없어 무반응이던 문제)
     pc = _section(html, "function progCmd(action, body){", "/* 플레이리스트(경로·구간")
@@ -3440,21 +3414,19 @@ def test_v201_ui_recovers_when_server_playlist_is_empty():
 
 
 def test_v201_auto_output_setting_and_ui_status():
-    """덱링크 출력은 자동으로 켜지지 않고 스탠바이로만 켜진다."""
+    """덱링크 출력은 앱을 켜면 OFF(미리보기 전용)로 시작하고 [덱링크 출력 ON] 버튼으로만 켠다."""
     assert server.DEFAULT_SETTINGS.get("auto_output") is True
     src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
     assert "def program_auto_onair()" in src
     assert 'threading.Thread(target=program_auto_onair' in src
     html = _index_html()
-    assert "function ensureOutputOn()" in html
-    assert "덱링크 출력은 스탠바이로만 켠다" in html
-    assert "if (typeof ensureOutputOn === \"function\") ensureOutputOn();" in html
+    # 자동으로 출력을 켜는 코드는 없다: 게이트 버튼 하나만 켜고 끈다
+    assert "ensureOutputOn" not in html
+    assert "덱링크 출력 ON (SDI 송출 중)" in html
+    assert "덱링크 출력 OFF (준비 중)" in html
+    assert "async function toggleDecklinkOutput()" in html
 
 
-
-# ==========================================================================
-# v2.0.2: PGM 미리보기 검은 화면 · 오디오 끊김 · '정지'가 안 되던 문제
-# ==========================================================================
 def _clip_lr(folder, name, seconds, lfreq=440, rfreq=880):
     """왼쪽 440Hz·오른쪽 880Hz가 들어간 1920x1080 H.264 시험 클립."""
     path = Path(folder) / name
@@ -3791,27 +3763,20 @@ def test_v203_pgm_and_pvw_boxes_are_the_same_16_9():
 
 
 def test_v203_local_video_never_sounds_while_program_preview_plays():
-    """송출 중에는 로컬 <video>가 소리를 내지 않는다 (PGM 미리보기와 겹쳐 울림 방지).
-    모드를 바꾸면 로컬 재생도 즉시 멈춘다."""
-    html = _index_html()
-    assert "function muteLocalVideos()" in html
-    mute = _section(html, "function muteLocalVideos(){", "function startProgPreview(){")
-    assert "v.pause(); v.muted = true;" in mute
-    # PGM 미리보기를 켜면 로컬 미리보기는 멈추고 음소거된다
-    start = _section(html, "function startProgPreview(){", "function stopProgPreviewTimer(){")
-    assert "muteLocalVideos();" in start
-    # 미리보기 보기 전환은 재생·미리보기를 건드리지 않는다
+    """v2.4.3 단일 엔진: 프로그램용 로컬 <video> 가 없으므로 소리 요소는 PGM 미리보기 하나뿐이다.
+    음소거(화면 잠금·음소거 버튼·덱링크 출력 ON)는 static/js/audio-meter.js 가 정한다."""
+    html = frontend_source(Path(server.BASE))
+    assert "function muteLocalVideos()" not in html
+    assert "progState.onair" not in html
+    am = (Path(server.BASE) / "static" / "js" / "audio-meter.js").read_text(encoding="utf-8")
+    assert "if (pp) pp.muted = previewMutedNow();" in am
+    assert "D.isLocked() || D.isPreviewMuted() || D.isSdiOn()" in am
+    assert "createMediaElementSource" not in am
+    # 미리보기 보기 전환은 음소거·재생을 건드리지 않는다
     mode = _section(html, "function setPreviewView(view){", '$("btnViewBoth").onclick')
-    assert "muteLocalVideos" not in mode
-    assert "startProgPreview()" not in mode
-    # 1.5초마다 한 번 더 확인해 송출 중 로컬 재생을 막는다
-    check = _section(html, "function checkProgPreview(){", "function openProgPreview(){")
-    assert "if (!v.paused) { try { v.pause(); } catch(e) {} }" in check
-    # 로컬 재생을 다시 시작할 때는 미리보기 소리 설정을 되살린다
-    assert 'applyPreviewAudio(); video.play();' in html
+    assert "applyPreviewAudio" not in mode and "startProgPreview()" not in mode
 
 
-# --- v2.0.4 ---------------------------------------------------------------
 def test_v204_prog_preview_uses_media_source_and_follows_live_edge():
     """PGM 미리보기: <video src>로 통째로 받던 것을 MediaSource로 받아 조각마다 붙이고,
     버퍼 끝보다 0.7초 넘게 밀리면 최신 지점(끝-0.15초)으로 건너뛴다.
@@ -3859,8 +3824,8 @@ def test_v204_space_repeat_is_ignored_and_dblclick_cues_pvw():
     assert keydown.index("if (e.repeat") < keydown.index('e.code === "Space"')
     dbl = _section(html, 'li.addEventListener("dblclick", () => {', "li.addEventListener(\"contextmenu\"")
     assert 'progCmd("pvw", { index: i })' in dbl
-    assert 'if (progState.onair)' in dbl
-    assert "play(i);" in dbl          # 재생 모드는 그대로 바로 재생
+    assert "progState.onair" not in dbl
+    assert "play(i);" not in dbl      # v2.4.3: 더블클릭은 언제나 PVW 로만 (PGM 바로 송출 금지)
 
 
 def test_v204_play_pill_shows_real_state():
@@ -3868,13 +3833,13 @@ def test_v204_play_pill_shows_real_state():
     html = _index_html()
     follow = _section(html, "function followProgramState(st){",
                       "function renderProgState(st){")
-    assert 'playing ? "ON AIR"' in follow
+    assert 'const pillText = playing ? (sdiIsOn(st) ? "ON AIR" : "재생 중")' in follow
     assert 'st.mode === "pause" ? "일시정지"' in follow
     assert 'st.mode === "standby" ? "스탠바이"' in follow
     assert ': "정지";' in follow
-    # 정지 버튼을 누르면 알약도 정지로 바뀐다 (송출 밖 재생)
+    # 정지 버튼은 서버 stop 명령을 보내고, 알약 글자는 서버 상태(followProgramState)로 바뀐다
     stop = _section(html, "function stopPlayback(){", '$("btnStop").onclick')
-    assert 'pillPlay").textContent = "정지"' in stop
+    assert 'progCmd("stop")' in stop
 
 
 def test_v204_take_keeps_first_audio_frame_in_output():
@@ -4782,14 +4747,16 @@ def test_v212_preview_view_buttons_in_preview_pane():
 
 
 def test_v212_standby_highlight_and_button_swap():
-    """스탠바이 ON이면 PGM 노란 테두리·버튼 노랑·재생 버튼 빛남."""
+    """v2.4.3: 덱링크 출력 ON/OFF 버튼 — OFF 는 차분한 회색, ON 은 빨간색.
+    엔진 스탠바이(PGM 첫 화면 대기)는 재생 버튼 빛남과 배지로 표시한다."""
     html = _index_html()
-    assert ".swpane.pgm.standby-on{border-color:#facc15" in html
-    assert "#btnStandby.on{background:#facc15" in html
+    assert ".swpane.pgm.sdi-on{border-color:#dc2626" in html
+    assert "#btnStandby{background:#e2e8f0;color:#334155" in html
+    assert "#btnStandby.on{background:#dc2626;color:#fff" in html
     assert ".play.standby-glow" in html and "standbyPulse" in html
-    assert 'pane.classList.toggle("standby-on"' in html
-    assert 'bp.classList.toggle("standby-glow"' in html
-    # 보기 선택은 미리보기 우측 상단, 스탠바이는 플레이리스트 제목줄
+    assert 'pane.classList.toggle("standby-on",' in html
+    assert 'bp.classList.toggle("standby-glow",' in html
+    # 보기 선택은 미리보기 우측 상단, 덱링크 출력 버튼은 플레이리스트 제목줄
     assert html.index('id="btnViewBoth"') < html.index('id="switcher"')
     assert html.index("<h2>플레이리스트</h2>") < html.index('id="btnStandby"')
 
@@ -4808,39 +4775,18 @@ def test_v212_saved_playlist_quick_buttons_top_left():
 
 
 def test_v216_mute_silences_every_preview_audio_path():
-    """v2.1.6: 음소거해도 반대쪽 영상·미터 WebAudio 경로로 소리가 새어
-    같은 소리가 겹쳐 울리던 문제. 소리는 딱 하나만 나야 한다."""
-    html = _index_html()
-    # v2.4.0: applyPreviewAudio·ensurePlayMeter 는 static/js/audio-meter.js 로 나뉘었다
-    fn = _section(html, "function applyPreviewAudio(){", "function startMeter(){")
-    # 로컬 A/B 둘 다: 음소거·송출 중·비활성이면 무조건 음소거 (게인 0)
-    assert "D.getVideos().forEach(function (el) {" in fn
-    assert "var onAir = !!D.isOnAir();" in fn
-    assert "locked: D.isLocked(), previewMuted: D.isPreviewMuted()," in fn
-    assert "pgmAudible: pgmAudible, isActive: el === D.getActive()" in fn
-    assert "el.muted = gv === 0;" in fn
-    assert "g.gain.value = gv;" in fn
-    # v2.4.0: 덱링크 송출 ON이면 음소거 버튼과 무관하게 자체 스피커 무조건 음소거
-    assert "if (o.locked || o.previewMuted || o.onAir || o.pgmAudible) return 0;" in html
-    # PGM 미리보기는 송출 중일 때만 소리, 음소거·송출 ON이면 그것도 꺼진다
-    assert "if (pp) pp.muted = D.isLocked() || D.isPreviewMuted() || onAir || !pgmAudible;" in fn
-    # 미터는 게인을 거쳐 스피커로 보낸다 (직접 연결 금지)
-    meter = _section(html, "function ensurePlayMeter(el){", "function applyPreviewAudio(){")
-    assert "var g = ctx.createGain();" in meter
-    assert "src.connect(an); an.connect(g); g.connect(ctx.destination);" in meter
-    assert "an.connect(ctx.destination)" not in meter
-    assert "playMeterGains.set(el, g);" in meter
-    # 전환하면 옛 화면은 그 순간 음소거된다 (300ms 겹침 소리 방지)
-    # v2.3.14: 미리 받기 스왑과 TAKE 콜드 스왑이 swapToElement 하나를 쓴다
-    swap = _section(html, "function swapToElement(next, i, at, opts){", "function swapPlayback(i){")
-    assert "D.setActive(next);" in swap and "D.applyPreviewAudio();" in swap
-    assert "return swapToElement(next, i, D.trimStart(it));" in _section(
-        html, "function swapPlayback(i){", "function advanceTo(i){")
-    # 송출 중 로컬 음소거는 게인까지 0으로
-    mute = _section(html, "function muteLocalVideos(){", "function startProgPreview(){")
-    assert "g.gain.value = 0;" in mute
-    # 어느 경로도 음소거를 false로 되돌리지 않는다
+    """v2.1.6 음소거 규칙은 v2.4.3 단일 엔진에서 PGM 미리보기 요소 하나로 단순해졌다.
+    화면 잠금·음소거 버튼·덱링크 출력 ON 이면 미리보기 소리를 끈다 (audio-meter.js)."""
+    html = frontend_source(Path(server.BASE))
+    am = (Path(server.BASE) / "static" / "js" / "audio-meter.js").read_text(encoding="utf-8")
+    assert "function previewMutedNow(){" in am
+    assert "D.isLocked() || D.isPreviewMuted() || D.isSdiOn()" in am
+    assert "if (pp) pp.muted = previewMutedNow();" in am
+    # 옛 A/B <video> WebAudio 게인 경로는 없다
+    assert "createMediaElementSource" not in am
+    assert "playMeterGains" not in html and "playMeters" not in html
     assert ".muted = false" not in html
+    assert 'getProgramPreviewEl: () => $("progPreview")' in html
 
 
 def test_v217_manual_hold_waits_for_button():
@@ -4884,14 +4830,11 @@ def test_v222_next_item_standby_button_big_and_cue_only():
     # 큰 버튼은 PGM 미리보기 칸 안, TAKE와 같은 takebtn 크기
     pgm = html[html.index('id="panePgm"'):]
     assert 'class="takebtn nextstandbybtn" id="btnNextStandby"' in pgm
-    # 로컬 스탠바이(keepPaused)는 video.play()를 부르지 않는다
-    play_fn = html[html.index("function play(i, startAt, keepPaused)"):]
-    play_fn = play_fn[:play_fn.index("/* A/B 더블 버퍼 무블랙 엔진")]
-    assert "if (keepPaused)" in play_fn
-    keep = play_fn[play_fn.index("if (keepPaused) {"):]
-    assert "video.load();" in keep
-    assert keep.index("video.load();") < keep.index("} else {")
-    assert "video.play().catch" in keep[keep.index("} else {"):]
+    # v2.4.3: 스탠바이(keepPaused)도 서버 goto 로만 — 로컬 <video> 재생 없음
+    play_fn = html[html.index("function play(i, startAt, keepPaused){"):]
+    play_fn = play_fn[:play_fn.index("function renderStandbyTag(){")]
+    assert 'progCmd("goto", { index: i, t: at, play: !keepPaused })' in play_fn
+    assert "video.load();" not in play_fn and "video.play()" not in play_fn
     # 서버: manual_advance 뒤에는 standby로 남고, play()를 불러야 재생
     prog = server.ProgramPlayer()
     prog.items = [
@@ -4976,28 +4919,25 @@ def test_v217_hyperdeck_top_tabs_and_manual_buttons():
     assert "btnHdDeckTab" not in html
     assert 'showTab("hyper1")' in html and 'showTab("hyper2")' in html
     for token in ("btnManualHold", "btnManualAdvance", "수동 넘김",
-                  "다음 아이템 스탠바이", "btnNextStandby", "manualhold", "manualadvance",
-                  "pendingManualIdx"):
+                  "다음 아이템 스탠바이", "btnNextStandby", "manualhold", "manualadvance"):
         assert token in html, token
     src = module_source(server.BASE, "app2/program_player.py")  # v2.4.2 #20: ProgramPlayer 이관
     assert "def set_manual_hold" in src and "def manual_advance" in src
 
 
 def test_v217_standby_off_toggle():
-    """스탠바이 ON인 항목을 다시 누르면 OFF가 된다 (서버 standby_off)."""
-    prog = server.ProgramPlayer()
-    prog.items = [{"path": "/none/a.mp4", "name": "a.mp4", "duration": 2,
-                   "endAction": "hold", "stopAfter": True}]
-    prog.current = 0
-    prog.mode = "standby"
-    prog.hold = b"first-frame"
-    ok, msg = prog.standby_off()
-    assert ok and "스탠바이 OFF" in msg
-    assert prog.mode == "stop" and prog.hold is None
-    assert prog.current == 0, "선택 항목은 유지돼 다시 켤 수 있어야 한다"
-    assert prog.standby_off()[0] is False, "꺼진 상태에서 또 끄면 거부"
+    """v2.4.3: 엔진의 '스탠바이 OFF' 명령(standby_off)은 없앴다 — 덱링크 출력 OFF 게이트가
+    물리 SDI 송출만 끄고 재생 엔진(mode·current·PVW)은 건드리지 않는다."""
+    out_src = module_source(server.BASE, "app2/output_control.py")
+    off = out_src[out_src.index("def decklink_output_off():"):out_src.index("def cue_pgm(")]
+    assert "pgm_output_stop" in off
+    assert "PROGRAM.stop(" not in off and "PROGRAM.standby" not in off
+    on = out_src[out_src.index("def decklink_output_on():"):out_src.index("def decklink_output_off():")]
+    assert "pgm_output_start()" in on and "PROGRAM.standby" not in on
+    assert "def standby_off(self)" not in module_source(server.BASE, "app2/program_player.py")
     html = _index_html()
-    for token in ("standbyoff", "스탠바이 ON", "스탠바이 OFF", "toggleStandbyOutput"):
+    for token in ("standbyoff", "outputon", "toggleDecklinkOutput",
+                  "덱링크 출력 ON (SDI 송출 중)", "덱링크 출력 OFF (준비 중)"):
         assert token in html, token
 
 
@@ -5061,9 +5001,9 @@ def test_v221_duplicate_window_overlay_and_mute():
                   "uiWindowLocked", "/api/ui/claim", "/api/ui/release",
                   "claimUiWindow(true)"):
         assert token in html, token
-    # 막힌 창은 applyPreviewAudio에서 무조건 음소거 (A/B·PGM 전부) — v2.4.0 audio-meter.js
-    assert "locked: D.isLocked(), previewMuted: D.isPreviewMuted()," in html
-    assert "D.isLocked() || D.isPreviewMuted()" in html
+    # 막힌 창은 미리보기 소리를 무조건 음소거 — v2.4.3 audio-meter.js
+    assert "D.isLocked() || D.isPreviewMuted() || D.isSdiOn()" in html
+    assert "isLocked: () => uiWindowLocked" in html
     # 막힌 창에서 스페이스바 TAKE도 나가지 않는다
     assert "if (typeof uiWindowLocked" in html
 
@@ -5180,6 +5120,7 @@ def test_v226_next_button_manual_hold_standby_only():
         prog.current = 0
         prog.mode = mode
         prog.manual_hold = manual
+        prog.start_clock = lambda: None     # 시계 스레드 없이 규칙만 본다 (파일 없는 시험)
         return prog
     # 재생 중 + PVW 준비됨: TAKE로 재생하지 않고 PVW 항목 스탠바이
     prog = make()
@@ -5211,9 +5152,9 @@ def test_v226_next_button_manual_hold_standby_only():
     # 화면(로컬) 다음 버튼도 같은 규칙
     html = _index_html()
     nxt = _section(html, "function nextItem(){", '\n$(\"btnSkip\").onclick')
-    assert 'manualHold && cur() && endActionOf(cur()) === "hold"' in nxt
-    assert 'cueStandby(nxtHold, "⏸ 다음 아이템 스탠바이:")' in nxt
-    assert nxt.index("cueStandby(nxtHold") < nxt.index("advanceTo(nxt)")
+    # 화면: 다음 버튼은 서버 skip 하나로 같은 규칙을 맡긴다 (로컬 분기 없음)
+    assert 'progCmd("skip", { target:"pgm" })' in nxt
+    assert "cueStandby" not in nxt and "advanceTo" not in nxt
 
 
 def test_v226_manual_waiting_header_keeps_pgm_pvw_height():
@@ -6384,7 +6325,8 @@ def test_v227_stale_pvw_workers_are_discarded_after_stop_and_mode_switch(monkeyp
 
 
 def test_v227_stale_async_cue_is_dropped_after_stop(monkeypatch):
-    """큐에 쌓여 있던 PVW 예약이 정지 뒤 실행돼도 PVW를 새로 세우지 않는다."""
+    """PVW 세대가 바뀐 뒤(초기화·새 예약) 늦게 실행된 옛 PVW 예약은 버려진다.
+    (v2.4.3 단일 엔진: stop 은 PVW 대기를 살리고, 초기화·새 예약만 옛 작업을 무효화한다.)"""
     _program_reset()
     old_settings = server.SETTINGS_FILE
     folder = _tmpdir()
@@ -6397,36 +6339,27 @@ def test_v227_stale_async_cue_is_dropped_after_stop(monkeypatch):
         epochs = []
         orig_cue = server.PROGRAM.cue_pvw
 
-        def slow_cue(index=None, epoch=None):
+        def slow_cue(index=None, epoch=None, retry=False):
             epochs.append(epoch)
             if len(epochs) == 1:
                 started.set()
                 release.wait(3)
-                return orig_cue(index, epoch=epoch)
-            return False, "skip"
+            return orig_cue(index, epoch=epoch, retry=retry)
 
         monkeypatch.setattr(server.PROGRAM, "cue_pvw", slow_cue)
         server.PROGRAM._cue_pvw_async(force=True)
         assert started.wait(2), "PVW 예약 스레드가 시작되지 않았다"
-        server.PROGRAM.stop()                 # 세대를 올려 예약을 무효화
+        old_epoch = epochs[0]
+        with server.PROGRAM.lock:
+            server.PROGRAM._clear_pvw_locked()     # PVW 세대를 올려 옛 예약을 무효화
         release.set()
         time.sleep(0.4)
         st = server.PROGRAM.status()
-        assert st["mode"] == "stop"
-        assert st["pvw_index"] == -1 and not st["pvw_ready"]
-
-        # 모드 전환도 새 세대로 다시 예약한다 (이전 세대 예약은 버림)
-        started.clear(); release.clear()
-        epochs.clear()
-        server.PROGRAM._cue_pvw_async(force=True)
-        assert started.wait(2)
-        old_epoch = epochs[0]
-        server.PROGRAM.set_play_mode("news")
-        release.set()
-        time.sleep(0.3)
-        assert server.PROGRAM._epoch != old_epoch
+        assert server.PROGRAM._pvw_epoch != old_epoch
+        assert st["pvw_index"] == -1 and not st["pvw_ready"] and not st["pvw_pending"]
+        # 모드 전환도 진행 중이던 준비 표시를 정리하고 새로 예약한다
+        assert server.PROGRAM.set_play_mode("news")[0]
         assert server.PROGRAM.status()["play_mode"] == "news"
-        assert server.PROGRAM.status()["pvw_index"] == -1
     finally:
         _program_reset()
         server.SETTINGS_FILE = old_settings
@@ -6713,34 +6646,58 @@ def test_v227_stability_checklist_documents_manual_checks():
 
 
 def test_v233_standby_on_off_controls_output_and_preview_black(monkeypatch):
-    """스탠바이 ON=덱링크 출력 켜짐, OFF=출력 꺼짐+미리보기 블랙, 버튼 표시 일치."""
+    """v2.4.3: 덱링크 출력 ON/OFF 게이트 — ON 은 물리 SDI 출력만 켜고, OFF 는 그것만 끈다.
+    재생 엔진(mode·current·PVW)은 절대 건드리지 않는다. 화면 문구도 '덱링크 출력'으로 통일."""
     calls = []
-    monkeypatch.setattr(server.PROGRAM, "standby",
-                        lambda index=None: (True, "standby"))
-    import types
-    monkeypatch.setattr(server, "PROGRAM_OUT", types.SimpleNamespace(running=False))
+    state = {"running": False}
+
+    class _Out:
+        @property
+        def running(self):
+            return state["running"]
+
+        def status(self):
+            return {"hardware": True}
+
+        def stop(self):
+            state["running"] = False
+            return True, "off"
+
     def fake_start():
-        calls.append(True)
-        server.PROGRAM_OUT.running = True
-        server.PROGRAM_OUT.status = lambda: {"hardware": True}
-        return True, "onair"
+        calls.append("start")
+        state["running"] = True
+        return True, "on"
+
+    def fake_stop(mode="disable"):
+        calls.append("stop-out")
+        state["running"] = False
+        return True, "off"
+
+    import types
+    fake_prog = types.SimpleNamespace(
+        standby=lambda *a, **k: calls.append("standby"),
+        stop=lambda *a, **k: calls.append("stop"),
+        start_clock=lambda: calls.append("clock"),
+        _cue_pvw_async=lambda *a, **k: calls.append("cue"))
+    monkeypatch.setattr(server, "PROGRAM", fake_prog)
+    monkeypatch.setattr(server, "PROGRAM_OUT", _Out())
+    monkeypatch.setattr(server, "PVW_OUT", types.SimpleNamespace(running=False, stop=lambda: (True, "")))
     monkeypatch.setattr(server, "pgm_output_start", fake_start)
-    monkeypatch.setattr(server, "pgm_output_stop",
-                        lambda mode="disable": (calls.append(False), (True, "off"))[1])
-    monkeypatch.setattr(server.PROGRAM, "standby_off",
-                        lambda: (True, "off"))
-    ok, msg = server.standby_on(0)
-    assert ok and calls == [True] and "덱링크 출력 ON" in msg
-    # OFF: standby 상태일 때만 출력 끔
-    monkeypatch.setattr(server.PROGRAM, "mode", "standby")
-    ok, msg = server.standby_off_output()
-    assert ok and calls == [True, False] and "덱링크 출력 OFF" in msg
-    monkeypatch.setattr(server.PROGRAM, "mode", "stop")
-    ok, _ = server.standby_off_output()
-    assert not ok and calls == [True, False]
+    monkeypatch.setattr(server, "pgm_output_stop", fake_stop)
+    monkeypatch.setattr(server, "load_settings", lambda: {})
+    monkeypatch.setattr(server, "role_device", lambda s, r: "")
+    ok, msg = server.decklink_output_on()
+    assert ok and "덱링크 출력 ON" in msg
+    assert "start" in calls and "standby" not in calls and "stop" not in calls
+    ok, msg = server.decklink_output_off()
+    assert ok and "덱링크 출력 OFF" in msg
+    assert "stop-out" in calls and "stop" not in calls
     html = frontend_source(getattr(server, "BASE_DIR", server.BASE))
-    assert "스탠바이 ON · 출력 중" in html
-    assert "스탠바이 OFF · 출력 꺼짐" in html
-    assert "standbyOffBlack" in html
+    assert "덱링크 출력 ON (SDI 송출 중)" in html
+    assert "덱링크 출력 OFF (준비 중)" in html
+    assert "미리보기 전용" in html
+    assert "standbyOffBlack" not in html
     assert "엔터키 = PGM 대기 (송출 ON/OFF 안 함), 스페이스바 = 재생" in html
     assert "if (isEnter) standbySelected();" in html
+
+

@@ -70,28 +70,29 @@ def test_v234_pvw_and_passthrough_stop_keep_pgm(monkeypatch):
 
 def test_v234_standby_off_only_stops_pgm(monkeypatch):
     pgm, pvw, pas = _fakes(monkeypatch)
-    monkeypatch.setattr(server.PROGRAM, "mode", "standby")
-    monkeypatch.setattr(server.PROGRAM, "current_item",
-                        lambda: {"name": "a.mp4"})
-    monkeypatch.setattr(server.PROGRAM, "standby_off",
-                        lambda: (True, "off"))
+    monkeypatch.setattr(server, "load_settings", lambda: {})
+    monkeypatch.setattr(server, "role_device", lambda s, r: "")
+    engine_calls = []
+    monkeypatch.setattr(server.PROGRAM, "stop", lambda: engine_calls.append("stop"))
+    monkeypatch.setattr(server.PROGRAM, "standby_off", lambda: engine_calls.append("standby_off"),
+                        raising=False)
     feed_stops = []
-    monkeypatch.setattr(server.PROGRAM_FEED, "stop",
-                        lambda: feed_stops.append("pgm"))
-    monkeypatch.setattr(server.PVW_FEED, "stop",
-                        lambda: feed_stops.append("pvw"))
-    ok, msg = server.standby_off_output()
+    monkeypatch.setattr(server.PROGRAM_FEED, "stop", lambda: feed_stops.append("pgm"))
+    monkeypatch.setattr(server.PVW_FEED, "stop", lambda: feed_stops.append("pvw"))
+    ok, msg = server.decklink_output_off()
     assert ok and "덱링크 출력 OFF" in msg
     assert not pgm.running and pvw.running and pas.running
-    assert feed_stops == []          # 미리보기 피드도 끄지 않는다
+    assert engine_calls == [] and feed_stops == []   # 재생 엔진·미리보기 피드는 그대로
 
 
 def test_v234_standby_on_only_starts_pgm(monkeypatch):
     pgm, pvw, pas = _fakes(monkeypatch)
     pgm.running = pvw.running = pas.running = False
+    engine_calls = []
     monkeypatch.setattr(server.PROGRAM, "standby",
-                        lambda index=None: (True, "standby"))
+                        lambda index=None: engine_calls.append("standby"))
     monkeypatch.setattr(server.PROGRAM, "start_clock", lambda: None)
+    monkeypatch.setattr(server.PROGRAM, "_cue_pvw_async", lambda *a, **k: None)
     monkeypatch.setattr(server.PROGRAM_OUTPUTS, "ensure_watchdog",
                         lambda: None)
     monkeypatch.setattr(server.PROGRAM_OUTPUTS, "reset_auto_retry",
@@ -101,9 +102,10 @@ def test_v234_standby_on_only_starts_pgm(monkeypatch):
     monkeypatch.setattr(server, "decklink_devices_detail",
                         lambda force=False: ([], ""))
     monkeypatch.setattr(server, "decklink_output_available", lambda: False)
-    ok, msg = server.standby_on(0)
+    ok, msg = server.decklink_output_on()
     assert ok and pgm.running and "덱링크 출력 ON" in msg
-    assert not pvw.running and not pas.running   # 기존 상태 유지
+    assert not pvw.running and not pas.running   # PVW 포트 미배정 · 패스스루는 기존 상태 유지
+    assert engine_calls == []                     # 엔진 스탠바이를 부르지 않는다
 
 
 def test_v234_black_is_not_disable(monkeypatch):

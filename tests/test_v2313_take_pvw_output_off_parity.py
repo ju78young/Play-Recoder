@@ -164,32 +164,26 @@ def test_ui_space_bar_takes_while_playing_in_output_off():
 
 
 def test_ui_take_response_renders_immediately():
-    """progCmd()의 즉시 반영 목록에 take 가 있어 TAKE 응답이 1초 폴링을 기다리지 않는다."""
+    """progCmd() 는 늘 서버 응답의 program 상태로 화면을 바로 맞춘다 (1초 폴링을 기다리지 않는다)."""
     html = _html()
     start = html.index("function progCmd(action, body){")
     end = html.index("/* 플레이리스트(경로·구간·멈춤·제외)를 서버에 올린다", start)
     body = html[start:end]
-    assert '|| action === "take"' in body
-    assert body.index('action === "standby"') < body.index('action === "take"')
+    assert "if (intent === playoutIntentSeq && seq >= progCmdRenderedSeq) {" in body
+    assert "if (d && d.program) renderProgState(d.program);" in body
 
 
 def test_ui_take_moves_local_preview_when_output_off():
-    """송출 OFF에서 TAKE하면 화면 미리보기(로컬 <video>)도 새 PGM 항목으로 넘어간다.
-    v2.4.0 2×2: 홀드면 첫 화면 정지(keepPaused=true), 연속이면 즉시 재생(false)."""
+    """v2.4.3: TAKE 뒤 PGM 화면은 서버 PGM 미리보기로 보여 준다 — 로컬 <video> 전환 분기는 없다.
+    덱링크 출력 OFF 에서도 TAKE 는 송출 ON 과 똑같이 서버 take 명령 하나로 동작한다."""
     html = _html()
     start = html.index("async function doTake(){")
-    end = html.index("function stopProgPreview(){", start)
+    end = html.index("/* v1.9.0 3단계: 장치 점검", start)
     body = html[start:end]
-    assert "if (d && d.ok && d.program && !d.program.onair" in body
-    assert "const outcome = PRSwitcherState.computeTakeOutcome(currentSwitchState());" in body
-    assert 'if (nextMode === "standby") {' in body
-    assert "play(idx, trimStart(items[idx]), true, { user:false });" in body
-    assert "play(idx, trimStart(items[idx]), false, { user:false });" in body
-    # 서버가 이미 PGM을 바꿨으므로 goto를 다시 보내지 않는다 (user:false)
-    assert body.index("progCmd(\"take\")") < body.index("play(idx, trimStart(items[idx])")
+    assert 'const d = await progCmd("take");' in body
+    assert "play(idx" not in body and "progState.onair" not in body
+    assert "video.src" not in body
 
-
-# --- 서버: 출력 OFF에서도 엔터→재생→TAKE→다음 항목 PVW 자동 스탠바이 -----------
 
 def test_output_off_take_auto_cues_next_item_to_pvw(off_env, stop_ready):
     """송출 OFF: 엔터(대기)·스페이스(재생) 뒤 PVW 2번이 준비되고, TAKE하면
