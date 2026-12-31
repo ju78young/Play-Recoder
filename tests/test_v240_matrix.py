@@ -466,7 +466,9 @@ def test_sticky_header_quit_and_installed_updater_regressions():
     src = (BASE / "server.py").read_text(encoding="utf-8")
     assert 'elif u.path == "/api/quit":' in src and "schedule_server_shutdown()" in src
     assert "installed_by_setup" in src or ".installed-by-setup" in src
-    assert "Play-Recoder-Setup-v" in src
+    # v2.4.2 #20: 설치형 자산 이름(Updater)은 app2/updater.py 로 옮겼다.
+    upd = (BASE / "app2" / "updater.py").read_text(encoding="utf-8")
+    assert "Play-Recoder-Setup-v" in upd
 
 
 # --- 7) 버전 통일 ---------------------------------------------------------------

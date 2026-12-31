@@ -1162,7 +1162,9 @@ def test_v183_update_shutdown_stops_media_and_exits():
 def test_v183_update_restart_launch_and_health_reload():
     """재시작 프로세스 띄우기(콘솔 없는 exe 대비)와 새 버전 확인 후 자동 새로고침."""
     src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
-    launch = src[src.index("def _launch_updater(self, script):"):src.index("UPDATER = Updater()")]
+    # v2.4.2 #20: Updater 클래스는 app2/updater.py 로 옮겼다 (server.py 는 re-export 파사드).
+    upd = (Path(server.BASE) / "app2" / "updater.py").read_text(encoding="utf-8")
+    launch = upd[upd.index("def _launch_updater(self, script):"):]
     # 콘솔 없는 PyInstaller exe에서도 실패하지 않게 입출력을 비우고 띄운다
     assert "subprocess.DEVNULL" in launch
     assert "close_fds=True" in launch

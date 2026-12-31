@@ -335,8 +335,9 @@ def test_installed_restart_launches_ps1_script_and_waits_for_new_version(tmp_pat
     assert ok2 is True, err
     assert str(script) in " ".join(str(c) for c in dumped[0][0])
     # 윈도우에서는 PowerShell -File 로 띄운다 (기존 포터블 업데이터와 같은 경로)
-    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
-    launch = src[src.index("def _launch_updater(self, script):"):src.index("UPDATER = Updater()")]
+    # v2.4.2 #20: Updater 클래스는 app2/updater.py 로 옮겼다 (server.py 는 re-export 파사드).
+    src = (Path(server.BASE) / "app2" / "updater.py").read_text(encoding="utf-8")
+    launch = src[src.index("def _launch_updater(self, script):"):]
     assert '"powershell", "-NoProfile", "-ExecutionPolicy", "Bypass"' in launch
     assert '"-File", str(script)' in launch
 
