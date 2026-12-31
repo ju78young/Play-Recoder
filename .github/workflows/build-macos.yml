@@ -36,8 +36,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - run: pip install pytest
@@ -51,10 +51,10 @@ jobs:
     runs-on: macos-15            # Apple Silicon(arm64) 러너 — 맥미니 M4 와 같은 네이티브 빌드
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: 파이썬 3.12 (arm64)
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
 
@@ -77,9 +77,28 @@ jobs:
               )
               ;;
           esac
+          # v2.4.2: 태그(v1.2.3)로 빌드할 때 server.py APP_VERSION 과 다르면 빌드를 실패시킨다
+          APP=$(python3 - <<'PY'
+          import re, pathlib
+          s = pathlib.Path("server.py").read_text(encoding="utf-8")
+          m = re.search(r'APP_VERSION = os\.environ\.get\("PLAYRECODER_VERSION", "([^"]+)"\)', s)
+          print((m.group(1) if m else "0.0.0").lstrip("v"))
+          PY
+          )
+          case "$TAG" in
+            v[0-9]*)
+              if [ "$VER" != "$APP" ]; then
+                echo "::error::태그($TAG)와 server.py APP_VERSION($APP)이 다릅니다. 둘을 맞춘 뒤 태그를 다시 걸어 주세요."
+                exit 1
+              fi
+              ;;
+            *)
+              VER="$APP"
+              ;;
+          esac
           echo "version=$VER" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "빌드 버전: $VER (태그: $TAG)"
+          echo "빌드 버전: $VER (태그: $TAG / APP_VERSION: $APP)"
 
       - name: 라이브러리 설치
         run: |
@@ -88,14 +107,30 @@ jobs:
           python -m pip install pyinstaller
           python -c "import sys, platform; print('python', sys.version.split()[0], platform.machine())"
 
-      - name: ffmpeg · ffprobe (arm64 정적 빌드) 준비
+      - name: ffmpeg · ffprobe (arm64 정적 빌드) 준비 (체크섬 검증)
         run: |
           set -euo pipefail
           mkdir -p tools/ffmpeg
+          # v2.4.2: 받는 ffmpeg/ffprobe(.gz)의 SHA-256 을 고정값과 대조한다.
+          # (macOS 기본 bash 3.2 에서도 도는 case 문 사용 — 연관 배열 금지)
+          sha_for() {
+            case "$1" in
+              ffmpeg)  echo "8923876afa8db5585022d7860ec7e589af192f441c56793971276d450ed3bbfa" ;;
+              ffprobe) echo "d986a8ec7b030899fe66a8a288ed809a3543338705a3ce178cfb85869c5d80be" ;;
+              *) echo "" ;;
+            esac
+          }
           for t in ffmpeg ffprobe; do
             url="https://github.com/eugeneware/ffmpeg-static/releases/download/${FFMPEG_STATIC_TAG}/${t}-darwin-arm64.gz"
             echo "내려받기: $url"
             curl -L --fail --retry 3 --retry-delay 3 -o "tools/ffmpeg/${t}.gz" "$url"
+            want="$(sha_for "$t")"
+            got="$(shasum -a 256 "tools/ffmpeg/${t}.gz" | awk '{print $1}')"
+            if [ -z "$want" ] || [ "$got" != "$want" ]; then
+              echo "::error::${t}.gz SHA-256 체크섬 불일치 (받음 $got / 기대 $want)"
+              exit 1
+            fi
+            echo "${t}.gz 체크섬 확인됨: $got"
             gunzip -f "tools/ffmpeg/${t}.gz"
             chmod +x "tools/ffmpeg/${t}"
             file "tools/ffmpeg/${t}"
@@ -193,14 +228,14 @@ jobs:
 
       - name: GitHub Release 에 올리기
         if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           files: |
             ${{ steps.pkg.outputs.dmg }}
             ${{ steps.pkg.outputs.zip }}
             SHA256SUMS.txt
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: play-recoder-macos
           path: |
