@@ -7470,9 +7470,10 @@ STREAMDECK_ACTIONS = (
     {"id": "standby", "label": "⏸ 스탠바이 ON/OFF", "hotkey": "Ctrl+Alt+8"},
 )
 _STREAMDECK_IDS = {a["id"] for a in STREAMDECK_ACTIONS}
-_sd_queue = []
+_sd_queue = []        # [(action, time.monotonic())] — 오래된 명령은 poll 에서 버린다
 _sd_lock = threading.Lock()
 _sd_token_cache = ""
+SD_COMMAND_TTL = 2.0  # 화면이 가져가지 않은 스트림덱 명령이 유효한 시간(초)
 
 
 def streamdeck_token():
@@ -7511,12 +7512,21 @@ def streamdeck_info():
         for a in STREAMDECK_ACTIONS]}
 
 
-def streamdeck_poll():
-    """화면 창이 가져갈 대기 명령. 가져간 것은 비운다 (한 번만 실행)."""
+def streamdeck_poll(now=None):
+    """화면 창이 가져갈 대기 명령. 가져간 것은 비운다 (한 번만 실행).
+
+    v2.4.2: 밀려 있던 명령이 한참 뒤에 실행되지 않도록 SD_COMMAND_TTL(2초)을
+    지난 명령은 버린다.
+    """
+    now = time.monotonic() if now is None else now
     with _sd_lock:
-        pending = list(_sd_queue)
+        fresh = [a for a, ts in _sd_queue if now - ts <= SD_COMMAND_TTL]
+        dropped = len(_sd_queue) - len(fresh)
         _sd_queue.clear()
-    return {"ok": True, "actions": pending}
+    out = {"ok": True, "actions": fresh}
+    if dropped:
+        out["dropped"] = dropped
+    return out
 
 
 def streamdeck_command(action, key):
@@ -7537,8 +7547,14 @@ def streamdeck_command(action, key):
         return COMMAND_GATE.execute(
             "streamdeck:" + action,
             lambda: _streamdeck_direct(action, label))
+    # v2.4.2: 화면 창이 실행해야 하는 명령은 활성 화면이 없으면 거부한다
+    # (열려 있는 화면이 없으면 대기열에 쌓인 채 아무 일도 일어나지 않는다).
+    if not ui_session_active():
+        return {"ok": False, "status": 409, "action": action, "queued": False,
+                "message": "화면이 열려 있지 않아 실행할 수 없습니다. "
+                           "Play-Recoder 화면을 연 뒤 다시 눌러 주세요."}
     with _sd_lock:
-        _sd_queue.append(action)
+        _sd_queue.append((action, time.monotonic()))
     return {"ok": True, "action": action, "queued": True,
             "message": f"스트림덱: {label}"}
 

@@ -5114,6 +5114,8 @@ def test_v224_streamdeck_eight_buttons_token_and_queue():
         # 송출 꺼짐: 화면 대기열로 가고, poll이 한 번만 가져간다
         server.PROGRAM_OUT.proc = None
         server.streamdeck_poll()
+        # v2.4.2: 화면이 실행해야 하는 명령은 활성 화면이 있어야 대기열로 간다
+        assert server.ui_session_claim("test-ui-v224", takeover=True)["ok"]
         r = server.streamdeck_command("playpause", "test-streamdeck-key-1234")
         assert r["ok"] and r["queued"]
         assert server.streamdeck_poll()["actions"] == ["playpause"]
@@ -5135,6 +5137,7 @@ def test_v224_streamdeck_eight_buttons_token_and_queue():
     finally:
         server.PROGRAM_OUT.proc = was_proc
         server.streamdeck_poll()
+        server.ui_session_release("test-ui-v224")
         if old_env is None:
             os.environ.pop("PLAYRECODER_STREAMDECK_TOKEN", None)
         else:

@@ -690,3 +690,57 @@ def test_v242_upload_concurrent_same_name_gets_distinct_files(client, tmp_path):
     r1 = server._reserve_upload_path("r.mp4")
     r2 = server._reserve_upload_path("r.mp4")
     assert r1 != r2 and r1.name == "r.mp4" and r2.name == "r (2).mp4"
+
+
+# --------------------------------------------------------------------------
+# 9) Stream Deck — 2초 지난 명령 폐기 + 활성 화면 없을 때 거부
+# --------------------------------------------------------------------------
+def test_v242_streamdeck_rejects_when_no_active_screen(monkeypatch):
+    import os
+    import time
+    monkeypatch.setenv("PLAYRECODER_STREAMDECK_TOKEN", "test-sd-key-242")
+    was_proc = server.PROGRAM_OUT.proc
+    server.PROGRAM_OUT.proc = None          # 송출 꺼짐 → 화면 대기열로 가는 명령
+    try:
+        server.ui_session_release(server._ui_session.get("client") or "")
+        server.streamdeck_poll()
+        r = server.streamdeck_command("playpause", "test-sd-key-242")
+        assert r["ok"] is False and r["status"] == 409, r
+        assert "화면" in r["message"]
+        assert server.streamdeck_poll()["actions"] == []
+        # 화면이 열려 있으면 대기열로 가서 실행된다
+        server.ui_session_claim("test-ui-242", takeover=True)
+        r = server.streamdeck_command("playpause", "test-sd-key-242")
+        assert r["ok"] and r["queued"], r
+        assert server.streamdeck_poll()["actions"] == ["playpause"]
+    finally:
+        server.ui_session_release("test-ui-242")
+        server.PROGRAM_OUT.proc = was_proc
+        server.streamdeck_poll()
+
+
+def test_v242_streamdeck_discards_commands_older_than_2_seconds(monkeypatch):
+    import time
+    monkeypatch.setenv("PLAYRECODER_STREAMDECK_TOKEN", "test-sd-key-242")
+    was_proc = server.PROGRAM_OUT.proc
+    server.PROGRAM_OUT.proc = None
+    try:
+        server.ui_session_claim("test-ui-242b", takeover=True)
+        server.streamdeck_poll()
+        assert server.streamdeck_command("stop", "test-sd-key-242")["ok"]
+        # 2초가 지난 시점에 poll → 버린다
+        out = server.streamdeck_poll(now=time.monotonic() + 2.5)
+        assert out["actions"] == [], out
+        assert out.get("dropped") == 1
+        # 2초 안이면 그대로 전달
+        assert server.streamdeck_command("stop", "test-sd-key-242")["ok"]
+        assert server.streamdeck_poll()["actions"] == ["stop"]
+        # 섞여 있으면 신선한 것만
+        with server._sd_lock:
+            now = time.monotonic()
+            server._sd_queue[:] = [("prev", now - 3.0), ("next", now - 0.5)]
+        assert server.streamdeck_poll()["actions"] == ["next"]
+    finally:
+        server.ui_session_release("test-ui-242b")
+        server.PROGRAM_OUT.proc = was_proc
+        server.streamdeck_poll()
