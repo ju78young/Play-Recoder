@@ -1158,3 +1158,24 @@ def test_v242_duplicate_workflows_cleaned_up():
     # installer/build_installer.py 가 빌드 전 점검에 쓰는 초안이 남아 있다
     src = (root / "installer" / "build_installer.py").read_text(encoding="utf-8")
     assert "drafts/build-windows-installer.yml" in src
+
+def test_v242_specs_bundle_app2_package():
+    """#20 분리 뒤에도 번들이 app2 모듈을 모두 포함한다 (PyInstaller hiddenimports)."""
+    import sys
+    from PyInstaller.utils.hooks import collect_submodules
+
+    root = Path(server.BASE)
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    mods = set(collect_submodules("app2"))
+    assert {"app2", "app2.runtime", "app2.recorder", "app2.program_player",
+            "app2.program_out", "app2.program_bus", "app2.output_control", "app2.streaming",
+            "app2.hyperdeck", "app2.xdcam", "app2.clips", "app2.updater",
+            "app2.transfer", "app2.streamdeck", "app2.media_args",
+            "app2.broadcast_bridge"} <= mods, sorted(mods)
+    assert "app2.routes" in mods
+    win = (root / "Play-Recoder-windows.spec").read_text(encoding="utf-8")
+    mac = (root / "Play-Recoder-mac.spec").read_text(encoding="utf-8")
+    assert 'collect_submodules("app2")' in win and 'collect_submodules("app2")' in mac
+    # server.py 는 app2 를 정적으로 import 하므로 --onefile 빌드도 따라간다
+    assert "from app2" in (root / "server.py").read_text(encoding="utf-8")

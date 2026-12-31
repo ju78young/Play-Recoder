@@ -124,7 +124,26 @@ Core 는 모든 엔진을 직접 실행하는 거대한 프로그램이 아니�
 
 ```text
 Play-Recoder/
-├── server.py                 # 기존 실행 진입점 유지 (Phase 3: 핵심 /api/program 명령을 Broadcast OS 경로로 라우팅)
+├── server.py                 # 실행 진입점 + 공유 상태(싱글턴·경로·설정) + app2 파사드 (v2.4.2 #20)
+├── app2/                     # v2.4.2 #20: 실제 동작 모듈 (아래 §11)
+│   ├── _server_ns.py         #   S 프록시 — server 전역을 호출 시점에 읽고 쓴다(monkeypatch 호환)
+│   ├── routes/               #   HTTP 라우트(기능별 위임) — static·program·record·stream·settings·
+│   │                         #   hyperdeck·xdcam·upload·update·misc
+│   ├── runtime.py            #   FFmpeg 탐색·로그·probe·장치 탐지(DeckLink/NDI/GPU/디스크)
+│   ├── media_args.py         #   FFmpeg 인자·방송 표준·오디오/영상 헬퍼
+│   ├── recorder.py           #   녹화(Recorder·FeedBroker·리먹스)
+│   ├── program_bus.py        #   ProgramBus·RawDecoder
+│   ├── program_player.py     #   ProgramPlayer(타임라인·A/B 디코더·2×2)
+│   ├── program_out.py        #   ProgramOut·ProgramFeed·MonitorOut·PassthroughOut·ProgramOutputs
+│   ├── output_control.py     #   명령 게이트·방송 상태·출력 시작/정지·스탠바이/TAKE
+│   ├── streamdeck.py         #   Stream Deck 명령 큐
+│   ├── streaming.py          #   유튜브 송출·OAuth
+│   ├── hyperdeck.py          #   HyperDeck(TCP 9993)·HyperDeckManager
+│   ├── xdcam.py              #   소니 XDCAM FTP
+│   ├── transfer.py           #   Uploader(드라이브)·Outputter
+│   ├── clips.py              #   E-VCR 클립·Auto-News 연동·ClipsHandler(8780)
+│   ├── broadcast_bridge.py   #   app/ Broadcast OS 브리지·실장비 잠금 연결·종료 정리
+│   └── updater.py            #   자동 업데이트
 ├── app/
 │   ├── bootstrap.py          # 시스템 초기화 진입점 — Core + Playout 인스턴스 초기화/연결
 │   ├── application.py        # 서비스 조립 컨테이너 — Core 4대 모듈 + Phase 3 Playout + Phase 4 MediaPipeline + Phase 5 OutputController/Preview 조립 + status_snapshot()
@@ -490,3 +509,55 @@ Phase 3 의 Playout 모듈·라우팅 시험, Phase 4 의 미디어 파이프라
 - HyperDeck 1 TCP 9993 제어 지연, HyperDeck 2·소니 XDCAM FTP 가져오기/백업
 - Windows / macOS 실기에서의 GPU 가속(NVENC/QSV/VideoToolbox)·자동 업데이트·앱 아이콘
 - 2시간 송출·10분 립싱크의 실장비 기준 성능(소프트웨어 로직 시험과 별개)
+
+---
+
+## 11. v2.4.2 #20 — server.py 분리 (실행 진입점 + 공유 상태 + 파사드)
+
+v2.4.1 까지 `server.py` 한 파일(13,729줄)에 실행 진입점·공유 상태·실제 동작이 모두 있었다.
+v2.4.2 #20 은 **동작을 바꾸지 않고** 실제 동작을 `app2/` 로 옮기고, `server.py` 에는 실행 좌표·
+공유 상태·설정·main()·re-export 파사드만 남겼다.
+
+| 파일 | 역할 | 줄 수 |
+| --- | --- | --- |
+| `server.py` | 실행 진입점 · 상수/경로 · 공유 싱글턴 · 설정·포트 배정 · Handler 골격(Origin·세션 검사) · 데스크톱/브라우저 · main() · app2 re-export | **2,329** (13,729 → 2,329) |
+| `app2/runtime.py` | FFmpeg/FFprobe 탐색·로그·probe·썸네일·폴더 탐색·DeckLink/NDI/GPU/디스크 탐지·장치 보고 | 1,182 |
+| `app2/updater.py` | GitHub 릴리즈 확인·자산 선택·zip/설치형 교체·재시작 스크립트 | 1,294 |
+| `app2/recorder.py` | Recorder(CH1·CH2)·FeedBroker·fMP4 펌프·MKV→MP4 리먹스 | 873 |
+| `app2/program_bus.py` | ProgramBus(프레임 배포)·RawDecoder(ffmpeg 원본 프레임/오디오) | 462 |
+| `app2/program_player.py` | ProgramPlayer — 타임라인·시계·A/B 디코더·2×2 상태 머신 | 1,971 |
+| `app2/program_out.py` | ProgramOut(PGM SDI)·ProgramFeed(브라우저)·MonitorOut·PassthroughOut·ProgramOutputs | 1,829 |
+| `app2/output_control.py` | BroadcastCommandGate·broadcast_state·PGM/PVW/모니터/패스스루 시작·정지·스탠바이·TAKE | 380 |
+| `app2/streamdeck.py` | Stream Deck 명령 큐·토큰·info/poll/command | 140 |
+| `app2/streaming.py` | StreamManager(유튜브 RTMP)·스트림 키 보관·구글 OAuth | 317 |
+| `app2/hyperdeck.py` | HyperDeck(TCP 9993)·HyperDeckManager·FTP 가져오기/보내기 | 830 |
+| `app2/xdcam.py` | XdcamManager — 목록·가져오기·디스크별 백업·보내기 | 409 |
+| `app2/transfer.py` | Uploader(rclone 드라이브) · Outputter | 197 |
+| `app2/clips.py` | E-VCR 클립 목록/매칭·Auto-News 연동·ClipsHandler(8780)·파일 위치 열기 | 412 |
+| `app2/broadcast_bridge.py` | app/ Broadcast OS 브리지·실장비 잠금 연결·PlayoutEngine 어댑터·stop_all_media·종료 예약 | 654 |
+| `app2/media_args.py` | FFmpeg 입력/인코더 인자·방송 표준·오디오/영상 헬퍼 | 503 |
+| `app2/routes/*.py` (11개) | HTTP 라우트 위임 — 각 `handle_get`/`handle_post` | 1,066 (합계) |
+| `app2/_server_ns.py` · `app2/__init__.py` | S 프록시·패키지 설명 | 75 |
+
+합계: `server.py` 2,329 + `app2/` 12,636 = 14,965줄 (리팩터링 전 `server.py` 13,729 + 부가 모듈).
+
+### 지켜야 할 규칙 (다음 사람이 고칠 때)
+
+1. **`S` 프록시로만 server 전역에 접근한다.** `app2` 모듈은 `from app2._server_ns import S` 뒤
+   `S.PROGRAM`·`S.load_settings()`·`S.FFMPEG` 처럼 **호출 시점에** 읽는다. 이름을 모듈 상단에서
+   `from server import X` 로 붙잡으면 시험의 `monkeypatch.setattr(server, "X", …)` 와 런타임 갱신
+   (`refresh_ffmpeg` 등)이 반영되지 않는다. 같은 모듈 안에서 함께 옮긴 이름도 `S.` 로 읽는다
+   (예: `app2/broadcast_bridge.stop_all_media` → `S.stop_all_media()`), 그래야 server 쪽 교체가 산다.
+2. **module 수준 전역 대입은 `S.X = …`.** 옮긴 코드가 상태(캐시·FFMPEG 등)를 바꿀 때는
+   `global X; X = …` 대신 `S.X = …` 를 쓴다. `server.X` 가 단일 원천이다.
+3. **`server.py` 는 공개 이름을 그대로 re-export 한다.** 옮긴 이름을 새로 추가/이름 변경하면
+   `server.py` 의 `from app2.… import (…)` 도 같이 고친다(tests 의 `server.X` 참조가 여기에 기댄다).
+4. **라우트는 `app2/routes/` 의 담당 모듈에만 추가한다.** `Handler.do_GET/do_POST` 는 Origin·세션
+   검사 뒤 `dispatch_get/dispatch_post` 로 넘기고, 아무 모듈도 처리하지 않으면 404 JSON 이다.
+   경로가 겹치는 조건(예: `/api/program/preview` ↔ `/api/program/preview/info`)은 같은 모듈 안에서
+   더 구체적인 경로를 먼저 검사한다.
+5. **번들 포함**: `Play-Recoder-windows.spec`·`Play-Recoder-mac.spec` 이 `collect_submodules("app2")` 로
+   app2 전체를 hiddenimports 에 넣는다(시험 `test_v242_specs_bundle_app2_package`). 새 하위 패키지를
+   만들면 이 시험이 잡아 준다.
+6. **`app/` 과 `app2/` 는 역할이 다르다.** `app/` = Broadcast OS 관찰·시험 전용(실송출 경로 아님,
+   `/api/os/status` 스냅샷·단위 시험). `app2/` = 실제 송출·녹화·재생·업데이트·라우트 경로.

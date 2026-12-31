@@ -1,7 +1,8 @@
 # v2.4.2 보류·계획 항목 조사 보고 (#15 · #19 · #20)
 
 기준: `v2.4.1` (`90a4a68`) → 작업 브랜치 `fix/v2.4.2-audit`.
-이 문서는 **조사·영향도 분석·계획만** 담는다. #15 · #19 · #20 은 사전 승인 대상이므로 코드는 수정하지 않았다.
+이 문서는 **조사·영향도 분석·계획**을 담는다. #15 는 승인 전이라 손대지 않았고,
+#19 · #20 은 사용자 승인 뒤 v2.4.2 브랜치에서 진행했다(맨 아래 「진행 결과」 참조).
 
 ---
 
@@ -116,3 +117,36 @@
    - 시험: `test_v190_program_*`, `test_v231x`·`test_v240_matrix`·`test_v242_audit` program 시험.
 4. **4단계 — 라우트(Handler)**: `server.py` `Handler.do_GET/do_POST` 의 각 `elif u.path == ...` 블록을 기능별(record / program / settings / hyperdeck / xdcam / upload / update / misc)로 잘라 `app2/routes/*.py` 의 `handle_xxx(handler, u, q)` 로 옮긴다. `do_GET/do_POST` 는 위임만 남긴다. 기존 시험이 `server.py` 소스에서 라우트 문자열을 찾으므로, 이 단계에서 해당 시험들을 새 파일 기준으로 고치는 작업을 함께 한다.
 5. **5단계 — 정리**: `server.py` 는 파사드+`main()` 만 남기고, `docs/ARCHITECTURE.md` 갱신. 각 단계 뒤 `git diff 90a4a68..HEAD` 에 PII·시크릿 0건 확인.
+
+---
+
+## 진행 결과 (v2.4.2, 브랜치 `fix/v2.4.2-audit`)
+
+### #19 — (a) 스텁 삭제 + Broadcast OS 엔진 보존·문서 표기 · 완료
+- 삭제: 빈 스텁 12개 모듈(`app/api/routes.py` · `app/recording/recording_manager.py` ·
+  `app/streaming/streaming_manager.py` · `app/devices/{hyperdeck,xdcam}.py` ·
+  `app/monitoring/{log_manager,performance,watchdog}.py` · `app/storage/{data_manager,settings}.py` ·
+  `app/core/recovery_manager.py`)와 빈 패키지 `__init__.py` 6개(api·recording·streaming·devices·
+  monitoring·storage). 삭제 전 서버·앱·시험에서 import 0건 재확인.
+- `app/core/__init__.py`: Phase 6 골격 언급 정리 — 실경로는 `HardwareLockManager` 뿐임을 명시.
+- `docs/ARCHITECTURE.md`: `app/playback`·`app/media`·`app/preview`·`app/output`·`app/core` 는
+  **관찰·시험 전용(실송출 경로 아님)** 으로 표기. 실제 경로는 `server.py` · `app2/`.
+- 시험 영향 0 (601 passed / 3 skipped).
+
+### #20 — `server.py` 분리 1~5단계 · 완료 (`server.py` 13,729줄 → 2,329줄)
+| 단계 | 커밋 | 옮긴 것 |
+| --- | --- | --- |
+| 1 | `ea748da` | `app2/updater.py` — Updater·UPDATE_* 상수·자산 선택·update_busy_reason/guard_reason |
+| 2 | `3d6745b` | `app2/recorder.py`(Recorder·FeedBroker·리먹스) · `app2/media_args.py`(FFmpeg 인자·오디오/영상 헬퍼) |
+| 3 | `f57dba5` | `app2/program_bus.py` · `app2/program_player.py` · `app2/program_out.py` |
+| 4 | `f2b1888` | `app2/routes/*.py` — Handler.do_GET/do_POST 의 elif 체인을 기능별 위임으로 |
+| 5 | `a587d4a` · `443ab1a` · `050ee6b` · `797a567` | `streaming` · `hyperdeck` · `xdcam` · `transfer` · `streamdeck` · `output_control` · `clips` · `broadcast_bridge` · `runtime` + server.py 정리(docstring·불필요 import) |
+| 번들 | `06b6e59` | Windows·macOS PyInstaller spec 의 hiddenimports 에 `collect_submodules("app2")` |
+
+- **동작 무변경 원칙**: `server.py` 가 모든 공개 이름을 re-export 하고, 옮긴 모듈은 server 전역을
+  `app2._server_ns.S` 프록시로 호출 시점에 읽는다 → 기존 `server.X` 참조·`monkeypatch.setattr(server, "X", …)`·
+  2×2 상태 머신·무블랙 전환·립싱크·v2.4.2 #1~#18 수정이 그대로 유지된다.
+- 라우트 이전 검사 순서 유지(더 구체 경로 먼저), 미처리 경로는 기존과 같은 404 JSON.
+- 시험: 문자열 검사 위주 27건을 새 파일 기준으로 갱신하고, `tests/backend_bundle.py`
+  (server.py + app2 묶음) 도우미와 app2 번들 검사 시험을 추가.
+- `#15 E-VCR 8780 토큰` 은 사용자 결정으로 **별도 작업** — 이번 브랜치에서 손대지 않았다.
