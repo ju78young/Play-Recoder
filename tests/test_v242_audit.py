@@ -1079,28 +1079,67 @@ def test_v242_workflows_pin_actions_to_commit_sha():
         assert "# v" in text     # 사람이 읽을 버전 주석
 
 
+def _wf_step_run(text, step_name):
+    """워크플로 YAML 에서 ``- name: <스텝>`` 아래 ``run: |`` 블록을 뽑는다.
+
+    CI 시험 잡에는 PyYAML 이 없으므로(pytest 만 설치) 들여쓰기 규칙만으로 추출한다.
+    """
+    lines = text.splitlines()
+    start = None
+    for i, ln in enumerate(lines):
+        m = re.match(r"^(\s*)- name:\s*(.+?)\s*$", ln)
+        if m and m.group(2).strip("'\"") == step_name:
+            start = i
+            break
+    assert start is not None, step_name
+    item_indent = len(lines[start]) - len(lines[start].lstrip(" "))
+    run_idx = None
+    run_indent = None
+    for i in range(start + 1, len(lines)):
+        ln = lines[i]
+        if not ln.strip():
+            continue
+        ind = len(ln) - len(ln.lstrip(" "))
+        if ind <= item_indent:
+            break                      # 다음 스텝/작업으로 넘어감
+        if re.match(r"^\s*run:\s*\|\s*$", ln):
+            run_idx, run_indent = i, ind
+            break
+    assert run_idx is not None, step_name
+    body = []
+    for ln in lines[run_idx + 1:]:
+        if not ln.strip():
+            body.append("")
+            continue
+        ind = len(ln) - len(ln.lstrip(" "))
+        if ind <= run_indent:
+            break
+        body.append(ln[min(ind, run_indent + 2):])
+    while body and not body[-1].strip():
+        body.pop()
+    return "\n".join(body)
+
+
 def test_v242_workflows_fail_when_tag_and_app_version_differ():
     import subprocess as sp
-    import yaml
     root = Path(server.BASE)
     # 1) build-windows.yml: 태그 검사 스텝
-    wf = yaml.safe_load((root / ".github/workflows/build-windows.yml").read_text(encoding="utf-8"))
-    step = next(s for s in wf["jobs"]["test"]["steps"]
-                if s.get("name") == "태그와 APP_VERSION 일치 확인")
-    r_ok = sp.run(["bash", "-c", step["run"]], capture_output=True, text=True,
+    step_run = _wf_step_run(
+        (root / ".github/workflows/build-windows.yml").read_text(encoding="utf-8"),
+        "태그와 APP_VERSION 일치 확인")
+    r_ok = sp.run(["bash", "-c", step_run], capture_output=True, text=True,
                   env=dict(os.environ, GITHUB_REF_NAME="v" + server.APP_VERSION))
     assert r_ok.returncode == 0, r_ok.stderr
-    r_bad = sp.run(["bash", "-c", step["run"]], capture_output=True, text=True,
+    r_bad = sp.run(["bash", "-c", step_run], capture_output=True, text=True,
                    env=dict(os.environ, GITHUB_REF_NAME="v9.9.9"))
     assert r_bad.returncode != 0 and "다릅니다" in (r_bad.stdout + r_bad.stderr)
     # 2) 설치형·macOS 워크플로: 버전 정하기 스텝이 태그와 APP_VERSION 을 대조
-    for name, job, sname in (
-            ("build-windows-installer.yml", "build",
-             "버전 확인 (태그와 APP_VERSION 일치 검사)"),
-            ("build-macos.yml", "build-macos", "버전 정하기")):
-        d = yaml.safe_load((root / ".github/workflows" / name).read_text(encoding="utf-8"))
-        st = next(s for s in d["jobs"][job]["steps"] if s.get("name") == sname)
-        script = st["run"].replace(
+    for name, sname in (
+            ("build-windows-installer.yml", "버전 확인 (태그와 APP_VERSION 일치 검사)"),
+            ("build-macos.yml", "버전 정하기")):
+        script = _wf_step_run(
+            (root / ".github/workflows" / name).read_text(encoding="utf-8"), sname)
+        script = script.replace(
             "${{ github.event.inputs.tag || github.ref_name }}", "$TAG")
         assert "APP_VERSION" in script and "다릅니다" in script
         import tempfile
@@ -1127,12 +1166,11 @@ def test_v242_macos_workflow_verifies_ffmpeg_checksum():
     assert "declare -A" not in text        # macOS 기본 bash 3.2 호환
     import subprocess as sp
     import tempfile
-    import yaml
-    d = yaml.safe_load(text)
-    step = next(s for s in d["jobs"]["build-macos"]["steps"]
-                if s.get("name", "").startswith("ffmpeg · ffprobe"))
+    step_run = _wf_step_run(
+        text, "ffmpeg · ffprobe (arm64 정적 빌드) 준비 (체크섬 검증)")
+    assert "sha_for" in step_run and "shasum -a 256" in step_run
     with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as f:
-        f.write(step["run"]); p = f.name
+        f.write(step_run); p = f.name
     chk = sp.run(["bash", "-n", p], capture_output=True, text=True)
     os.unlink(p)
     assert chk.returncode == 0, chk.stderr
@@ -1161,13 +1199,17 @@ def test_v242_duplicate_workflows_cleaned_up():
 
 def test_v242_specs_bundle_app2_package():
     """#20 분리 뒤에도 번들이 app2 모듈을 모두 포함한다 (PyInstaller hiddenimports)."""
+    import importlib
+    import pkgutil
     import sys
-    from PyInstaller.utils.hooks import collect_submodules
 
     root = Path(server.BASE)
     if str(root) not in sys.path:
         sys.path.insert(0, str(root))
-    mods = set(collect_submodules("app2"))
+    # CI 시험 잡에는 PyInstaller 가 없으므로(pytest 만 설치) 표준 라이브러리로
+    # app2 패키지의 모든 모듈을 센다 (collect_submodules("app2") 와 같은 목록).
+    app2 = importlib.import_module("app2")
+    mods = {"app2"} | {m.name for m in pkgutil.walk_packages(app2.__path__, "app2.")}
     assert {"app2", "app2.runtime", "app2.recorder", "app2.program_player",
             "app2.program_out", "app2.program_bus", "app2.output_control", "app2.streaming",
             "app2.hyperdeck", "app2.xdcam", "app2.clips", "app2.updater",
