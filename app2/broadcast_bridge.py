@@ -241,7 +241,7 @@ def _hyperdeck_registry_entries():
 
 
 def _sync_hyperdeck_registry(app=None):
-    app = app if app is not None else globals().get("_BROADCAST_OS")
+    app = app if app is not None else S._BROADCAST_OS
     if app is None:
         return
     dm = getattr(app, "device_manager", None)
@@ -256,7 +256,7 @@ def _sync_hyperdeck_registry(app=None):
 
 def _sync_decklink_registry(detail=None):
     """DeckLink 상세 목록을 이미 떠 있는 Broadcast OS 레지스트리에 반영한다."""
-    app = globals().get("_BROADCAST_OS")
+    app = S._BROADCAST_OS
     if app is None:
         return
     dm = getattr(app, "device_manager", None)

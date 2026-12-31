@@ -2,9 +2,9 @@
 
 설정·플레이리스트 폴더·probe 는 server.py 소유이며 ``S.<이름>`` 으로 호출 시점에 읽는다.
 """
-from http.server import BaseHTTPRequestHandler
-
 from ._server_ns import S
+
+
 EVCR_FORMAT = "evcr-playlist/1.0"
 
 

@@ -860,7 +860,8 @@ def test_probe_korean_filename_keeps_duration():
     윈도우에서 cp949로 풀면 UnicodeDecodeError로 길이가 0이 되고, 목록에
     0:00:00으로 들어가 -10초/+10초·-1초/+1초까지 함께 망가졌다.
     """
-    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    # v2.4.2 #20: probe·로그·ffmpeg 탐색은 app2/runtime.py 로 옮겼다.
+    src = module_source(server.BASE, "app2/runtime.py")
     assert 'encoding="utf-8", errors="replace"' in src
     assert "def _duration_from_streams(" in src
     assert "def _duration_from_packets(" in src
