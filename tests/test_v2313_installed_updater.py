@@ -203,7 +203,8 @@ def test_installed_manifest_sha256_mismatch_sets_error(tmp_path):
     assert not up.script
 
 
-def test_installed_without_manifest_verifies_github_size_and_says_so(tmp_path):
+def test_installed_without_manifest_and_without_digest_is_rejected(tmp_path):
+    """v2.4.2: 매니페스트도 없고 GitHub 자산 digest(sha256)도 없으면 설치를 거부한다."""
     payload = _setup_payload(12345)
     base, up = _installed_updater(tmp_path)
     assets = [
@@ -219,9 +220,33 @@ def test_installed_without_manifest_verifies_github_size_and_says_so(tmp_path):
     assert up.status()["installer_manifest_asset"] is None
     ok, _ = up.apply_async()
     assert ok is True
+    assert _wait(lambda: up.status()["state"] == "error", timeout=10), up.status()
+    st = up.status()
+    assert "해시" in st["error"] and "거부" in st["error"], st
+    assert not up.script
+    assert not (base / ".update" / "Play-Recoder-Setup-v2.3.13.exe").is_file()
+
+
+def test_installed_without_manifest_but_with_digest_is_verified(tmp_path):
+    """매니페스트가 없어도 GitHub 자산 digest(sha256)가 있으면 해시를 확인하고 진행한다."""
+    payload = _setup_payload(12345)
+    base, up = _installed_updater(tmp_path)
+    assets = [
+        {"name": "Play-Recoder-Setup-v2.3.13.exe", "size": len(payload),
+         "digest": "sha256:" + _sha(payload),
+         "browser_download_url": "https://dl.example/Play-Recoder-Setup-v2.3.13.exe"},
+    ]
+    _patch_open(up, {
+        "api.github.com": _api_payload("v2.3.13", assets),
+        "Setup-v2.3.13.exe": payload,
+    })
+    assert up.check_async(force=True) is True
+    assert _wait(lambda: up.status()["state"] == "available")
+    ok, _ = up.apply_async()
+    assert ok is True
     assert _wait(lambda: up.status()["state"] == "ready", timeout=10), up.status()
     st = up.status()
-    assert "매니페스트 없음" in st["message"] and "GitHub 자산 크기" in st["message"]
+    assert "GitHub 자산 해시" in st["message"] and "매니페스트 없음" in st["message"]
     assert (base / ".update" / "Play-Recoder-Setup-v2.3.13.exe").is_file()
     assert Path(up.script).is_file()
 
@@ -231,6 +256,7 @@ def test_installed_without_manifest_and_bad_size_fails(tmp_path):
     base, up = _installed_updater(tmp_path)
     assets = [
         {"name": "Play-Recoder-Setup-v2.3.13.exe", "size": 9000 + 777,
+         "digest": "sha256:" + _sha(payload),
          "browser_download_url": "https://dl.example/Play-Recoder-Setup-v2.3.13.exe"},
     ]
     _patch_open(up, {

@@ -909,3 +909,93 @@ def test_v242_save_settings_uses_temp_and_os_replace(tmp_path, monkeypatch):
         server.save_settings({"gpu": "cpu"})
     assert server.SETTINGS_FILE.read_text(encoding="utf-8") == before
     assert not list(tmp_path.glob("settings.json.tmp*")), "실패한 임시 파일이 남았다"
+
+
+# --------------------------------------------------------------------------
+# 13) 업데이트 검증 — SHA-256 없으면 거부 · 소스/Linux 업데이터 cp -R 실패 → fail
+# --------------------------------------------------------------------------
+def test_v242_portable_update_without_sha256_is_rejected(tmp_path):
+    import io
+    import zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("server.py", "# new\n")
+    payload = buf.getvalue()
+    base = tmp_path / "portable"; base.mkdir()
+    up = server.Updater(base=base, current="2.4.1", platform="win32",
+                        frozen=False, machine="AMD64", busy_check=lambda: "")
+    assets = [{"name": "Play-Recoder-windows.zip", "size": len(payload),
+               "browser_download_url": "https://dl.example/w.zip"}]
+
+    class _Resp:
+        headers = {"Content-Length": str(len(payload))}
+        def __init__(self, data): self._d = data; self._p = 0
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self, n=None):
+            out = self._d[self._p:self._p + (n or len(self._d))] if n else self._d[self._p:]
+            self._p += len(out); return out
+
+    api = json.dumps({"tag_name": "v2.4.2", "html_url": "https://x",
+                      "assets": assets}).encode()
+    def fake_open(url, timeout=20):
+        return _Resp(api if "api.github.com" in url else payload)
+    up._open = fake_open
+    up.latest = "2.4.2"; up.asset = assets[0]
+    up._download()
+    st = up.status()
+    assert st["state"] == "error", st
+    assert "SHA-256" in st["error"] and "거부" in st["error"], st["error"]
+    assert not up.script
+    # 파일 해시를 직접 넣으면 통과한다
+    up2 = server.Updater(base=tmp_path / "p2", current="2.4.1", platform="win32",
+                         frozen=False, machine="AMD64", busy_check=lambda: "")
+    (tmp_path / "p2").mkdir()
+    up2._open = fake_open
+    import hashlib
+    up2.latest = "2.4.2"
+    up2.asset = {**assets[0], "digest": "sha256:" + hashlib.sha256(payload).hexdigest()}
+    up2._download()
+    assert up2.status()["state"] == "ready", up2.status()
+
+
+def test_v242_source_linux_updater_records_fail_when_cp_fails(tmp_path):
+    work = tmp_path / ".update"; work.mkdir()
+    src = tmp_path / "new"; src.mkdir()
+    base = tmp_path / "app"; base.mkdir()
+    up = server.Updater(base=base, current="2.4.1", platform="linux",
+                        frozen=False, machine="x86_64", busy_check=lambda: "")
+    up.latest = "2.4.2"
+    script = up._write_updater_script(work, src, os_name="linux")
+    text = script.read_text(encoding="utf-8")
+    assert 'if cp -R "' in text and "; then" in text
+    assert 'echo "fail copy" > "' in text
+    # ok 로 기록하는 줄은 cp 성공 가지 안에만 있어야 한다
+    ok_line = [ln for ln in text.splitlines() if 'echo "ok v' in ln][0]
+    fail_idx = text.index('echo "fail copy"')
+    ok_idx = text.index('echo "ok v')
+    assert ok_idx < fail_idx and ok_line.strip().startswith('echo "ok v2.4.2"')
+    # sh 문법 검사 (있으면)
+    import shutil as _sh
+    if _sh.which("sh"):
+        chk = subprocess.run(["sh", "-n", str(script)], capture_output=True, text=True)
+        assert chk.returncode == 0, chk.stderr
+    # cp 가 실패하는 상황을 흠내 실행 → 결과 파일이 fail 로 쓰여야 한다
+    if _sh.which("sh"):
+        log = work / "update.log"
+        script2 = work / "apply-update-test.sh"
+        test_text = text.replace(
+            f'cd "{base}" && nohup',
+            'true # nohup')   # 재실행 줄은 빼고 복사 결과만 본다
+        # cp 가 실패하도록 원본 폴더를 없는 곳으로 바꿔 쓴다
+        test_text = test_text.replace(f'cp -R "{src}/."',
+                                      'cp -R "/nonexistent-src/."')
+        # 지금 테스트 프로세스(pid)가 살아 있어 기다리는 줄은 빼고 복사 결과만 본다
+        test_text = "".join(ln for ln in test_text.splitlines(True)
+                            if "kill -0" not in ln)
+        script2.write_text(test_text, encoding="utf-8")
+        subprocess.run(["sh", str(script2)], timeout=20)
+        result = base / ".update-result.txt"
+        assert result.exists(), "결과 파일을 쓰지 않았다"
+        assert result.read_text(encoding="utf-8").startswith("fail"), \
+            result.read_text(encoding="utf-8")

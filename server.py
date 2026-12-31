@@ -12984,7 +12984,7 @@ class Updater:
 
     def _download_file(self, url, dest, total_hint=0, gen=None, *,
                        want_sha256="", include_asset_digest=True,
-                       label="업데이트 파일"):
+                       label="업데이트 파일", require_sha=True):
         """파일을 받아 해시·크기를 확인한다.
 
         want_sha256: 확인할 해시(없으면 릴리즈 자산의 digest 사용).
@@ -13012,7 +13012,12 @@ class Updater:
             want = str((self.asset or {}).get("digest") or "")
         if want.startswith("sha256:"):
             want = want[7:]
-        if want and digest.hexdigest() != want.lower():
+        if not want:
+            # v2.4.2: SHA-256 이 없으면 설치를 거부한다 (크기만 맞으면 받아들일 수 없다)
+            if require_sha:
+                raise ValueError(f"받은 {label}의 SHA-256 해시 정보가 없어 설치를 "
+                                 "거부합니다. 릴리즈를 확인해 주세요.")
+        elif digest.hexdigest() != want.lower():
             raise ValueError(f"받은 {label}이(가) 릴리즈와 다릅니다(해시 불일치). 다시 시도해 주세요.")
         if total and got != total:
             raise ValueError("다운로드가 중간에 끊겼습니다. 다시 시도해 주세요.")
@@ -13048,11 +13053,13 @@ class Updater:
                     self._download_file(man_url, man_path,
                                         int(manifest_asset.get("size") or 0),
                                         include_asset_digest=False,
+                                        require_sha=False,
                                         label="설치 매니페스트")
                 else:
                     self._download_file(man_url, man_path,
                                         int(manifest_asset.get("size") or 0), gen=gen,
                                         include_asset_digest=False,
+                                        require_sha=False,
                                         label="설치 매니페스트")
                 try:
                     man = json.loads(man_path.read_text(encoding="utf-8"))
@@ -13073,16 +13080,16 @@ class Updater:
                     want_size = int(man["size"])
                 note = "매니페스트 sha256·크기 확인됨"
             else:
-                # 2) 매니페스트 자산이 없으면 GitHub 자산의 size(·digest)로 확인
+                # 2) 매니페스트 자산이 없으면 GitHub 자산의 digest(sha256)로 확인한다.
+                #    v2.4.2: SHA-256 이 없으면 크기만으로 설치하지 않고 거부한다.
                 dig = str(info.get("digest") or "")
                 if dig.startswith("sha256:"):
                     want_sha = dig[7:].strip().lower()
                     note = "GitHub 자산 해시·크기 확인됨 (매니페스트 없음)"
-                elif want_size:
-                    note = "GitHub 자산 크기 확인됨 (매니페스트 없음)"
                 else:
-                    raise ValueError("설치 파일의 크기·해시를 확인할 정보가 없습니다. "
-                                     f"GitHub 릴리즈에서 직접 내려받아 실행해 주세요: {self.release_url}")
+                    raise ValueError("설치 파일의 SHA-256 해시 정보가 없어 설치를 "
+                                     "거부합니다. GitHub 릴리즈에서 직접 내려받아 "
+                                     f"실행해 주세요: {self.release_url}")
             # 3) 설치 파일 내려받기 (진행률은 상태에 반영된다 → downloading → ready)
             dest = work / name
             kw = dict(want_sha256=want_sha, include_asset_digest=False,
@@ -13544,8 +13551,12 @@ Log "relaunch started=$started"
                 f"while kill -0 {pid} 2>/dev/null && "
                 f"[ \"$(ps -o stat= -p {pid} 2>/dev/null | cut -c1)\" != \"Z\" ] && "
                 "[ $i -lt 30 ]; do sleep 0.5; i=$((i+1)); done\n"
-                f'cp -R "{src}/." "{self.base}/" >> "{log}" 2>&1\n'
-                f'echo "ok v{self.latest}" > "{result}"\n'
+                # v2.4.2: 복사가 실패하면 성공(ok)이 아니라 실패(fail)로 기록한다
+                f'if cp -R "{src}/." "{self.base}/" >> "{log}" 2>&1; then\n'
+                f'  echo "ok v{self.latest}" > "{result}"\n'
+                "else\n"
+                f'  echo "fail copy" > "{result}"\n'
+                "fi\n"
                 f'cd "{self.base}" && nohup {start} >> "{log}" 2>&1 &\n',
                 encoding="utf-8")
             script.chmod(0o755)
