@@ -12,6 +12,7 @@ import urllib.request
 from pathlib import Path
 
 from frontend_bundle import frontend_source
+from backend_bundle import backend_source
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import server  # noqa: E402
 
@@ -1296,7 +1297,8 @@ def _stop_and_cleanup(rec, folder):
 def test_v190_xdcam_recording_is_standard_1080i():
     """XDCAM은 -top 1(FFmpeg 9에서 인코더가 안 열린다) 대신 setfield=tff,
     프레임레이트 29.97 고정으로 표준 1080i59.94(field_order=tt)를 만든다."""
-    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    # v2.4.2 #20: 녹화(Recorder)는 app2/recorder.py 로, 미디어 인자는 app2/media_args.py 로 옮겼다.
+    src = backend_source(server.BASE)
     rec_block = src[src.index("if codec == \"xdcam\":"):src.index("rec_target =")]
     assert '"-top", "1"' not in src          # 다시 들어오면 XDCAM 녹화가 100% 실패한다
     assert 'setfield=tff' in rec_block
@@ -2121,7 +2123,8 @@ def test_v190_nvenc_limit_falls_back_to_cpu():
     assert server.encoder_limit_error("Cannot load nvcuda.dll")
     assert server.encoder_limit_error("No capable devices found")
     assert not server.encoder_limit_error("No such file or directory")
-    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    # v2.4.2 #20: Recorder 는 app2/recorder.py, 인코더 인자는 app2/media_args.py 로 옮겼다.
+    src = backend_source(server.BASE)
     start = src[src.index("def start(self, device, codec, folder"):
                 src.index("def _start(self, device, codec")]
     assert "encoder_limit_error(msg)" in start
@@ -2561,7 +2564,8 @@ def _preview_probe(rec, seconds=1.0):
 
 def test_v194_recording_preview_is_yuv420p_for_both_codecs():
     """녹화 중 브라우저 미리보기는 H.264/XDCAM 모두 H.264 4:2:0(yuv420p)로 나간다."""
-    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    # v2.4.2 #20: Recorder 는 app2/recorder.py 로 옮겼다.
+    src = backend_source(server.BASE)
     assert '"-tune", "zerolatency", "-pix_fmt", "yuv420p"' in src
     rec = server.RECORDERS[2]
     for codec in ("h264", "xdcam"):
@@ -4545,7 +4549,8 @@ def test_v210_lip_sync_drift_and_meter():
     assert server.audio_peak_dbfs(b"\x00\x00\x00\x00" * 1600) == [-60.0, -60.0]
     full = server.audio_peak_dbfs(b"\xff\x7f\x00\x80" * 1600)
     assert full[0] > -0.1 and full[1] > -0.1
-    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    # v2.4.2 #20: 오디오·영상 헬퍼는 app2/media_args.py 로 옮겼다.
+    src = backend_source(server.BASE)
     assert "aresample=48000:async=1:first_pts=0" in src
     assert "aresample={AUDIO_RATE}:async=1:first_pts=0" in src
 
