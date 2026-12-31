@@ -1130,3 +1130,25 @@ def test_v242_macos_workflow_verifies_ffmpeg_checksum():
     chk = sp.run(["bash", "-n", p], capture_output=True, text=True)
     os.unlink(p)
     assert chk.returncode == 0, chk.stderr
+
+
+# --------------------------------------------------------------------------
+# 18) 중복 워크플로 정리 — .github/workflows/.github/ 중첩 사본 · 오래된 drafts 패치 삭제
+# --------------------------------------------------------------------------
+def test_v242_duplicate_workflows_cleaned_up():
+    root = Path(server.BASE)
+    # 중첩된 우연한 사본(.github/workflows/.github/...)은 없다
+    assert not (root / ".github" / "workflows" / ".github").exists()
+    # 오래된 ffmpeg 패치 초안은 지웠다
+    assert not (root / "drafts" / "build-windows.yml.patch").exists()
+    # 남겨 둔 초안은 쓰이는 곳이 있어 중복이 아니다 — 실제 워크플로와 같게 유지된다
+    for wf_name, draft_name in (
+            ("build-windows.yml", "build-windows.yml.new"),
+            ("build-macos.yml", "build-macos.yml"),
+            ("build-windows-installer.yml", "build-windows-installer.yml")):
+        wf = (root / ".github" / "workflows" / wf_name).read_text(encoding="utf-8")
+        draft = (root / "drafts" / draft_name).read_text(encoding="utf-8")
+        assert wf.strip() == draft.strip(), wf_name
+    # installer/build_installer.py 가 빌드 전 점검에 쓰는 초안이 남아 있다
+    src = (root / "installer" / "build_installer.py").read_text(encoding="utf-8")
+    assert "drafts/build-windows-installer.yml" in src

@@ -2138,26 +2138,25 @@ def test_v190_recording_preview_stream_closes_connection():
 
 
 def test_v190_build_workflow_pins_ffmpeg_and_runs_tests():
-    """빌드 워크플로: ffmpeg 버전 고정 + 빌드 전 pytest.
+    """빌드 워크플로: 빌드 전 pytest + 태그·APP_VERSION 일치 검사 + Action SHA 고정.
 
-    GitHub App에 workflows 권한이 없으면 .github/workflows 를 푸시할 수 없다.
-    그래서 고친 내용을 drafts/build-windows.yml.patch 로 함께 두고, 둘 중
-    하나에 들어 있으면 통과로 본다(사용자가 GitHub에서 붙여 넣으면 끝).
+    v2.4.2: 예전 초안(drafts/build-windows.yml.patch — ffmpeg 를 받아 넣던 버전)은
+    현재 워크플로(ffmpeg 제외 배포)와 무관해져 지웠다. 이제 실제 워크플로를 그대로 검사한다.
     """
+    import re as _re
     root = Path(server.BASE)
     wf = (root / ".github" / "workflows" / "build-windows.yml").read_text(encoding="utf-8")
-    patch = (root / "drafts" / "build-windows.yml.patch").read_text(encoding="utf-8")
-    text = wf if 'FFMPEG_VERSION: "' in wf else patch
-    assert 'FFMPEG_VERSION: "' in text
-    assert "packages/${{ env.FFMPEG_ZIP }}" in text
-    assert "python -m pytest tests/ -q" in text
-    assert "needs: test" in text
-    # 항상 최신을 받는 옛 주소를 새로 넣지 않는다 (XDCAM -top 사고의 통로)
-    added = "\n".join(ln for ln in text.splitlines()
-                      if ln.startswith("+") or not text.startswith("diff "))
-    assert "builds/ffmpeg-release-essentials.zip" not in added
-    if text is patch:
-        assert (root / "drafts" / "build-windows.yml.new").exists()
+    assert "python -m pytest tests/ -q" in wf
+    assert "needs: test" in wf
+    # 항상 최신을 받는 옛 주소를 넣지 않는다 (XDCAM -top 사고의 통로)
+    assert "builds/ffmpeg-release-essentials.zip" not in wf
+    # 태그와 APP_VERSION 이 다르면 빌드를 실패시킨다
+    assert "APP_VERSION" in wf and "일치 확인" in wf
+    assert 'if [ "$TAG" != "$APP" ]' in wf
+    # 서드파티 Action 은 40자 커밋 SHA 로 고정
+    for m in _re.finditer(r"uses:\s*([^\s#]+)", wf):
+        assert _re.match(r"[^@]+@[0-9a-f]{40}$", m.group(1)), m.group(1)
+    assert not (root / "drafts" / "build-windows.yml.patch").exists()
 
 
 def test_v190_ui_compaction_many_rows_and_fixed_right_column():
