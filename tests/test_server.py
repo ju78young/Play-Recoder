@@ -12,7 +12,7 @@ import urllib.request
 from pathlib import Path
 
 from frontend_bundle import frontend_source
-from backend_bundle import backend_source
+from backend_bundle import backend_source, backend_files, module_source
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import server  # noqa: E402
 
@@ -1390,28 +1390,30 @@ def test_v190_start_does_not_hold_lock_while_waiting():
             rec.stop()
         server.shutil.rmtree(folder, ignore_errors=True)
     # 네 클래스(Recorder·Monitor·Stream·Output) 모두 lock 안에서 기다리지 않는다
+    # v2.4.2 #20: Recorder·ProgramOut·MonitorOut 등은 app2/ 로 나뉘었다 → 백엔드 파일 전체를 본다
     import ast as _ast
-    tree = _ast.parse((Path(server.BASE) / "server.py").read_text(encoding="utf-8"))
+    trees = [_ast.parse(p.read_text(encoding="utf-8")) for p in backend_files(server.BASE)]
     checked = 0
-    for node in _ast.walk(tree):
-        if not isinstance(node, _ast.FunctionDef):
-            continue
-        if node.name not in ("start", "_start", "_verify", "_wait_started"):
-            continue
-        checked += 1
-        for sub in _ast.walk(node):
-            if not isinstance(sub, _ast.With):
+    for tree in trees:
+        for node in _ast.walk(tree):
+            if not isinstance(node, _ast.FunctionDef):
                 continue
-            is_lock = any("lock" in _ast.dump(item.context_expr) for item in sub.items)
-            if not is_lock:
+            if node.name not in ("start", "_start", "_verify", "_wait_started"):
                 continue
-            for inner in _ast.walk(sub):
-                if not isinstance(inner, _ast.Call):
+            checked += 1
+            for sub in _ast.walk(node):
+                if not isinstance(sub, _ast.With):
                     continue
-                name = _ast.dump(inner.func)
-                if "sleep" in name or name.endswith("attr='wait'"):
-                    raise AssertionError(
-                        f"{node.name} 안에서 lock을 잡은 채 기다린다: {name[:80]}")
+                is_lock = any("lock" in _ast.dump(item.context_expr) for item in sub.items)
+                if not is_lock:
+                    continue
+                for inner in _ast.walk(sub):
+                    if not isinstance(inner, _ast.Call):
+                        continue
+                    name = _ast.dump(inner.func)
+                    if "sleep" in name or name.endswith("attr='wait'"):
+                        raise AssertionError(
+                            f"{node.name} 안에서 lock을 잡은 채 기다린다: {name[:80]}")
     assert checked >= 4
 
 
@@ -2503,7 +2505,8 @@ def test_v193_dual_program_sdi_output_default_and_simultaneous():
     assert server.DEFAULT_SETTINGS["decklink_ports"][1]["role"] == "rec_in"
     assert server.DEFAULT_SETTINGS["decklink_ports"][2]["role"] == "passthrough_out"
     assert server.DEFAULT_SETTINGS["decklink_ports"][3]["role"] == "none"
-    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    # v2.4.2 #20: ProgramOutputs 는 app2/program_out.py 로 옮겼다.
+    src = module_source(server.BASE, "app2/program_out.py")
     assert "패스스루 출력도 켰습니다" in src
     _program_reset()
     old_settings = server.SETTINGS_FILE
@@ -2714,7 +2717,8 @@ def test_v194_deinterlace_stays_for_progressive_mismatch_and_browser():
     finally:
         server.shutil.rmtree(folder, ignore_errors=True)
     # 1080i SDI를 켜면 브라우저 프로그램 미리보기 필터에도 yadif가 들어간다.
-    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    # v2.4.2 #20: ProgramFeed 는 app2/program_out.py 로 옮겼다.
+    src = module_source(server.BASE, "app2/program_out.py")
     feed = src[src.index("class ProgramFeed:"):src.index("class MonitorOut:")]
     assert "yadif=0:-1:0" in feed
 
@@ -4055,7 +4059,8 @@ def test_v204_goto_keeps_prepared_pvw_and_promotes_it():
 
 def test_v204_mode_switch_returns_without_waiting_for_decoder_stop():
     """모드 전환은 ffmpeg 정지를 기다리지 않고 바로 응답한다 (디코더 정리는 뒤로)."""
-    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    # v2.4.2 #20: ProgramPlayer 는 app2/program_player.py 로 옮겼다.
+    src = module_source(server.BASE, "app2/program_player.py")
     stop = _section(src, "    def stop(self):\n        self._next_cmd_epoch()",
                     "    def standby(self, index=None):")
     assert "background=True" in stop
@@ -4095,7 +4100,8 @@ def test_v205_preview_encoder_prefers_working_gpu_then_cpu(monkeypatch):
 
 def test_v205_mode_switch_invalidates_pending_pvw_before_stop():
     """v2.1: 세대 토큰이 비동기 PVW/프리로드 결과를 폐기한다."""
-    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    # v2.4.2 #20: ProgramPlayer 는 app2/program_player.py 로 옮겼다.
+    src = module_source(server.BASE, "app2/program_player.py")
     assert "def _next_epoch(self):" in src
     assert "epoch != self._epoch" in src
     prog = server.ProgramPlayer()
@@ -4106,7 +4112,8 @@ def test_v205_mode_switch_invalidates_pending_pvw_before_stop():
 
 def test_v205_preview_frame_queue_keeps_latest_frame_policy():
     """미리보기 인코더가 밀릴 때 프레임 큐가 오래된 프레임을 버리고 최신을 유지한다."""
-    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    # v2.4.2 #20: ProgramFeed 는 app2/program_out.py 로 옮겼다.
+    src = module_source(server.BASE, "app2/program_out.py")
     block = _section(src, "    def _feed(self):",
                      "    def _writer(self):")
     # v2.1.2: 영상·소리를 쌍으로 버려 립싱크 유지 (put_paired)
@@ -4375,7 +4382,8 @@ def test_v225_code_cleanup_goto_docstring_and_pair_overflow():
     """goto 독스트링 복원, ProgramOut 중복 초기화 제거, pair_overflow 노출."""
     assert server.ProgramPlayer.goto.__doc__
     assert "지정한 항목" in server.ProgramPlayer.goto.__doc__
-    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    # v2.4.2 #20: ProgramOut 는 app2/program_out.py 로 옮겼다.
+    src = module_source(server.BASE, "app2/program_out.py")
     init = _section(src, "class ProgramOut:", "    def build_cmd(self, device):")
     assert init.count("self.audio_sent = 0") == 1, init
     assert "; self." not in init
@@ -4549,10 +4557,10 @@ def test_v210_lip_sync_drift_and_meter():
     assert server.audio_peak_dbfs(b"\x00\x00\x00\x00" * 1600) == [-60.0, -60.0]
     full = server.audio_peak_dbfs(b"\xff\x7f\x00\x80" * 1600)
     assert full[0] > -0.1 and full[1] > -0.1
-    # v2.4.2 #20: 오디오·영상 헬퍼는 app2/media_args.py 로 옮겼다.
+    # v2.4.2 #20: 오디오·영상 헬퍼는 app2/media_args.py, RawDecoder 는 app2/program_bus.py 로 옮겼다.
     src = backend_source(server.BASE)
     assert "aresample=48000:async=1:first_pts=0" in src
-    assert "aresample={AUDIO_RATE}:async=1:first_pts=0" in src
+    assert "aresample={S.AUDIO_RATE}:async=1:first_pts=0" in src  # AUDIO_RATE 는 S 프록시로 조회
 
 
 def test_v210_single_engine_preview_view_and_cueitem():
@@ -4966,7 +4974,7 @@ def test_v217_hyperdeck_top_tabs_and_manual_buttons():
                   "다음 아이템 스탠바이", "btnNextStandby", "manualhold", "manualadvance",
                   "pendingManualIdx"):
         assert token in html, token
-    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    src = module_source(server.BASE, "app2/program_player.py")  # v2.4.2 #20: ProgramPlayer 이관
     assert "def set_manual_hold" in src and "def manual_advance" in src
 
 
@@ -5347,7 +5355,7 @@ def test_mac_videotoolbox_first_then_libx264(monkeypatch):
     monkeypatch.setattr(server, "detect_gpu", lambda: cpu)
     args, choice = server.h264_encoder_args("auto", "25M", realtime=True)
     assert choice == "cpu" and args[:2] == ["-c:v", "libx264"]
-    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    src = backend_source(server.BASE)   # v2.4.2 #20: 미리보기 인코더 인자는 app2/program_out.py
     assert 'h264_videotoolbox' in src and "recorder_preview" not in src  # 안내용
     assert '"-realtime", "1", "-allow_sw", "1"' in src
 

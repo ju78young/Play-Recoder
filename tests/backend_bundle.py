@@ -15,6 +15,16 @@ def module_source(base, rel):
     return (Path(base) / rel).read_text(encoding="utf-8")
 
 
+def backend_files(base):
+    """백엔드 파이썬 파일 목록(server.py + app2/**/*.py)."""
+    base = Path(base)
+    files = [base / "server.py"]
+    app2 = base / "app2"
+    if app2.is_dir():
+        files += sorted(app2.rglob("*.py"))
+    return files
+
+
 def backend_source(base):
     base = Path(base)
     parts = [(base / "server.py").read_text(encoding="utf-8")]

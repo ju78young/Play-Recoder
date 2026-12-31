@@ -21,6 +21,7 @@ import pytest
 
 import server
 from frontend_bundle import frontend_source
+from backend_bundle import module_source
 
 BASE = Path(server.BASE)
 MODULES = ("switcher-state.js", "preview-ab.js", "audio-meter.js")
@@ -375,7 +376,8 @@ def test_server_take_hold_off_plays_next_clip_immediately():
 
 
 def test_server_take_rule_does_not_depend_on_output_or_excluded_items():
-    src = Path(server.__file__).read_text(encoding="utf-8")
+    # v2.4.2 #20: ProgramPlayer 는 app2/program_player.py 로 옮겼다.
+    src = module_source(server.BASE, "app2/program_player.py")
     take_src = src[src.index("    def take(self):"):src.index("    def _switch_to_pvw(")]
     assert "onair" not in take_src and "PROGRAM_OUT" not in take_src
     # 제외된 next 항목은 전체 홀드 판정에서 빠진다
