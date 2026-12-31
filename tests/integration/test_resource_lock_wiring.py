@@ -643,7 +643,8 @@ def test_os_status_exposes_live_owners_leases_conflicts_and_hyperdeck_registry(m
             req = urllib.request.Request(
                 f"http://127.0.0.1:{port}{path}",
                 data=json.dumps(body).encode("utf-8"),
-                headers={"Content-Type": "application/json"})
+                headers={"Content-Type": "application/json",
+                         "X-Session-Token": server.SESSION_TOKEN})
             try:
                 with urllib.request.urlopen(req, timeout=15) as resp:
                     return resp.status, json.loads(resp.read().decode("utf-8"))

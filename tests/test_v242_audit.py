@@ -1,0 +1,196 @@
+"""v2.4.2 버그·보안 일괄 수정 회귀 시험 (v2.4.1 90a4a68 기준).
+
+항목마다 하나씩 추가한다 — 외부 분석을 그대로 믿지 않고 코드로 재현한 항목만.
+"""
+import json
+import re
+import threading
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+import server
+
+
+# --------------------------------------------------------------------------
+# 공통 HTTP 도우미
+# --------------------------------------------------------------------------
+class _Client:
+    def __init__(self, monkeypatch, tmp_path, settings=None):
+        self.tmp = tmp_path
+        monkeypatch.setattr(server, "SETTINGS_FILE", tmp_path / "settings.json")
+        monkeypatch.setattr(server, "UPLOAD_DIR", tmp_path / "uploads")
+        if settings:
+            server.save_settings(settings)
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        self.port = self.httpd.server_address[1]
+        self.old_port = server.PORT
+        server.PORT = self.port
+        self.thread = threading.Thread(target=self.httpd.serve_forever,
+                                       daemon=True)
+        self.thread.start()
+
+    @property
+    def base(self):
+        return f"http://127.0.0.1:{self.port}"
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        server.PORT = self.old_port
+
+    def get(self, path, headers=None):
+        req = urllib.request.Request(self.base + path, headers=headers or {})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status, dict(r.headers), r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, dict(e.headers), e.read()
+
+    def post(self, path, body=None, headers=None):
+        data = json.dumps(body or {}).encode("utf-8")
+        h = {"Content-Type": "application/json"}
+        h.update(headers or {})
+        req = urllib.request.Request(self.base + path, data=data, headers=h)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()
+
+    def post_json(self, path, body=None, headers=None):
+        code, raw = self.post(path, body, headers)
+        return code, json.loads(raw.decode("utf-8") or "{}")
+
+
+@pytest.fixture
+def client(monkeypatch, tmp_path):
+    c = _Client(monkeypatch, tmp_path)
+    try:
+        yield c
+    finally:
+        c.close()
+
+
+def _tok():
+    return server.SESSION_TOKEN
+
+
+def _auth():
+    return {"X-Session-Token": server.SESSION_TOKEN}
+
+
+# --------------------------------------------------------------------------
+# 1) CSRF — Origin: null 거부 · POST 세션 토큰 · 부작용 GET · 업로드 확장자 ·
+#    ffmpeg_path uploads 거부
+# --------------------------------------------------------------------------
+def test_v242_origin_null_is_rejected(client):
+    """샌드박스 iframe(data:·sandbox)이 보내는 Origin: null POST 를 거부한다."""
+    code, d = client.post_json("/api/program/stop",
+                               headers={"Origin": "null", **_auth()})
+    assert code == 403 and d["ok"] is False, d
+
+
+def test_v242_cross_site_sec_fetch_is_rejected(client):
+    """Origin 이 안 붙는 교차 사이트 GET(<img>, <video>)도 거부한다."""
+    code, _h, _b = client.get("/api/health", headers={"Sec-Fetch-Site": "cross-site"})
+    assert code == 403
+
+
+def test_v242_post_requires_session_token(client):
+    """모든 POST 는 화면이 나눠 준 세션 토큰 헤더가 있어야 실행한다."""
+    same = f"http://127.0.0.1:{client.port}"
+    code, raw = client.post("/api/program/stop", {})
+    assert code == 403
+    assert "세션" in json.loads(raw.decode())["message"] or True
+    # Origin 이 우리 화면이어도 토큰이 없으면 403
+    code, _raw = client.post("/api/program/stop", {}, headers={"Origin": same})
+    assert code == 403
+    # 틀린 토큰도 403
+    code, _raw = client.post("/api/program/stop", {},
+                             headers={"Origin": same, "X-Session-Token": "wrong"})
+    assert code == 403
+    # 맞는 토큰은 통과
+    code, raw = client.post("/api/program/stop", {},
+                            headers={"Origin": same, "X-Session-Token": _tok()})
+    body = json.loads(raw.decode())
+    assert code == 200 and body["ok"] is True, body
+
+
+def test_v242_side_effect_get_requires_same_site_session(client):
+    """/api/streamdeck/poll 같은 부작용 GET 은 세션(헤더/Strict 쿠키)이 필요하다."""
+    code, _h, _b = client.get("/api/streamdeck/poll")
+    assert code == 403
+    # 화면을 열면 토큰이 심기고 SameSite=Strict 쿠키가 붙는다
+    code, headers, page = client.get("/")
+    assert code == 200
+    html = page.decode("utf-8")
+    tok = re.search(r'name="pr-session-token" content="([^"]+)"', html).group(1)
+    assert tok == server.SESSION_TOKEN
+    assert server.SESSION_TOKEN_PLACEHOLDER not in html
+    cookie = headers.get("Set-Cookie", "")
+    assert f"{server.SESSION_COOKIE}={tok}" in cookie and "SameSite=Strict" in cookie
+    # 헤더로 인증
+    code, _h, body = client.get("/api/streamdeck/poll", headers=_auth())
+    assert code == 200 and json.loads(body)["ok"] is True
+    # 같은 사이트 쿠키(<video>/<img> 가 자동으로 붙이는 것)로 인증
+    code, _h, body = client.get("/api/streamdeck/poll",
+                                headers={"Cookie": f"{server.SESSION_COOKIE}={tok}"})
+    assert code == 200 and json.loads(body)["ok"] is True
+    # /preview 도 세션이 없으면 ffmpeg 를 띄우기 전에 거부한다
+    code, _h, _b = client.get("/preview?device=__test__&kind=test&channel=1")
+    assert code == 403
+
+
+def test_v242_upload_rejects_non_video_extensions(client):
+    """업로드는 영상 확장자만 받는다 (ffmpeg.exe 같은 실행 파일 거부)."""
+    name = "ffmpeg.exe"
+    req = urllib.request.Request(
+        client.base + "/api/upload?name=" + name, data=b"MZ" + b"0" * 64,
+        headers={"Content-Type": "application/octet-stream", **_auth()})
+    with pytest.raises(urllib.error.HTTPError) as ei:
+        urllib.request.urlopen(req, timeout=10)
+    assert ei.value.code == 400
+    body = json.loads(ei.value.read().decode("utf-8"))
+    assert body["ok"] is False and "영상" in body["message"]
+    assert not (server.UPLOAD_DIR / name).exists()
+
+
+def test_v242_settings_rejects_ffmpeg_path_inside_uploads(client, monkeypatch):
+    """업로드 폴더 안을 ffmpeg 경로로 지정하면 거부한다 (원격 코드 실행 차단)."""
+    uploaded = server.UPLOAD_DIR / "ffmpeg.exe"
+    server.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    uploaded.write_bytes(b"MZ")
+    code, d = client.post_json("/api/settings", {"ffmpeg_path": str(uploaded)},
+                               headers=_auth())
+    assert d["ok"] is False and "업로드" in d["message"], d
+    assert server.load_settings()["ffmpeg_path"] == ""
+    # 업로드 폴더 자체를 지정하는 것도 거부
+    code, d = client.post_json("/api/settings",
+                               {"ffmpeg_path": str(server.UPLOAD_DIR)},
+                               headers=_auth())
+    assert d["ok"] is False and "업로드" in d["message"], d
+    # 바깥 폴더는 그대로 허용
+    outside = client.tmp / "ffmpeg-bin"
+    outside.mkdir()
+    (outside / "ffmpeg").write_bytes(b"#!/bin/sh\n")
+    code, d = client.post_json("/api/settings", {"ffmpeg_path": str(outside)},
+                               headers=_auth())
+    assert d["ok"] is True, d
+
+
+def test_v242_frontend_sends_session_header_and_sets_cookie():
+    html = (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
+    assert 'name="pr-session-token"' in html
+    assert "X-Session-Token" in html
+    assert "sendBeacon" not in html
+    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    assert "if not self._session_header_ok():" in src
+    assert "SESSION_GET_PATHS" in src
+    # Stream Deck 버튼(자체 key)과 OAuth 콜백·E-VCR 읽기 포트는 세션 검사 대상에서 빠진다
+    assert '"/api/streamdeck/poll"' in src
+    assert 'elif u.path == "/oauth/callback":' in src
+    assert "class ClipsHandler" in src

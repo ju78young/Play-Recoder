@@ -270,6 +270,7 @@ def test_v228_program_status_and_os_status_http_compatibility():
         req = urllib.request.Request(
             f"http://127.0.0.1:{port}/api/program/stop", data=b"{}",
             headers={"Content-Type": "application/json",
+                     "X-Session-Token": server.SESSION_TOKEN,
                      "Origin": f"http://127.0.0.1:{port}"})
         with urllib.request.urlopen(req, timeout=5) as r:
             assert r.status == 200

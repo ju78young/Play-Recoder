@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="pr-session-token" content="__PR_SESSION_TOKEN__">
 <link rel="icon" type="image/png" href="/icon.png">
 <link rel="shortcut icon" href="/favicon.ico">
 <link rel="apple-touch-icon" href="/icon.png">
@@ -2539,6 +2540,30 @@
 <script src="/static/js/preview-ab.js"></script>
 <script>
 const $ = id => document.getElementById(id);
+/* v2.4.2: CSRF 방지 — 서버가 이 화면에만 심어 준 세션 토큰(meta)을
+   모든 fetch 에 X-Session-Token 헤더로 붙인다. 외부 웹페이지는 이 값을
+   읽을 수 없으므로 조작 API(POST)를 부를 수 없다. */
+const PR_SESSION_TOKEN = (document.querySelector('meta[name="pr-session-token"]') || {}).content || "";
+(function(){
+  if (!window.fetch || window.__prSessionFetchWrapped) return;
+  const origFetch = window.fetch.bind(window);
+  window.fetch = function(input, init){
+    try {
+      const url = (typeof input === "string") ? input : ((input && input.url) || "");
+      const sameOrigin = !/^[a-z][a-z0-9+.-]*:\/\//i.test(url)
+        || url.startsWith(location.origin);
+      if (sameOrigin && PR_SESSION_TOKEN) {
+        const opts = Object.assign({}, init || {});
+        const h = new Headers(opts.headers || (input && input.headers) || {});
+        h.set("X-Session-Token", PR_SESSION_TOKEN);
+        opts.headers = h;
+        return origFetch(input, opts);
+      }
+    } catch(e) {}
+    return origFetch(input, init);
+  };
+  window.__prSessionFetchWrapped = true;
+})();
 /* v1.8.4: 어떤 모니터에서도 스크린샷과 같은 배치로 보이게,
    1600×900 화면을 기준으로 잡고 창 크기에 맞춰 화면 전체를 비율만 바꾼다.
    (2560×1440이면 1.6배, 1920×1080이면 1.2배 — 위치·비율은 그대로, 크기만 커진다)
@@ -2631,9 +2656,11 @@ setInterval(() => {
 addEventListener("focus", () => { if (!uiWindowLocked) claimUiWindow(false); });
 addEventListener("pagehide", () => {
   try {
-    navigator.sendBeacon("/api/ui/release",
-      new Blob([JSON.stringify({client: uiClientId})],
-               {type: "application/json"}));
+    /* 예전 비콘 방식은 헤더를 못 붙인다 → 세션 토큰을 붙이는 fetch(keepalive) */
+    fetch("/api/ui/release", {method:"POST", keepalive:true,
+      headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({client: uiClientId})})
+      .catch(() => {});
   } catch(e) {}
 });
 function setPreviewMuted(on){

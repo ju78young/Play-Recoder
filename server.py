@@ -169,6 +169,26 @@ def is_installed_build(base=None, platform=None, frozen=None):
         return False
 VIDEO_EXTS = {".mxf", ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".wmv", ".mpg", ".mpeg"}
 PORT = int(os.environ.get("PLAYLIST_PORT", "8090"))
+# v2.4.2: 화면 세션 토큰 — 실행마다 새로 만든다. 서버가 내려 주는 화면(/)에만
+# 심고, 모든 POST 와 부작용 있는 GET 은 이 토큰(헤더 X-Session-Token 또는
+# 같은 사이트 전용 쿠키)이 있어야 실행한다. 외부 웹페이지는 이 값을 읽을 수 없다.
+SESSION_TOKEN = secrets.token_urlsafe(32)
+SESSION_COOKIE = "pr_session"
+SESSION_TOKEN_PLACEHOLDER = "__PR_SESSION_TOKEN__"
+# 헤더를 못 붙이는 <video>/<img> 로도 부르지만 부작용이 있는 GET 경로
+SESSION_GET_PATHS = ("/preview", "/stream", "/api/streamdeck/poll",
+                     "/api/program/preview", "/api/program/preview/info",
+                     "/api/program/still")
+
+
+def _path_inside_uploads(path):
+    """경로가 업로드 폴더(UPLOAD_DIR) 안을 가리키는지 (심볼릭 링크 포함)."""
+    try:
+        target = Path(str(path)).expanduser().resolve()
+        uploads = Path(UPLOAD_DIR).expanduser().resolve()
+        return target == uploads or uploads in target.parents
+    except (OSError, RuntimeError, ValueError):
+        return False
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
 APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.4.1")
 UPDATE_API_URL = os.environ.get(
@@ -8288,14 +8308,21 @@ class Handler(BaseHTTPRequestHandler):
         녹화를 멈출 수 있다(CSRF). Host(도메인 고정 공격)와 Origin(교차 사이트)을
         본다. OAuth 콜백(/oauth/callback)은 브라우저 주소 이동(GET)이라
         Origin이 없고 Host는 127.0.0.1 이므로 그대로 통과한다.
+
+        v2.4.2: Origin: null(샌드박스 iframe·data: URL 등)은 거부한다.
+        Origin 이 붙지 않는 교차 사이트 GET(<img>, <video>, <script>)은
+        Sec-Fetch-Site 로 막는다 (cross-site / same-site 거부).
         """
         allowed = {f"127.0.0.1:{PORT}", f"localhost:{PORT}", f"[::1]:{PORT}"}
         host = (self.headers.get("Host") or "").strip().lower()
         if host and host not in allowed:
             return False
+        site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if site and site not in ("same-origin", "none"):
+            return False
         origin = (self.headers.get("Origin") or "").strip().lower()
-        if origin and origin != "null":
-            if origin not in {f"http://{h}" for h in allowed}:
+        if origin:
+            if origin == "null" or origin not in {f"http://{h}" for h in allowed}:
                 return False
         return True
 
@@ -8303,6 +8330,31 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"ok": False,
                     "message": "이 프로그램 화면(http://127.0.0.1:"
                                f"{PORT})에서만 조작할 수 있습니다."}, 403)
+
+    def _cookie_session_token(self):
+        raw = self.headers.get("Cookie") or ""
+        for part in raw.split(";"):
+            k, sep, v = part.strip().partition("=")
+            if sep and k == SESSION_COOKIE:
+                return v.strip()
+        return ""
+
+    def _session_header_ok(self):
+        """POST 용: 화면이 보낸 X-Session-Token 헤더가 이 실행의 토큰인지."""
+        tok = (self.headers.get("X-Session-Token") or "").strip()
+        return bool(tok) and secrets.compare_digest(tok, SESSION_TOKEN)
+
+    def _session_ok(self):
+        """부작용 있는 GET 용: 헤더 또는 SameSite=Strict 쿠키의 세션 토큰."""
+        if self._session_header_ok():
+            return True
+        tok = self._cookie_session_token()
+        return bool(tok) and secrets.compare_digest(tok, SESSION_TOKEN)
+
+    def _reject_session(self):
+        self._json({"ok": False,
+                    "message": "화면 세션이 맞지 않습니다. 화면을 새로고침한 뒤 다시 시도해 주세요."},
+                   403)
 
     def _body_json(self):
         n = int(self.headers.get("Content-Length") or 0)
@@ -8333,11 +8385,22 @@ class Handler(BaseHTTPRequestHandler):
             return
         u = urllib.parse.urlparse(self.path)
         q = urllib.parse.parse_qs(u.query)
+        # 부작용 있는 GET(미리보기 ffmpeg 시작·스트림 소비·인코더 시작)은
+        # 화면 세션(헤더 또는 SameSite=Strict 쿠키)이 있어야 한다.
+        # OAuth 콜백·Stream Deck(자체 key)·E-VCR 읽기 포트는 여기 해당 없다.
+        if u.path in SESSION_GET_PATHS and not self._session_ok():
+            self._reject_session()
+            return
         if u.path in ("/", "/index.html"):
-            data = (STATIC / "index.html").read_bytes()
+            data = (STATIC / "index.html").read_bytes().replace(
+                SESSION_TOKEN_PLACEHOLDER.encode(), SESSION_TOKEN.encode())
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
+            # 같은 사이트 전용(Strict) 쿠키 — 교차 사이트 <img>/<video> 요청에는
+            # 붙지 않는다. /preview 처럼 헤더를 못 붙이는 GET 의 세션 증표다.
+            self.send_header("Set-Cookie",
+                             f"{SESSION_COOKIE}={SESSION_TOKEN}; Path=/; SameSite=Strict")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -8850,6 +8913,9 @@ class Handler(BaseHTTPRequestHandler):
         if not self._origin_ok():
             self._reject_origin()
             return
+        if not self._session_header_ok():
+            self._reject_session()
+            return
         u = urllib.parse.urlparse(self.path)
         if u.path == "/api/ui/claim":
             d = self._body_json()
@@ -9045,6 +9111,15 @@ class Handler(BaseHTTPRequestHandler):
                 if path and not Path(path).expanduser().exists():
                     self._json({"ok": False,
                                 "message": f"ffmpeg 경로를 찾을 수 없습니다: {path}",
+                                **load_settings()})
+                    return
+                if path and _path_inside_uploads(path):
+                    # 업로드 폴더에 올린 임의 파일을 ffmpeg 로 지정하면 원격 코드
+                    # 실행 통로가 된다 → 업로드 폴더 안은 ffmpeg 경로로 거부한다.
+                    self._json({"ok": False,
+                                "message": "업로드 폴더 안의 파일은 ffmpeg 경로로 "
+                                           "지정할 수 없습니다. 별도 폴더의 ffmpeg를 "
+                                           "골라 주세요.",
                                 **load_settings()})
                     return
                 old_path = str(load_settings().get("ffmpeg_path") or "")
@@ -9326,6 +9401,13 @@ class Handler(BaseHTTPRequestHandler):
             # (목록에 이미 들어간 같은 이름 파일이 바뀌면 안 된다).
             q = urllib.parse.parse_qs(u.query)
             name = Path(q.get("name", ["upload.mp4"])[0]).name
+            if Path(name).suffix.lower() not in VIDEO_EXTS:
+                # 영상만 받는다 (예전에는 ffmpeg.exe 같은 실행 파일도 올라가
+                # ffmpeg_path 로 지정되면 원격 코드 실행이 됐다).
+                self._json({"ok": False,
+                            "message": "영상 파일만 올릴 수 있습니다 "
+                                       "(" + ", ".join(sorted(VIDEO_EXTS)) + ")"}, 400)
+                return
             UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
             dest = UPLOAD_DIR / name
             stem, suffix = Path(name).stem, Path(name).suffix

@@ -2,6 +2,7 @@
 import json
 import os
 import queue
+import re
 import subprocess
 import sys
 import tempfile
@@ -2059,10 +2060,14 @@ def test_v190_local_api_rejects_foreign_origin():
                 break
             except Exception:
                 time.sleep(0.2)
-        # 1) 정상(같은 Origin) → 통과
+        # v2.4.2: 화면(/)에 심어 준 세션 토큰 — POST 에는 이 토큰 헤더가 있어야 한다
+        page = urllib.request.urlopen("http://127.0.0.1:8096/", timeout=5).read().decode("utf-8")
+        tok = re.search(r'name="pr-session-token" content="([^"]+)"', page).group(1)
+        # 1) 정상(같은 Origin + 세션 토큰) → 통과
         req = urllib.request.Request(
             "http://127.0.0.1:8096/api/program/stop", data=b"{}",
             headers={"Content-Type": "application/json",
+                     "X-Session-Token": tok,
                      "Origin": "http://127.0.0.1:8096"})
         urllib.request.urlopen(req, timeout=5).read()
         # 2) 외부 Origin → 403
