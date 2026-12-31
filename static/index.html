@@ -8,7 +8,7 @@
 <link rel="shortcut icon" href="/favicon.ico">
 <link rel="apple-touch-icon" href="/icon.png">
 <title>플레이리스트 플레이어 · VCR</title>
-<!-- v2.4.1: 표시 버전은 /api/update/status 의 current(서버 APP_VERSION)를 쓴다. 화면 규칙은 v2.4.0 그대로, v2.4.1 은 서버 자원 잠금·장치 레지스트리. -->
+<!-- v2.4.2: 표시 버전은 /api/update/status 의 current(서버 APP_VERSION)를 쓴다. 화면 규칙은 v2.4.0 그대로, v2.4.2 는 보안·안정성 일괄 수정(CSRF 세션 토큰 · 리먹스 원본 보존 · 송출/업로드 보호)과 server.py → app2/ 구조 분리. -->
 <style>
   * { box-sizing: border-box; }
   /* v1.8.4: 1600×900을 기준 화면으로 잡고 화면 크기에 맞춰 통째로 비율만 키우거나 줄인다.

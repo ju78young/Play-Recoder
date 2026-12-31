@@ -7,6 +7,16 @@ VCR 개념의 동영상 플레이리스트 플레이어 + 덱링크 녹화 프�
 
 ## 기능
 
+### v2.4.2 — 보안·안정성 일괄 수정 및 server.py 구조 분리
+- **보안(CSRF 차단 · 세션 토큰)**: 외부 웹페이지가 로컬 API를 호출하지 못하도록 실행마다 새 세션 토큰(`/` 화면의 `meta[name=pr-session-token]`)을 심고, 모든 POST 에 `X-Session-Token` 헤더를 요구합니다. `Origin: null`·cross-site 요청을 거부하고, `/preview`·`/stream`·패스스루·`/api/program/preview` 등 부작용 있는 GET 도 헤더 또는 `SameSite=Strict` 쿠키의 세션 토큰을 요구합니다(구글 OAuth 콜백·Stream Deck 키·E-VCR 포트는 유지). 업로드는 영상 확장자만, `ffmpeg_path` 설정은 업로드 폴더 안을 거부합니다.
+- **녹화·리먹스 원본 보존**: MKV→MP4 리먹스는 ffmpeg 종료 코드 0 · 타임아웃 없음 · ffprobe 길이 일치(±max(1초, 2%))를 모두 통과할 때만 MP4 로 교체하고, 실패하면 잘린 MP4 만 지우고 원본 `.part.mkv` 를 그대로 남겨 알림을 띄웁니다. 녹화 시작 파일 이름이 겹칠 때 무한 루프에 빠지던 문제(`.part.mkv` 까지 함께 검사)도 고쳤습니다.
+- **송출·업로드 보호**: 송출 중인 항목을 목록에서 삭제해도 다음 전환(TAKE·다음·정지)까지 현재 클립을 그대로 송출해 PGM 이 멈추지 않습니다. 대화상자·업데이트 바·UI 잠금 안에서 Space/Enter 가 송출을 조작하지 않습니다. 업로드는 임시 파일에 받아 받은 바이트가 `Content-Length` 와 같을 때만 확정하고(없으면 411, 어긋나면 400), 동시 같은 이름 업로드는 `x.mp4` / `x (2).mp4` 로 분리합니다. 녹화 입력 미리보기는 `rec_in` 자원을 미리보기 우선순위로 잡고, 녹화 시작이 그것을 인계받습니다.
+- **종료·업데이트·설정 안정성**: 녹화·저장(fMP4 마무리) 중에는 종료·업데이트를 막거나 마무리 뒤까지 기다립니다. 설정 저장은 단일 잠금 + 임시 파일 `os.replace` 로 경합을 막고, ffmpeg 경로 변경은 저장 성공 뒤에 적용합니다. 업데이터는 SHA-256(매니페스트 또는 GitHub 자산 digest) 없으면 설치를 거부하고, 소스/Linux 업데이터 스크립트는 복사 실패를 `fail` 로 기록합니다. `EventBus.publish` 타임스탬프를 잠금 안에서 부여합니다. XDCAM 백업은 디스크별 폴더(`disc_<키>`)로 분리합니다. Stream Deck 은 2초 넘게 밀린 명령을 버리고 활성 화면이 없으면 거부합니다. 업로드 작업 목록 등 innerHTML 자리의 이스케이프 누락을 보완하고 죽은 `#recList` 코드를 삭제했습니다.
+- **워크플로 강화**: 서드파티 GitHub Actions 를 커밋 SHA 로 고정하고, `v*` 태그와 `server.py` `APP_VERSION` 이 다르면 Windows·macOS 빌드를 실패시킵니다. macOS 빌드가 내려받는 ffmpeg·ffprobe 정적 빌드의 SHA-256 을 고정값과 대조하고, 중첩된 중복 워크플로 파일을 정리했습니다.
+- **`app/` 스텁 12개 정리 (#19)**: import 되지 않던 빈 스텁 모듈 12개와 빈 패키지 6개를 삭제했습니다. Broadcast OS 엔진(`app/playback`·`app/media`·`app/preview`·`app/output`·`app/core`)은 그대로 보존하고 관찰·시험 전용(실송출 경로 아님)으로 문서에 표기했습니다.
+- **`server.py` → `app2/` 구조 분리 (#20)**: 13,729줄 한 파일을 실행 진입점·공유 상태·파사드 `server.py`(2,329줄, 약 83% 분리)와 `app2/` 18개 모듈(`updater`·`recorder`·`program_bus`·`program_player`·`program_out`·`runtime`·`hyperdeck`·`xdcam`·`streaming`·`routes/*` 등)로 나눴습니다. 동작은 그대로이며 `server.X` 공개 이름·2×2 상태 머신·무블랙·립싱크가 유지되고, Windows·macOS PyInstaller 번들이 `app2` 전체를 포함합니다.
+- 유지: v2.4.1 실장비 자원 잠금·HyperDeck 장치 레지스트리·포트 역할 단일 원천은 변경 없습니다.
+
 ### v2.4.1 — 실장비 자원 잠금 실경로 연결 · HyperDeck 장치 레지스트리 · 포트 역할 단일 원천
 - **실장비 자원 잠금(HardwareLockManager)을 실제 송출·재생·녹화 경로에 연결**: `app/core/hardware_lock.py` 의 `HardwareLockManager`(배타 잠금 · 임대 lease TTL · 우선순위 보호 · `lease_id` 토큰 해제)를 `BroadcastApplication` 과 `server.py` 의 PGM/PVW/패스스루/모니터 출력, HyperDeck 재생·녹화 경로가 함께 씁니다. 하나의 실장비(입력·출력 포트)에는 하나의 소유자만 있고, 다른 소유자가 쓰는 중이면 fail-closed(`RESOURCE_LOCKED`)로 열지 않습니다. 정지·오류 정리 때는 잡아 둔 잠금만 토큰으로 풀어 데드락·남의 잠금 해제를 막습니다.
 - **HyperDeck 장치 레지스트리**: `DeviceManager.register_device` 로 HyperDeck(TCP 9993)을 DeckLink 와 같은 통합 장치 레지스트리에 등록하고, 레지스트리 항목에 현재 소유자·임대 상태를 함께 표시합니다. `GET /api/os/status` 응답에 `locks`(자원 잠금 스냅샷)와 `device_registry` 가 추가됩니다.
