@@ -3,6 +3,7 @@
 항목마다 하나씩 추가한다 — 외부 분석을 그대로 믿지 않고 코드로 재현한 항목만.
 """
 import json
+import os
 import re
 import threading
 import urllib.error
@@ -850,3 +851,61 @@ def test_v242_settings_calls_refresh_ffmpeg_after_save(client, monkeypatch):
     code, d = client.post_json("/api/settings", {"ffmpeg_path": str(outside)},
                                headers=_auth())
     assert d["ok"] is True and len(calls) == 1
+
+
+# --------------------------------------------------------------------------
+# 12) save_settings — 잠금 하나로 읽기·병합·쓰기 + 임시 파일 os.replace
+# --------------------------------------------------------------------------
+def test_v242_save_settings_concurrent_writes_keep_every_key(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "SETTINGS_FILE", tmp_path / "settings.json")
+    server.save_settings({"gpu": "cpu"})
+    errors = []
+    barrier = threading.Barrier(8)
+
+    def go(n):
+        try:
+            barrier.wait(5)
+            for i in range(15):
+                server.save_settings({f"x_test_key_{n}": i})
+        except Exception as e:      # pragma: no cover
+            errors.append(e)
+
+    ts = [threading.Thread(target=go, args=(n,)) for n in range(8)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(30)
+    assert not errors, errors
+    disk = json.loads(server.SETTINGS_FILE.read_text(encoding="utf-8"))
+    for n in range(8):
+        assert disk.get(f"x_test_key_{n}") == 14, (n, disk.get(f"x_test_key_{n}"))
+    assert disk["gpu"] == "cpu"
+    assert not list(tmp_path.glob("settings.json.tmp*")), "임시 파일이 남았다"
+
+
+def test_v242_save_settings_uses_temp_and_os_replace(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "SETTINGS_FILE", tmp_path / "settings.json")
+    server.save_settings({"gpu": "cpu"})
+    before = server.SETTINGS_FILE.read_text(encoding="utf-8")
+    seen = []
+    real_replace = os.replace
+
+    def spy_replace(src, dst):
+        seen.append((str(src), str(dst)))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(server.os, "replace", spy_replace)
+    server.save_settings({"gpu": "nvenc"})
+    assert len(seen) == 1
+    src, dst = seen[0]
+    assert dst == str(server.SETTINGS_FILE) and src != dst
+    assert ".tmp" in os.path.basename(src)
+    assert server.load_settings()["gpu"] == "nvenc"
+    # 바꿔치기가 실패하면 원본을 그대로 두고 임시 파일을 지운다
+    monkeypatch.setattr(server.os, "replace",
+                        lambda src, dst: (_ for _ in ()).throw(OSError("boom")))
+    before = server.SETTINGS_FILE.read_text(encoding="utf-8")
+    with pytest.raises(OSError):
+        server.save_settings({"gpu": "cpu"})
+    assert server.SETTINGS_FILE.read_text(encoding="utf-8") == before
+    assert not list(tmp_path.glob("settings.json.tmp*")), "실패한 임시 파일이 남았다"

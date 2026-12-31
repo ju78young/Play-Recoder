@@ -10851,15 +10851,33 @@ def load_settings():
     return merged
 
 
+# v2.4.2: 설정 파일 읽기·병합·쓰기를 한 잠금 안에서 — 동시에 저장해도 서로의
+# 변경을 덮어쓰지 않는다. 쓰기는 임시 파일 + os.replace 로 원자적으로 바꾼다.
+_SETTINGS_IO_LOCK = threading.RLock()
+
+
 def save_settings(s):
     global _LIVE_AUDIO_DELAY_MS
     s = dict(s or {})
     if "audio_delay_ms" in s:
         s["audio_delay_ms"] = clamp_audio_delay_ms(s["audio_delay_ms"])
-    merged = _sync_port_legacy({**load_settings(), **s})
-    SETTINGS_FILE.write_text(json.dumps(merged, ensure_ascii=False, indent=2),
-                             encoding="utf-8")
-    _LIVE_AUDIO_DELAY_MS = clamp_audio_delay_ms(merged.get("audio_delay_ms", 0))
+    with _SETTINGS_IO_LOCK:
+        merged = _sync_port_legacy({**load_settings(), **s})
+        data = json.dumps(merged, ensure_ascii=False, indent=2)
+        target = Path(SETTINGS_FILE)
+        tmp = target.with_name(
+            target.name + f".tmp{os.getpid()}_{threading.get_ident()}")
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(data, encoding="utf-8")
+            os.replace(tmp, target)
+        finally:
+            try:
+                if tmp.exists():
+                    tmp.unlink()
+            except OSError:
+                pass
+        _LIVE_AUDIO_DELAY_MS = clamp_audio_delay_ms(merged.get("audio_delay_ms", 0))
     return merged
 
 
