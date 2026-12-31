@@ -12138,18 +12138,37 @@ class XdcamManager:
                          args=(dest_dir, job), daemon=True).start()
         return True, f"XDCAM 디스크 전체를 {dest_dir}에 백업합니다.", dict(job)
 
+    @staticmethod
+    def _disc_key(clips):
+        """디스크 식별자 — 디스크 안 클립 이름·크기 목록의 해시 (12자리).
+
+        XDCAM FTP 는 디스크 번호를 주지 않으므로 클립 묶음으로 구분한다.
+        다른 디스크에 같은 이름 클립이 있어도 각자 다른 폴더로 백업돼
+        덮어쓰거나 같은 크기라고 건너뛰는 일이 없다. 같은 디스크를 다시
+        백업하면 같은 폴더에 이어받는다(이미 받은 같은 크기 파일은 건너뜀).
+        """
+        h = hashlib.sha256()
+        for c in sorted(clips, key=lambda x: str(x.get("name", ""))):
+            h.update(f"{c.get('name', '')}:{int(c.get('size') or 0)}\n"
+                     .encode("utf-8"))
+        return h.hexdigest()[:12]
+
     def _backup_worker(self, dest_dir, job):
-        """디스크 클립 전체를 폴더로 복사. 같은 크기 파일은 건너뛴다."""
+        """디스크 클립 전체를 디스크별 폴더(dest_dir/disc_<키>)로 복사한다."""
+        disc_dir = None
         try:
             dest_dir.mkdir(parents=True, exist_ok=True)
             ftp = self._ftp()
             try:
                 clips = self._list_clips(ftp)
+                # v2.4.2: 디스크별 폴더 — 다른 디스크의 같은 이름 클립을 덮지 않는다
+                disc_dir = Path(dest_dir) / ("disc_" + self._disc_key(clips))
+                disc_dir.mkdir(parents=True, exist_ok=True)
                 total = sum(c["size"] for c in clips) or 1
                 need_bytes = sum(
                     c["size"] for c in clips
-                    if not ((dest_dir / c["name"]).exists() and c["size"]
-                            and (dest_dir / c["name"]).stat().st_size
+                    if not ((disc_dir / c["name"]).exists() and c["size"]
+                            and (disc_dir / c["name"]).stat().st_size
                             == c["size"]))
                 space_err = self._check_space(dest_dir, need_bytes)
                 if space_err:
@@ -12157,7 +12176,7 @@ class XdcamManager:
                 done_bytes = [0]
                 copied = skipped = 0
                 for i, clip in enumerate(clips, 1):
-                    dest = dest_dir / clip["name"]
+                    dest = disc_dir / clip["name"]
                     if dest.exists() and clip["size"] and \
                             dest.stat().st_size == clip["size"]:
                         skipped += 1
@@ -12180,11 +12199,13 @@ class XdcamManager:
                 self._close(ftp)
             self._update_job(
                 job, phase=f"백업 완료 · 복사 {copied}개 · 건너뜀 {skipped}개",
-                progress=100, state="완료", result=str(dest_dir))
+                progress=100, state="완료", result=str(disc_dir))
         except Exception as e:
-            # 실패하면 남은 .part_* 임시 파일을 지운다
+            # 실패하면 남은 .part_* 임시 파일을 지운다 (디스크 폴더 포함)
             try:
-                for part in Path(dest_dir).glob(".part_*"):
+                base = disc_dir if disc_dir is not None else Path(dest_dir)
+                for part in list(base.glob(".part_*")) + \
+                        list(Path(dest_dir).glob(".part_*")):
                     try:
                         part.unlink()
                     except OSError:

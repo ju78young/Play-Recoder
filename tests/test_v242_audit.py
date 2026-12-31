@@ -558,3 +558,53 @@ def test_v242_quit_reports_recording_and_saving_and_waits(monkeypatch, tmp_path)
         assert calls == ["shutdown"] * 3
     finally:
         c.close()
+
+
+# --------------------------------------------------------------------------
+# 7) XDCAM 백업 — 디스크별 폴더 (다른 디스크 같은 이름 덮어쓰기·크기 같음 건너뛰기 방지)
+# --------------------------------------------------------------------------
+def _xdcam_mgr(data):
+    class FakeFTP:
+        def cwd(self, path):
+            return "250 ok"
+        def mlsd(self):
+            return [(n, {"type": "file", "size": str(len(v))})
+                    for n, v in data.items()]
+        def retrbinary(self, cmd, cb, blocksize=0):
+            cb(data[Path(cmd.split()[-1]).name])
+        def quit(self): pass
+        def close(self): pass
+    mgr = server.XdcamManager()
+    mgr.connected = True
+    mgr.ip = "127.0.0.1"
+    mgr._ftp = lambda: FakeFTP()
+    return mgr
+
+
+def test_v242_xdcam_backup_separates_discs_with_same_clip_names(tmp_path, monkeypatch):
+    # 용량 검사는 별도 시험(test_v225)이 본다 — 여기서는 이름·디스크 분리만 본다
+    monkeypatch.setattr(server.XdcamManager, "_check_space",
+                        staticmethod(lambda *a, **k: ""))
+    backup = tmp_path / "backup"
+    # 디스크 A
+    data = {"C0001.MXF": b"AAAA", "C0002.MXF": b"BBBBBB"}
+    mgr = _xdcam_mgr(data)
+    job = mgr._new_job("backup", "디스크 전체 백업")
+    mgr._backup_worker(backup, job)
+    assert job["state"] == "완료"
+    # 디스크 B: 같은 이름 C0001.MXF 이고 크기도 같지만 내용이 다르다
+    data2 = {"C0001.MXF": b"ZZZZ"}
+    mgr2 = _xdcam_mgr(data2)
+    job2 = mgr2._new_job("backup", "디스크 전체 백업")
+    mgr2._backup_worker(backup, job2)
+    assert job2["state"] == "완료" and "복사 1개" in job2["phase"], job2
+    dirs = sorted(p for p in backup.iterdir() if p.is_dir())
+    assert len(dirs) == 2, dirs
+    contents = sorted((d / "C0001.MXF").read_bytes() for d in dirs)
+    assert contents == [b"AAAA", b"ZZZZ"], contents
+    # 같은 디스크(A)를 다시 백업하면 같은 폴더에 이어받아 건너뛴다
+    job3 = mgr._new_job("backup", "디스크 전체 백업")
+    mgr._backup_worker(backup, job3)
+    assert "건너뜀 2개" in job3["phase"] and "복사 0개" in job3["phase"], job3
+    assert len([p for p in backup.iterdir() if p.is_dir()]) == 2
+    assert not list(backup.rglob(".part_*"))

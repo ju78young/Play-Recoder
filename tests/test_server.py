@@ -4714,16 +4714,35 @@ def test_v214_xdcam_tab_fetch_and_backup():
         assert job["state"] == "완료", job
         assert (dest / "C0001.MXF").read_bytes() == b"OLD"
         assert (dest / "C0001 (2).MXF").read_bytes() == b"AAAA"
-        # 백업: 같은 크기 파일은 건너뛰고 나머지만 복사
+        # 백업: 디스크별 폴더(disc_<키>)에 복사하고, 같은 디스크를 다시 백업하면 같은 크기는 건너뛴다
         backup = Path(folder) / "backup"
         backup.mkdir()
-        (backup / "C0001.MXF").write_bytes(b"AAAA")
+        (backup / "C0001.MXF").write_bytes(b"OLDDISC")   # 옛 백업 폴더의 같은 이름 파일은 보존
         job = mgr._new_job("backup", "디스크 전체 백업")
         mgr._backup_worker(backup, job)
         assert job["state"] == "완료", job
-        assert "복사 1개" in job["phase"] and "건너뜀 1개" in job["phase"]
-        assert (backup / "C0002.MXF").read_bytes() == b"BBBBBB"
-        assert not [p for p in backup.iterdir() if p.name.startswith(".part_")]
+        assert "복사 2개" in job["phase"] and "건너뜀 0개" in job["phase"]
+        disc_dirs = [p for p in backup.iterdir()
+                     if p.is_dir() and p.name.startswith("disc_")]
+        assert len(disc_dirs) == 1, disc_dirs
+        disc = disc_dirs[0]
+        assert (disc / "C0001.MXF").read_bytes() == b"AAAA"
+        assert (disc / "C0002.MXF").read_bytes() == b"BBBBBB"
+        assert (backup / "C0001.MXF").read_bytes() == b"OLDDISC"
+        assert not [p for p in backup.rglob(".part_*")]
+        # 같은 디스크를 다시 백업하면 같은 폴더에 이어받아 건너뛴다
+        job_re = mgr._new_job("backup", "디스크 전체 백업")
+        mgr._backup_worker(backup, job_re)
+        assert job_re["state"] == "완료" and "건너뜀 2개" in job_re["phase"], job_re
+        assert len([p for p in backup.iterdir() if p.is_dir()]) == 1
+        # 다른 디스크(같은 이름·다른 내용)는 다른 폴더에 따로 보관 — 덮어쓰거나 건너뛰지 않는다
+        data.clear()
+        data.update({"C0001.MXF": b"NEWDISC!!"})
+        job2 = mgr._new_job("backup", "디스크 전체 백업")
+        mgr._backup_worker(backup, job2)
+        assert job2["state"] == "완료" and "복사 1개" in job2["phase"], job2
+        assert len([p for p in backup.iterdir() if p.is_dir()]) == 2
+        assert (disc / "C0001.MXF").read_bytes() == b"AAAA"   # 첫 디스크 백업은 그대로
         # 보내기: HD422 MXF만 Clip 폴더로
         src_file = Path(folder) / "C0009.MXF"
         src_file.write_bytes(b"ZZZ")
