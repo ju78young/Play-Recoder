@@ -179,6 +179,9 @@ SESSION_TOKEN_PLACEHOLDER = "__PR_SESSION_TOKEN__"
 SESSION_GET_PATHS = ("/preview", "/stream", "/api/streamdeck/poll",
                      "/api/program/preview", "/api/program/preview/info",
                      "/api/program/still")
+# v2.4.2: /preview 가 잡는 입력 장치 잠금의 소유자 이름 (녹화 시작이 선점해 거둬 간다)
+PREVIEW_LOCK_OWNER = "input_preview"
+PREVIEW_LEASE_CHECK_SEC = 0.5
 
 
 _UPLOAD_NAME_LOCK = threading.Lock()
@@ -1818,6 +1821,18 @@ class Recorder:
         if lm is None:
             return None
         resource = _decklink_lock_resource("rec_in", device, "in")
+        # v2.4.2: 낮은 우선순위의 입력 미리보기(/preview) 잠금이 있으면 거둬 가고 녹화가 선점한다.
+        try:
+            held = lm.owner_of(resource)
+            if (held and held.get("owner") == PREVIEW_LOCK_OWNER
+                    and (held.get("meta") or {}).get("source") == "/preview"):
+                lm.release(resource, owner=PREVIEW_LOCK_OWNER,
+                           lease_id=held.get("lease_id"),
+                           reason="preempted_by_recording")
+                log_event(f"rec{self.channel}",
+                          f"입력 미리보기 잠금을 거둬 가고 녹화가 선점: {resource}")
+        except Exception:
+            pass
         res = lm.acquire(resource, f"record_ch{self.channel}",
                          priority=PRIORITY_RECORD, ttl=None, engine="recording",
                          meta={"role": "rec_in", "channel": self.channel,
@@ -9045,33 +9060,69 @@ class Handler(BaseHTTPRequestHandler):
         if src_err:
             self._json({"ok": False, "message": src_err}, 400)
             return
-        st = load_settings()
-        venc, _u = h264_encoder_args(st["gpu"], "8M", realtime=True)
-        cmd = [FFMPEG, "-hide_banner", "-loglevel", "error", *src,
-               "-vf", "scale='min(1280,iw)':-2", *venc, "-g", "50",
-               "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
-               "-f", "mp4",
-               "-movflags", "frag_keyframe+empty_moov+default_base_moof+faststart",
-               "pipe:1"]
-        proc = _popen_hidden(cmd, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL)
+        # v2.4.2: 입력 장치(rec_in)를 낮은 우선순위(P4 미리보기)로 잠근다.
+        # 녹화(P2)가 시작되면 Recorder 가 이 잠금을 거둬 가 선점하고, 이 미리보기는
+        # 잠금이 사라진 것을 보고 ffmpeg 를 멈춘 뒤 연결을 닫는다.
+        lm = _hardware_locks()
+        resource = ""
+        lease_id = None
+        if (lm is not None and kind == "decklink" and device
+                and device != "__test__"):
+            resource = _decklink_lock_resource("rec_in", device, "in")
+            res = lm.acquire(resource, PREVIEW_LOCK_OWNER,
+                             priority=PRIORITY_PREVIEW, ttl=None,
+                             engine="preview",
+                             meta={"role": "rec_in", "device": device,
+                                   "source": "/preview", "channel": channel})
+            if not res.get("ok"):
+                self._json({"ok": False,
+                            "message": "입력 장치를 미리보기할 수 없습니다: "
+                                       + str(res.get("message")
+                                             or res.get("reason") or "사용 중")},
+                           409)
+                return
+            lease_id = res.get("lease_id")
         try:
-            self.send_response(200)
-            self.send_header("Content-Type", "video/mp4")
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            while True:
-                chunk = proc.stdout.read(65536)
-                if not chunk:
-                    break
-                self.wfile.write(chunk)
-        except (BrokenPipeError, ConnectionResetError):
-            pass
-        finally:
+            st = load_settings()
+            venc, _u = h264_encoder_args(st["gpu"], "8M", realtime=True)
+            cmd = [FFMPEG, "-hide_banner", "-loglevel", "error", *src,
+                   "-vf", "scale='min(1280,iw)':-2", *venc, "-g", "50",
+                   "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
+                   "-f", "mp4",
+                   "-movflags", "frag_keyframe+empty_moov+default_base_moof+faststart",
+                   "pipe:1"]
+            proc = _popen_hidden(cmd, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL)
             try:
-                proc.kill()
-            except Exception:
+                self.send_response(200)
+                self.send_header("Content-Type", "video/mp4")
+                self.send_header("Cache-Control", "no-store")
+                # ffmpeg 가 끝나면 연결을 닫아 브라우저가 끝을 알게 한다
+                self.send_header("Connection", "close")
+                self.close_connection = True
+                self.end_headers()
+                while True:
+                    chunk = proc.stdout.read(65536)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    if lease_id and not _preview_lease_still_held(lm, resource, lease_id):
+                        # 녹화 시작이 잠금을 선점했다 → 미리보기를 멈춘다
+                        break
+            except (BrokenPipeError, ConnectionResetError):
                 pass
+            finally:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+        finally:
+            if lease_id:
+                try:
+                    lm.release(resource, owner=PREVIEW_LOCK_OWNER,
+                               lease_id=lease_id, reason="preview_ended")
+                except Exception:
+                    pass
 
     def do_POST(self):
         if not self._origin_ok():
@@ -9711,6 +9762,16 @@ def _decklink_lock_resource(role, device, direction="out"):
             return f"decklink.device:{dev}:{direction}"
         return f"decklink.device:{dev}"
     return f"decklink.role:{role}"
+
+
+def _preview_lease_still_held(lm, resource, lease_id):
+    """미리보기가 잡은 입력 잠금이 아직 그대로인지 (녹화가 선점하면 False)."""
+    try:
+        held = lm.owner_of(resource)
+    except Exception:
+        return False
+    return bool(held and held.get("owner") == PREVIEW_LOCK_OWNER
+                and held.get("lease_id") == lease_id)
 
 
 def _lock_conflict_dict(res):

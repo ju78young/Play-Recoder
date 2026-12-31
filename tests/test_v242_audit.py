@@ -744,3 +744,83 @@ def test_v242_streamdeck_discards_commands_older_than_2_seconds(monkeypatch):
         server.ui_session_release("test-ui-242b")
         server.PROGRAM_OUT.proc = was_proc
         server.streamdeck_poll()
+
+
+# --------------------------------------------------------------------------
+# 10) /preview — 낮은 우선순위 rec_in 잠금(녹화가 선점) + ffmpeg 종료 시 연결 종료
+# --------------------------------------------------------------------------
+def test_v242_preview_acquires_low_priority_rec_in_lock_and_recording_preempts():
+    from app.core.hardware_lock import PRIORITY_PREVIEW
+    app = server.broadcast_os()
+    lm = app.hardware_locks
+    device = "DeckLink Duo 2 (11)"
+    resource = server._decklink_lock_resource("rec_in", device, "in")
+    # /preview 가 잡는 것과 같은 낮은 우선순위 잠금
+    res = lm.acquire(resource, server.PREVIEW_LOCK_OWNER,
+                     priority=PRIORITY_PREVIEW, ttl=None, engine="preview",
+                     meta={"role": "rec_in", "device": device, "source": "/preview"})
+    assert res["ok"] is True
+    lease = res["lease_id"]
+    assert server._preview_lease_still_held(lm, resource, lease)
+    rec = server.Recorder(1)
+    try:
+        # 녹화 시작이 미리보기 잠금을 거둬 가고 선점한다
+        conflict = rec._acquire_hw_lock(device)
+        assert conflict is None, conflict
+        held = lm.owner_of(resource)
+        assert held and held["owner"] == "record_ch1"
+        assert held["priority"] == server.PRIORITY_RECORD
+        # 미리보기 쪽은 잠금을 뻇긴 것을 안다 (다음 읽기에서 멈춤)
+        assert not server._preview_lease_still_held(lm, resource, lease)
+    finally:
+        rec._release_hw_lock(reason="test_done")
+    assert lm.owner_of(resource) is None
+
+
+def test_v242_preview_endpoint_409_when_device_busy_and_releases_on_end(
+        client, monkeypatch):
+    import io
+    app = server.broadcast_os()
+    lm = app.hardware_locks
+    device = "DeckLink Duo 2 (12)"
+    resource = server._decklink_lock_resource("rec_in", device, "in")
+    # 1) 다른 소유자(녹화)가 장치를 쓰는 중이면 409
+    held = lm.acquire(resource, "record_ch2", priority=server.PRIORITY_RECORD)
+    try:
+        path = "/preview?kind=decklink&channel=1&device=" + urllib.parse.quote(device)
+        code, _h, body = client.get(path, headers=_auth())
+        assert code == 409, body
+        assert json.loads(body)["ok"] is False
+        assert lm.owner_of(resource)["owner"] == "record_ch2"
+    finally:
+        lm.release(resource, owner="record_ch2", lease_id=held["lease_id"])
+    # 2) 비어 있으면 잠금 획득 → ffmpeg(모의) 종료 시 연결을 닫고 잠금을 푼다
+    killed = []
+
+    class _FakeProc:
+        def __init__(self):
+            self.stdout = io.BytesIO(b"FRAGMENT")
+        def kill(self):
+            killed.append(True)
+        def poll(self):
+            return None
+
+    monkeypatch.setattr(server, "_popen_hidden",
+                        lambda cmd, **kw: _FakeProc())
+    code, headers, body = client.get(path + "&token=1", headers=_auth())
+    # 세션은 헤더 X-Session-Token 으로 (url 의 token 은 세션 토큰이 아니다)
+    assert code == 200, body
+    assert body == b"FRAGMENT"
+    assert headers.get("Connection", "").lower() == "close"
+    assert killed, "ffmpeg 를 정리하지 않았다"
+    assert lm.owner_of(resource) is None, "미리보기 종료 뒤 잠금이 남았다"
+
+
+def test_v242_preview_stream_code_closes_connection_header():
+    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    start = src.index("    def _preview(self, q):")
+    block = src[start:src.index("    def do_POST(self):", start)]
+    assert 'self.send_header("Connection", "close")' in block
+    assert "self.close_connection = True" in block
+    assert "PREVIEW_LOCK_OWNER" in block and "PRIORITY_PREVIEW" in block
+    assert "_preview_lease_still_held" in block
