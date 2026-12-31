@@ -1051,3 +1051,82 @@ def test_v242_eventbus_timestamps_follow_history_order_under_threads():
         r = bus.publish("X", timestamp=123.5)
         assert r["timestamp"] == 123.5
         assert bus.history()[-1]["timestamp"] == 123.5
+
+
+# --------------------------------------------------------------------------
+# 17) 빌드 워크플로 — 태그≠APP_VERSION 실패 · ffmpeg 체크섬 · Action SHA 고정
+# --------------------------------------------------------------------------
+def _wf_files():
+    root = Path(server.BASE)
+    return [root / ".github" / "workflows" / n for n in
+            ("build-windows.yml", "build-windows-installer.yml", "build-macos.yml")]
+
+
+def test_v242_workflows_pin_actions_to_commit_sha():
+    for wf in _wf_files():
+        text = wf.read_text(encoding="utf-8")
+        uses = re.findall(r"uses:\s*([^\s#]+)", text)
+        assert uses, wf
+        for u in uses:
+            assert re.fullmatch(r"[^@]+@[0-9a-f]{40}", u), (wf.name, u)
+            assert "@v" not in u
+        assert "# v" in text     # 사람이 읽을 버전 주석
+
+
+def test_v242_workflows_fail_when_tag_and_app_version_differ():
+    import subprocess as sp
+    import yaml
+    root = Path(server.BASE)
+    # 1) build-windows.yml: 태그 검사 스텝
+    wf = yaml.safe_load((root / ".github/workflows/build-windows.yml").read_text(encoding="utf-8"))
+    step = next(s for s in wf["jobs"]["test"]["steps"]
+                if s.get("name") == "태그와 APP_VERSION 일치 확인")
+    r_ok = sp.run(["bash", "-c", step["run"]], capture_output=True, text=True,
+                  env=dict(os.environ, GITHUB_REF_NAME="v" + server.APP_VERSION))
+    assert r_ok.returncode == 0, r_ok.stderr
+    r_bad = sp.run(["bash", "-c", step["run"]], capture_output=True, text=True,
+                   env=dict(os.environ, GITHUB_REF_NAME="v9.9.9"))
+    assert r_bad.returncode != 0 and "다릅니다" in (r_bad.stdout + r_bad.stderr)
+    # 2) 설치형·macOS 워크플로: 버전 정하기 스텝이 태그와 APP_VERSION 을 대조
+    for name, job, sname in (
+            ("build-windows-installer.yml", "build",
+             "버전 확인 (태그와 APP_VERSION 일치 검사)"),
+            ("build-macos.yml", "build-macos", "버전 정하기")):
+        d = yaml.safe_load((root / ".github/workflows" / name).read_text(encoding="utf-8"))
+        st = next(s for s in d["jobs"][job]["steps"] if s.get("name") == sname)
+        script = st["run"].replace(
+            "${{ github.event.inputs.tag || github.ref_name }}", "$TAG")
+        assert "APP_VERSION" in script and "다릅니다" in script
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", delete=False) as out:
+            outp = out.name
+        r1 = sp.run(["bash", "-c", script], capture_output=True, text=True,
+                    env=dict(os.environ, TAG="v" + server.APP_VERSION,
+                             GITHUB_OUTPUT=outp), cwd=str(root))
+        assert r1.returncode == 0, (name, r1.stderr)
+        r2 = sp.run(["bash", "-c", script], capture_output=True, text=True,
+                    env=dict(os.environ, TAG="v9.9.9", GITHUB_OUTPUT=outp),
+                    cwd=str(root))
+        assert r2.returncode != 0, name
+        os.unlink(outp)
+
+
+def test_v242_macos_workflow_verifies_ffmpeg_checksum():
+    root = Path(server.BASE)
+    text = (root / ".github/workflows/build-macos.yml").read_text(encoding="utf-8")
+    # eugeneware/ffmpeg-static b6.1.1 darwin-arm64 gz 자산의 실제 SHA-256
+    assert "8923876afa8db5585022d7860ec7e589af192f441c56793971276d450ed3bbfa" in text
+    assert "d986a8ec7b030899fe66a8a288ed809a3543338705a3ce178cfb85869c5d80be" in text
+    assert "shasum -a 256" in text and "체크섬 불일치" in text
+    assert "declare -A" not in text        # macOS 기본 bash 3.2 호환
+    import subprocess as sp
+    import tempfile
+    import yaml
+    d = yaml.safe_load(text)
+    step = next(s for s in d["jobs"]["build-macos"]["steps"]
+                if s.get("name", "").startswith("ffmpeg · ffprobe"))
+    with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as f:
+        f.write(step["run"]); p = f.name
+    chk = sp.run(["bash", "-n", p], capture_output=True, text=True)
+    os.unlink(p)
+    assert chk.returncode == 0, chk.stderr

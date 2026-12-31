@@ -5766,8 +5766,11 @@ def test_macos_build_files_workflow_and_docs():
     for part in ("macos-15", "Play-Recoder-mac.spec", "hdiutil create", "hdiutil verify",
                  "ditto -c -k --sequesterRsrc --keepParent", "Play-Recoder-macos-arm64.zip",
                  "--self-check", "codesign --force --deep --sign -",
-                 "softprops/action-gh-release@v2", "python -m pytest tests/ -q",
-                 "ffmpeg-static"):
+                 "softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65",
+                 "python -m pytest tests/ -q",
+                 "ffmpeg-static",
+                 # v2.4.2: 받는 ffmpeg/ffprobe 체크섬 검증 + 태그·APP_VERSION 일치 검사
+                 "shasum -a 256", "체크섬 불일치", "APP_VERSION"):
         assert part in wf, part
     sh = root / "scripts" / "build_macos.sh"
     assert sh.is_file() and "Play-Recoder-mac.spec" in sh.read_text(encoding="utf-8")
