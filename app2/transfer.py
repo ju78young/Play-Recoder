@@ -9,7 +9,7 @@ class Uploader:
     def __init__(self):
         self.jobs = []          # {file,state,error,attempts}
         self.lock = S.threading.Lock()
-        self.q = S._queue.Queue()
+        self.q = S.queue.Queue()
         S.threading.Thread(target=self._worker, daemon=True).start()
 
     def enqueue(self, path):

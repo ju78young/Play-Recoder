@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""플레이리스트 플레이어 + 덱링크 녹화 서버.
+"""플레이리스트 플레이어 + 덱링크 녹화 서버 — 실행 진입점.
 
 Python 표준 라이브러리만 사용한다. 재생/녹화는 ffmpeg가 담당한다.
 - 재생: XDCAM HD422(MXF MPEG-2 4:2:2) 등을 ffmpeg으로 실시간 변환해
@@ -7,15 +7,39 @@ Python 표준 라이브러리만 사용한다. 재생/녹화는 ffmpeg가 담당
   시작 지점을 바꿔 스트림을 다시 여는 방식이다.
 - 녹화: ffmpeg decklink 입력 장치로 SDI를 받아 H.264 MP4 또는
   XDCAM HD422 MXF로 저장한다. 덱링크가 없으면 안내만 하고 죽지 않는다.
+
+v2.4.2 #20 구조 (server.py = 실행 진입점 + 공유 상태 + 파사드)
+=============================================================
+이 파일은 다음만 담는다.
+ 1) 실행 좌표·상수: BASE·STATIC·DATA_DIR·APP_DATA·UPLOAD_DIR·PORT·SESSION_*·
+    STREAM_KEY_FILE·OAUTH_*·PLAYLIST_DIR·SETTINGS_FILE·DEFAULT_SETTINGS·PORT_ROLES
+ 2) 공유 상태(싱글턴·경로): FFMPEG/FFPROBE·로그 경로·캐시(_DECKLINK_* 등)·
+    PROGRAM·PROGRAM_OUT·PVW_OUT·PROGRAM_FEED·PVW_FEED·MONITOR·PASSTHROUGH_OUT·
+    PROGRAM_OUTPUTS·STREAMER·HYPERDECKS·XDCAM·UPLOADER·OUTPUTTER·UPDATER·SERVER
+ 3) 설정·포트 배정(load_settings/save_settings·role_device·validate_ports …)
+ 4) HTTP Handler 골격(Origin·세션 검사) — 경로별 처리는 app2/routes/*
+ 5) 데스크톱 아이콘·브라우저 열기·자체 점검·main()
+ 6) app2 모듈의 이름을 그대로 re-export 하는 파사드
+
+실제 동작은 app2/ 에 있다.
+ - app2/routes/       HTTP 라우트(기능별 위임)
+ - app2/updater.py    자동 업데이트
+ - app2/recorder.py   녹화(Recorder·FeedBroker)
+ - app2/program_*.py  재생·출력(ProgramBus·RawDecoder·ProgramPlayer·ProgramOut…)
+ - app2/output_control.py  출력 제어·방송 상태·스탠바이/TAKE
+ - app2/streaming.py  유튜브 송출·OAuth
+ - app2/hyperdeck.py · xdcam.py · transfer.py  장치·파일 전송
+ - app2/clips.py      E-VCR 클립·Auto-News 연동
+ - app2/broadcast_bridge.py  app/ Broadcast OS(관찰·시험 전용) 브리지·종료 정리
+ - app2/runtime.py    FFmpeg 탐색·로그·probe·장치 탐지
+ - app2/media_args.py FFmpeg 인자·오디오/영상 헬퍼
+
+app2 모듈은 이 파일의 전역을 import 해 두지 않고 ``app2._server_ns.S`` 로 **호출 시점에**
+읽고 쓴다. 그래서 시험·런타임이 ``server.X`` 를 바꾸면(monkeypatch 포함) 그대로 반영된다.
 """
-import collections
-import ftplib
-import hashlib
 import json
 import os
-import platform as platform_mod
 import queue
-import re
 import socket
 import shutil
 import subprocess
@@ -27,13 +51,22 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import traceback
-import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from app.bootstrap import init_application as _init_broadcast_os
+# v2.4.2 #20: 아래 이름들은 이 파일이 직접 쓰지는 않지만 app2 모듈이 S 프록시로 읽는다
+# (같은 표준 모듈을 app2 마다 import 하지 않고 서버 한 곳을 통해 쓰도록).
+import collections  # noqa: F401  (app2.runtime 의 S.collections)
+import ftplib  # noqa: F401  (app2.xdcam·hyperdeck 의 S.ftplib)
+import hashlib  # noqa: F401  (app2.updater·clips 의 S.hashlib)
+import platform as platform_mod  # noqa: F401  (app2.runtime 의 S.platform_mod)
+import re  # noqa: F401  (app2.routes·runtime 등의 S.re)
+import zipfile  # noqa: F401  (app2.updater 의 S.zipfile)
+
+from app.bootstrap import init_application as _init_broadcast_os  # noqa: F401  (app2.broadcast_bridge 의 S._init_broadcast_os)
 # v2.4.1: 실장비 자원 잠금·임대(우선순위 보호) + 포트 역할 단일 원천
-from app.core.hardware_lock import (
+# (아래 상수는 app2 모듈이 S.<이름> 으로 쓴다 — 이 파일에서는 re-export 역할)
+from app.core.hardware_lock import (  # noqa: F401
     LEASE_MISMATCH,
     PRIORITY_MONITORING,
     PRIORITY_PGM,
@@ -1675,9 +1708,9 @@ def self_check_info():
     }
     try:
         APP_DATA.mkdir(parents=True, exist_ok=True)
-        probe = APP_DATA / ".write-check"
-        probe.write_text("ok", encoding="utf-8")
-        probe.unlink()
+        check = APP_DATA / ".write-check"
+        check.write_text("ok", encoding="utf-8")
+        check.unlink()
         info["writable"] = True
     except Exception as e:
         info["writable"] = False
@@ -1820,8 +1853,6 @@ def main():
 
 
 # --- 플레이리스트 저장/불러오기, 드라이브 업로드 (rclone) ---
-import queue as _queue
-
 PLAYLIST_DIR = DATA_DIR / "playlists"
 LEGACY_PLAYLIST_DIR = BASE / "playlists"
 # (맥 .app 번들 안은 쓰기 금지라 실제 데이터는 APP_DATA)
