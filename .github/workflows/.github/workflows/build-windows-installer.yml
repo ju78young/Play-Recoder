@@ -1,0 +1,125 @@
+name: Build Windows installer (Setup.exe)
+
+# 이 파일은 저장소의 .github/workflows/build-windows-installer.yml 로 올려서 씁니다.
+# (자동 커밋 토큰에 workflows 쓰기 권한이 없어 초안으로 둡니다 — GitHub 웹에서 붙여 넣으세요.)
+#
+# 하는 일
+#   1) ubuntu-latest 에서 시험 전체 실행 (기존 build-windows.yml 과 같은 시험)
+#   2) windows-latest 에서 PyInstaller onedir + Inno Setup 6 으로
+#      Play-Recoder-Setup-v<버전>.exe 를 만들어 Artifact 로 올리고,
+#      태그 푸시(v*)면 같은 태그의 GitHub Release 에 자산으로 첨부합니다.
+#   ※ 기존 build-windows.yml(단일 Play-Recoder.exe + Play-Recoder-windows.zip)은 그대로 둡니다.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "릴리스 태그 (예: v2.2.9) — 비워 두면 현재 브랜치/태그를 씁니다"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: win-installer-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pytest
+      - name: ffmpeg 설치 (시험용)
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: 시험 전체 실행
+        run: python -m pytest tests/ -q
+
+  build:
+    needs: test
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: PyInstaller 설치
+        run: pip install pyinstaller
+
+      - name: Inno Setup 6 설치
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          $iscc = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) { throw "ISCC.exe 를 찾지 못했습니다" }
+          Write-Host "ISCC: $iscc"
+          "$iscc" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+
+      - name: 버전 확인
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          RAW="${{ github.event.inputs.tag || github.ref_name }}"
+          VERSION="${RAW#v}"
+          if [ -z "$VERSION" ] || [ "$VERSION" = "main" ]; then
+            VERSION="$(grep -m1 'APP_VERSION = os.environ.get("PLAYRECODER_VERSION", ' server.py | cut -d'"' -f4)"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "태그: $RAW / 설치 파일 버전: $VERSION"
+
+      - name: 설치형 빌드 (PyInstaller onedir → Inno Setup)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python installer/build_installer.py --version "${{ steps.version.outputs.version }}"
+
+      - name: 설치형 검증
+        shell: bash
+        run: |
+          set -euo pipefail
+          python installer/build_installer.py --verify --version "${{ steps.version.outputs.version }}"
+          ls -lh "dist/Play-Recoder-Setup-v${{ steps.version.outputs.version }}.exe" \
+                 "dist/Play-Recoder-Setup-v${{ steps.version.outputs.version }}.manifest.json"
+
+      - name: Artifact 올리기
+        uses: actions/upload-artifact@v4
+        with:
+          name: Play-Recoder-Setup-v${{ steps.version.outputs.version }}
+          if-no-files-found: error
+          path: |
+            dist/Play-Recoder-Setup-v${{ steps.version.outputs.version }}.exe
+            dist/Play-Recoder-Setup-v${{ steps.version.outputs.version }}.manifest.json
+
+      - name: GitHub Release 에 첨부 (태그일 때)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/Play-Recoder-Setup-v${{ steps.version.outputs.version }}.exe
+            dist/Play-Recoder-Setup-v${{ steps.version.outputs.version }}.manifest.json
+
+      - name: 빌드 요약
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "## Play-Recoder Windows 설치형"
+            echo ""
+            echo "- 실행 파일: \`Play-Recoder-Setup-v${{ steps.version.outputs.version }}.exe\`"
+            echo "- 설치 위치: \`%LOCALAPPDATA%\\Play-Recoder\` (관리자 권한 불필요)"
+            echo "- 구조: PyInstaller onedir (\`Play-Recoder.exe\` 최상위 + \`_internal\`) + Inno Setup 6"
+            echo "- 기존 단일 \`.exe\` / \`Play-Recoder-windows.zip\` 배포는 기존 워크플로가 그대로 만듭니다."
+          } >> "$GITHUB_STEP_SUMMARY"
