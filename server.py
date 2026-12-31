@@ -3639,6 +3639,7 @@ class ProgramPlayer:
         self.lock = threading.RLock()
         self.items = []
         self.current = -1
+        self._held_item = None  # v2.4.2: PGM 에 올라간 채 목록에서 빠진 항목 (다음 전환까지 유지)
         self.mode = "stop"      # stop / standby / play / pause / end-hold
         # v2.1 단일 엔진: 재생/뉴스 모드 분기를 없앴다. PVW 큐잉·TAKE는
         # 항상 가능하고, 끝나고 어떻게 할지는 항목별 end_action
@@ -3704,6 +3705,8 @@ class ProgramPlayer:
         with self.lock:
             if 0 <= self.current < len(self.items):
                 return self.items[self.current]
+            if self._held_item is not None:
+                return self._held_item
             return None
 
     def item_frames(self, item):
@@ -4201,6 +4204,7 @@ class ProgramPlayer:
             self.decoders[old_slot] = None
             self.active = new_slot
             self.current = self.pvw_index
+            self._held_item = None
             self.position = 0 if hold_out else 1
             self.mode = "standby" if hold_out else "play"
             self.hold = frame
@@ -4385,6 +4389,9 @@ class ProgramPlayer:
             frame = int(round(target * fps))
             frame = max(0, min(frame, total_frames - 1))
             idx = self.current
+            if idx < 0:
+                # 목록에서 빠진(보류 중인) 항목은 디코더를 다시 열 수 없다 — 끊지 않고 그대로 둔다
+                return False, "목록에서 삭제된 항목은 이동할 수 없습니다. 다음 전환(TAKE·다음)을 눌러 주세요."
             self.position = frame
             if self.mode == "end-hold":
                 self.mode = "play"
@@ -4851,29 +4858,71 @@ class ProgramPlayer:
                 log_event("program", "빈 목록 sync 무시 (송출 중인 목록 유지)")
                 return len(self.items)
             keep = self.current
-            old_path = (self.items[keep]["path"]
-                        if 0 <= keep < len(self.items) else None)
+            old_item = (self.items[keep] if 0 <= keep < len(self.items)
+                        else None)
+            if old_item is None and self._held_item is not None:
+                old_item = self._held_item
+            old_path = old_item["path"] if old_item else None
+            active = self.mode in ("play", "pause", "standby", "end-hold")
+            try:
+                nc = int(current) if current is not None else -1
+            except (TypeError, ValueError):
+                nc = -1
+            # 새 목록에서 지금 항목 찾기.
+            # - 조작기가 알려 준 자리(nc)가 목록 안이면 그 자리가 같은 파일인지로 판단한다
+            #   (다른 파일을 가리키면 예전처럼 정지).
+            # - nc 가 -1 이면(조작기에서 지금 항목을 지운 경우) 새 목록에서 같은 파일을 찾고,
+            #   없으면 다음 전환까지 보류(_held_item)로 유지한다.
+            nc_ok = 0 <= nc < len(clean)
+            found = -1
+            if old_item is not None:
+                if nc_ok:
+                    if old_path:
+                        if clean[nc]["path"] == old_path:
+                            found = nc
+                    elif (not clean[nc]["path"] and clean[nc].get("empty")
+                          and old_item.get("empty")
+                          and clean[nc].get("name") == old_item.get("name")):
+                        found = nc
+                elif old_path:
+                    for i, c in enumerate(clean):
+                        if c["path"] == old_path:
+                            found = i
+                            break
+                else:
+                    for i, c in enumerate(clean):
+                        if (not c["path"] and c.get("empty")
+                                and old_item.get("empty")
+                                and c.get("name") == old_item.get("name")):
+                            found = i
+                            break
             self.items = clean
-            changed = not (0 <= keep < len(clean)) \
-                or clean[keep]["path"] != old_path
-            if changed and old_path is not None \
-                    and self.mode in ("play", "pause", "standby", "end-hold"):
-                # 앞쪽에 파일을 끼워 넣어 지금 항목의 자리 번호가 밀렸는지 확인:
-                # 조작기가 알려 준 새 자리의 파일이 같은 파일이면 그 자리로 따라간다.
-                try:
-                    nc = int(current) if current is not None else -1
-                except (TypeError, ValueError):
-                    nc = -1
-                if 0 <= nc < len(clean) and clean[nc]["path"] == old_path:
-                    self.current = keep = nc
-                    changed = False
-            if not (0 <= keep < len(clean)):
+            held_now = False
+            changed = False
+            if active and old_item is not None:
+                if found >= 0:
+                    # 앞쪽에 파일을 끼워 넣어 자리 번호가 밀렸으면 같은 파일 자리로 따라간다
+                    self.current = keep = found
+                    self._held_item = None
+                elif nc_ok:
+                    # 조작기가 다른 항목을 가리킨다 → 예전처럼 정지 (목록 이동 등)
+                    self.current = keep if 0 <= keep < len(clean) else -1
+                    self._held_item = None
+                    self.mode = "stop"
+                    self.position = 0
+                    changed = True
+                else:
+                    # v2.4.2: PGM 에 올라간 항목이 목록에서 빠졌다 → 다음 전환(TAKE·다음·정지)까지
+                    # 지금 클립을 그대로 유지한다 (목록에서 지웠다고 송출이 검게 끊기지 않게).
+                    self.current = -1
+                    self._held_item = dict(old_item)
+                    held_now = True
+                    log_event("program", "송출 중 항목이 목록에서 빠져 다음 전환까지 유지: "
+                                         + str(old_item.get("name", "")))
+            elif not (0 <= keep < len(clean)) or clean[keep]["path"] != old_path:
+                self._held_item = None
                 # 서버가 재생 중인 항목이 없으면 조작기가 알려 준 자리를 채택한다
                 # (재생을 시작하지는 않는다: 스탠바이 상태로 둔다)
-                try:
-                    nc = int(current) if current is not None else -1
-                except (TypeError, ValueError):
-                    nc = -1
                 if 0 <= nc < len(clean):
                     self.current = keep = nc
                     self.position = 0
@@ -4884,10 +4933,10 @@ class ProgramPlayer:
                     self.current = -1
                     self.position = 0
                     self.mode = "stop"
-            elif changed and self.mode in ("play", "pause", "standby", "end-hold"):
-                self.mode = "stop"
-                self.position = 0
-            if changed:
+                    changed = True
+            else:
+                self._held_item = None
+            if changed or held_now:
                 self._state_seq += 1
         if changed:
             self._stop_decoders()
@@ -4927,6 +4976,7 @@ class ProgramPlayer:
                 if idx is None:
                     return False, "재생할 항목이 없습니다. 재생에서 제외를 해제해 주세요."
                 self.current = idx
+                self._held_item = None
                 self.position = 0
                 self.mode = "play"
                 self._state_seq += 1
@@ -4943,6 +4993,7 @@ class ProgramPlayer:
                     return False, "재생할 항목이 없습니다. 재생에서 제외를 해제해 주세요."
                 resume_at = self.position if same else 0
                 self.current = idx
+                self._held_item = None
                 self.position = resume_at
                 self.mode = "play"
                 self._state_seq += 1
@@ -5006,6 +5057,7 @@ class ProgramPlayer:
             self.hold_pending = -1
             self.mode = "stop"
             self.position = 0
+            self._held_item = None
             self._state_seq += 1
             self.hold = None
             self._take_pack = None
@@ -5036,6 +5088,7 @@ class ProgramPlayer:
             if idx is None:
                 return False, "스탠바이할 클립이 없습니다."
             self.current = idx
+            self._held_item = None
             self.position = 0
             self.mode = "standby"
             self.hold_pending = -1
@@ -5076,6 +5129,7 @@ class ProgramPlayer:
                 return False, "스탠바이 상태가 아닙니다."
             item = self.current_item()
             self.mode = "stop"
+            self._held_item = None
             self.position = 0
             self.hold = None
             self.hold_pending = -1
@@ -5121,6 +5175,7 @@ class ProgramPlayer:
             keep_pre = bool(not keep_pvw and self.preload_idx >= 0
                             and self.preload_idx == nxt and nxt != index)
             self.current = index
+            self._held_item = None
             self.position = 0
             self.mode = "play" if play else "standby"
             self._state_seq += 1
@@ -5163,6 +5218,7 @@ class ProgramPlayer:
             keep_pvw = bool(not promote and self.pvw_ready
                             and self.pvw_index != index)
             self.current = index
+            self._held_item = None
             self.position = frame
             self.mode = "play" if play else "standby"
             self._state_seq += 1
@@ -5208,6 +5264,8 @@ class ProgramPlayer:
             self.mode = keep_mode
             self._state_seq += 1
             idx = self.current
+            if idx < 0:
+                return False, "목록에서 삭제된 항목은 이동할 수 없습니다. 다음 전환(TAKE·다음)을 눌러 주세요."
             nxt = self.next_playable(idx)
             keep_pre = bool(not self.pvw_ready and self.preload_idx >= 0
                             and self.preload_idx == nxt)
@@ -5352,7 +5410,7 @@ class ProgramPlayer:
             loop = self.loop
             item_loop = bool(item and item.get("loop"))
             hold = self._hold_mode_locked()   # v2.4.0 2×2: 전체 홀드 ON / 전체 연속
-        if loop == "one" or item_loop:
+        if (loop == "one" or item_loop) and cur >= 0:
             self._swap_to(cur, 0, "play")
             self._cue_pvw_async()
             return
@@ -5417,6 +5475,7 @@ class ProgramPlayer:
             with self.lock:
                 self.active = other
                 self.current = index
+                self._held_item = None
                 self.position = 0
                 self.mode = mode
                 self.preload_idx = -1
@@ -5440,6 +5499,7 @@ class ProgramPlayer:
             return
         with self.lock:
             self.current = index
+            self._held_item = None
             self.position = position
             self.mode = mode
             self._state_seq += 1

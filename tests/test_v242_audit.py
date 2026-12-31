@@ -360,3 +360,97 @@ def test_v242_keydown_ignores_when_modal_or_updatebar():
     assert (block.index('document.querySelector(".hdmodal.on")')
             < block.index("if (isEnter) standbySelected();"))
     assert block.index(".hdmodal, #updateBar") < block.index("computeSpaceAction")
+
+
+# --------------------------------------------------------------------------
+# 5) 송출 중 항목 삭제 — PGM 정지 방지 (프런트 확인 + 서버 보류)
+# --------------------------------------------------------------------------
+def _wait_until(pred, timeout=8.0, step=0.05):
+    import time
+    end = time.time() + timeout
+    while time.time() < end:
+        if pred():
+            return True
+        time.sleep(step)
+    return False
+
+
+def test_v242_delete_onair_item_keeps_pgm_until_next_transition():
+    import time
+    from test_server import _program_reset, _make_clip, _tmpdir
+    _program_reset()
+    folder = _tmpdir()
+    try:
+        a = _make_clip(folder, "a.mp4", 4)
+        b = _make_clip(folder, "b.mp4", 4, 660)
+        assert server.PROGRAM.load([{"path": a}, {"path": b}], current=0) == 2
+        ok, msg = server.PROGRAM.play()
+        assert ok, msg
+        time.sleep(0.8)
+        st = server.PROGRAM.status()
+        assert st["mode"] == "play" and st["item"] == "a.mp4", st
+        pos0 = st["position"]
+        # 프런트에서 송출 중인 a 를 지우고 동기화했다: 남은 목록 [b], current=-1
+        server.PROGRAM.load([{"path": b}], current=-1)
+        time.sleep(0.5)
+        st = server.PROGRAM.status()
+        assert st["mode"] == "play", "삭제로 PGM 이 멈줘다"
+        assert st["item"] == "a.mp4"
+        assert st["position"] > pos0 + 0.2, "송출이 끊겼다"
+        assert st["current"] == -1 and st["total_items"] == 1
+        # 다시 동기화(렌더)해도 유지 — 같은 항목이 아니라고 다시 멈추지 않는다
+        server.PROGRAM.load([{"path": b}], current=-1)
+        time.sleep(0.3)
+        st = server.PROGRAM.status()
+        assert st["mode"] == "play" and st["item"] == "a.mp4"
+        # 다음 전환(다음) → 새 목록의 b 로 넘어가고 보류를 보린다
+        ok, msg = server.PROGRAM.next()
+        assert ok, msg
+        time.sleep(0.4)
+        st = server.PROGRAM.status()
+        assert st["item"] == "b.mp4" and st["current"] == 0, st
+        assert server.PROGRAM._held_item is None
+    finally:
+        _program_reset()
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_v242_delete_onair_item_then_take_switches_to_new_list():
+    import time
+    from test_server import _program_reset, _make_clip, _tmpdir
+    _program_reset()
+    folder = _tmpdir()
+    try:
+        a = _make_clip(folder, "a.mp4", 4)
+        b = _make_clip(folder, "b.mp4", 4, 660)
+        assert server.PROGRAM.load([{"path": a}, {"path": b}], current=0) == 2
+        ok, msg = server.PROGRAM.play()
+        assert ok, msg
+        time.sleep(0.6)
+        server.PROGRAM.load([{"path": b}], current=-1)
+        time.sleep(0.3)
+        assert server.PROGRAM.status()["mode"] == "play"
+        # PVW 에 새 목록의 b 를 세우고 TAKE → 전환(보류 해제)
+        server.PROGRAM.cue_pvw(0)
+        assert _wait_until(lambda: server.PROGRAM.pvw_ready, 8.0), server.PROGRAM.status()["pvw_error"]
+        ok, msg = server.PROGRAM.take()
+        assert ok, msg
+        time.sleep(0.3)
+        st = server.PROGRAM.status()
+        assert st["item"] == "b.mp4" and st["current"] == 0, st
+        assert server.PROGRAM._held_item is None
+    finally:
+        _program_reset()
+        server.shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_v242_frontend_confirms_delete_of_onair_item():
+    html = (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
+    assert "function isOnPgmItem(i){" in html
+    assert "isOnPgmItem(i) && !confirm(" in html
+    assert "지금 송출(PGM) 중인 항목입니다" in html
+    # ✕ 버튼과 우클릭 삭제 모두 deleteItem 을 거친다
+    i = html.index('li.querySelector(".del").addEventListener("click"')
+    seg = html[i:i + 260]
+    assert "deleteItem(i);" in seg
+    assert 'add("🗑 삭제", () => deleteItem(i)' in html

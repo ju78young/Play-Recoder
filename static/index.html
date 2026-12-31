@@ -3148,14 +3148,7 @@ function render(){
     guardButton(li.querySelector(".del"));
     li.querySelector(".del").addEventListener("click", e => {
       e.stopPropagation();
-      items.splice(i, 1);
-      if (current > i) current--;
-      else if (current === i) current = -1;
-      if (standbyIdx > i) standbyIdx--;
-      else if (standbyIdx === i) standbyIdx = -1;
-      if (selected > i) selected--;
-      else if (selected === i) selected = -1;
-      render();
+      deleteItem(i);            /* v2.4.2: 송출 중 항목이면 확인 창을 거쳐 삭제한다 */
     });
     li.addEventListener("dragstart", e => {
       if (e.target.closest("button")) { e.preventDefault(); return; }
@@ -6062,9 +6055,20 @@ function insertItemAt(at, item){
   render(); scrollListTo(selected);
   return selected;
 }
+/* v2.4.2: 지금 PGM(송출·재생)에 올라간 항목인지 — 삭제 전에 확인을 받는다.
+   목록에서 빼도 서버는 다음 전환(TAKE·다음·정지)까지 지금 클립을 그대로 송출한다. */
+function isOnPgmItem(i){
+  const it = items[i];
+  if (!it) return false;
+  if (cur() !== it) return false;
+  return !!(progState && (progState.onair || progState.mode === "play"
+                          || progState.mode === "pause"));
+}
 function deleteItem(i){
   if (!items[i]) return;
   const name = itemTitle(items[i]);
+  if (isOnPgmItem(i) && !confirm("지금 송출(PGM) 중인 항목입니다.\n\n" + name +
+      "\n\n목록에서 빼도 다음 전환(TAKE·다음)까지는 송출이 그대로 이어집니다. 삭제할까요?")) return;
   const playingItem = cur() || null, selectedItem = items[selected] || null,
         standbyItem = items[standbyIdx] || null;
   items.splice(i, 1);
