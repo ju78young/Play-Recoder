@@ -89,22 +89,22 @@
   .drop { border:2px dashed #9db2d4; border-radius:10px; padding:16px; text-align:center;
           color:#44557a; font-size:16px; margin-top:10px; background:#f6f9ff; }
   .drop.over { background:#dbeafe; }
-  #list,#recList { list-style:none; margin:10px 0 0; padding:0; max-height:52vh; overflow:auto; }
+  #list { list-style:none; margin:10px 0 0; padding:0; max-height:52vh; overflow:auto; }
   #list { height:464px; max-height:464px; background:#f8fafc; }
   #list li { height:58px; min-height:58px; padding-top:7px; padding-bottom:7px; }
   #list li.empty-slot { cursor:default; background:#f8fafc; color:#94a3b8; }
   #list li.empty-slot .name { color:#94a3b8; font-weight:600; }
   #list li.empty-slot .durcell,#list li.empty-slot .st { color:#94a3b8; }
-  #list li,#recList li { display:flex; gap:10px; align-items:center; padding:11px 10px;
+  #list li { display:flex; gap:10px; align-items:center; padding:11px 10px;
              border:1px solid #d8dee9; border-radius:10px; margin-bottom:8px;
              background:#fbfcfe; cursor:grab; }
-  #list li.playing,#recList li.playing { background:#dbeafe; border-color:#2563eb; }
+  #list li.playing { background:#dbeafe; border-color:#2563eb; }
   #list li.dragging { opacity:.45; }
-  #list .grip,#recList .grip { color:#8a97b3; font-size:20px; }
-  #list .meta,#recList .meta { flex:1; min-width:0; }
-  #list .name,#recList .name { font-size:16px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #list .grip { color:#8a97b3; font-size:20px; }
+  #list .meta { flex:1; min-width:0; }
+  #list .name { font-size:16px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   #list .sub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  #list .sub,#recList .sub { font-size:13px; color:#5b6b8c; }
+  #list .sub { font-size:13px; color:#5b6b8c; }
   #list .del { border:0; background:#eef1f6; border-radius:8px; font-size:16px;
                padding:7px 10px; cursor:pointer; }
   label.f { display:block; font-size:15px; font-weight:700; margin:12px 0 5px; }
@@ -3065,7 +3065,7 @@ function render(){
         : subExtra
           + (channelOf(it) ? '<span class="listch">CH'+channelOf(it)+'</span>' : "")
           + (it.width ? '<span class="dims">'+it.width+"×"+it.height+'</span>' : "")
-          + (codecText ? (it.width ? '<span class="sep">·</span>' : "") + '<span class="codecmeta">' + codecText + '</span>' : "")
+          + (codecText ? (it.width ? '<span class="sep">·</span>' : "") + '<span class="codecmeta">' + escHtml(codecText) + '</span>' : "")
           + noteBit}</div></div>
       <span class="durcell" title="${hasTrim(it) ? "구간 길이 (전체 " + fmt(it.duration) + ")" : ""}">${durHtml}</span><span class="startcell${starts[i] && starts[i].blocked ? " blocked" : ""}" title="${starts[i] ? starts[i].title : ""}">${starts[i] ? starts[i].text : "--:--:--"}</span>${st}
       <button class="del" title="목록에서 빼기">✕</button>
@@ -3241,13 +3241,6 @@ function render(){
   $("sumTotal").textContent = "전체 " + fmt(total);
   $("sumLeft").textContent = "남은 목록 " + fmt(current>=0?left:total);
   updateEndClock();
-  const rl = $("recList");
-  if (rl) rl.innerHTML = items.map((it,i)=>
-    `<li class="${i===current?'playing':''}"><span class="grip">${i+1}</span>
-     <div class="meta"><div class="name">${it.name}</div>
-     <div class="sub">${channelOf(it)?'<span class="listch">CH'+channelOf(it)+'</span>':""}${it.codec||""} ${it.width?it.width+"×"+it.height:""}</div></div>
-     <span class="durcell">${fmt(it.duration)}</span>
-     <span class="st ${isExcluded(it)?'excluded':i===current?'play':'wait'}">${isExcluded(it)?'제외':i===current?'▶ 재생중':(channelOf(it)?'CH'+channelOf(it)+' 녹화':'대기')}</span><span></span></li>`).join("");
   const nextItem = items[nextIdx];
   renderStandbyTag();
   $("nextBox").textContent = (standbyIdx >= 0 && standbyIdx === current && cur())
@@ -3534,7 +3527,7 @@ function renderManualHold(){
     big.disabled = !ready;
     big.innerHTML = ready
       ? "⏸ 다음 아이템 스탠바이"
-        + ' <span class="hint">' + (waiting + 1) + "번 " + items[waiting].name
+        + ' <span class="hint">' + (waiting + 1) + "번 " + escHtml(items[waiting].name)
         + " · 스페이스바 한 번 더 누르면 재생</span>"
       : '⏸ 다음 아이템 스탠바이 <span class="hint">스페이스바 한 번 더 누르면 재생</span>';
   }
@@ -4599,7 +4592,7 @@ async function loadNdi(){
     });
     [1, 2].forEach(ch => {
       $("ndiNote" + ch).innerHTML = d.note
-        ? '<span class="warn">' + d.note + "</span>"
+        ? '<span class="warn">' + escHtml(d.note) + "</span>"
         : "보이는 NDI 소스 " + d.sources.length + "개 — 목록에서 고르거나 이름을 직접 넣으세요.";
     });
   } catch(e) {}
@@ -6505,8 +6498,8 @@ async function pollUploads(){
       '<span class="warn">rclone이 설치되어 있지 않습니다. rclone을 설치하고 터미널에서 rclone config로 구글 드라이브를 연결한 뒤, 그 원격 이름을 위에 넣어 주세요. 연결 전에도 로컬 저장은 정상 동작합니다.</span>';
     if (!d.jobs.length) return;
     $("uploadJobs").innerHTML = d.jobs.slice().reverse().map(j =>
-      '<div class="upjob"><span>' + j.name + '</span><b>' + j.state +
-      (j.error ? ' <span class="warn">' + j.error + '</span>' : '') + '</b></div>').join("");
+      '<div class="upjob"><span>' + escHtml(j.name) + '</span><b>' + escHtml(j.state) +
+      (j.error ? ' <span class="warn">' + escHtml(j.error) + '</span>' : '') + '</b></div>').join("");
   } catch(e) {}
 }
 setInterval(pollUploads, 2000);
@@ -6579,10 +6572,10 @@ $("btnPortsSave").onclick = async () => {
       audio_tracks:($("audioTracks") ? $("audioTracks").value : "auto"),
       audio_delay_ms:($("audioDelayMs") ? Number($("audioDelayMs").value || 0) : 0) }) });
   const d = await r.json();
-  const warns = (d.warnings || []).map(w => '<span class="warn">⚠ ' + w + "</span>").join("<br>");
+  const warns = (d.warnings || []).map(w => '<span class="warn">⚠ ' + escHtml(w) + "</span>").join("<br>");
   $("portMsg").innerHTML = d.ok
     ? ("포트 배정을 저장했습니다." + (warns ? "<br>" + warns : ""))
-    : '<span class="warn">' + d.message + "</span>";
+    : '<span class="warn">' + escHtml(d.message) + "</span>";
   if (d.ok && $("portRecordIn").value) $("device1").value = $("portRecordIn").value;
   if (d.ok && d.port_record_in2) $("device2").value = d.port_record_in2;
 };
@@ -6735,8 +6728,8 @@ async function refreshCapacity(){
       + '<div class="item big">녹화 가능 (1채널)<b>' + fmtDur(d.seconds_1ch) + "</b></div>"
       + '<div class="item big">녹화 가능 (2채널 동시)<b>' + fmtDur(d.seconds_2ch) + "</b></div>";
     $("capacityNote").innerHTML = d.error
-      ? '<span class="warnline">' + d.error + "</span>"
-      : "저장 폴더: " + d.folder
+      ? '<span class="warnline">' + escHtml(d.error) + "</span>"
+      : "저장 폴더: " + escHtml(d.folder)
         + (d.seconds_2ch < 3600
            ? ' · <span class="warnline">2채널 동시 녹화 1시간이 안 됩니다. 용량을 비우거나 코덱을 바꿔 주세요.</span>' : "");
   } catch(e) {

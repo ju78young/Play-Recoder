@@ -999,3 +999,25 @@ def test_v242_source_linux_updater_records_fail_when_cp_fails(tmp_path):
         assert result.exists(), "결과 파일을 쓰지 않았다"
         assert result.read_text(encoding="utf-8").startswith("fail"), \
             result.read_text(encoding="utf-8")
+
+
+# --------------------------------------------------------------------------
+# 14) escHtml 누락 보완 · 존재하지 않는 #recList 코드 삭제
+# --------------------------------------------------------------------------
+def test_v242_upload_jobs_and_other_innerhtml_escape():
+    html = (Path(server.BASE) / "static" / "index.html").read_text(encoding="utf-8")
+    # #uploadJobs: j.name · j.state · j.error 모두 escHtml
+    i = html.index('$("uploadJobs").innerHTML')
+    block = html[i:i + 420]
+    assert "escHtml(j.name)" in block and "escHtml(j.error)" in block, block
+    assert "escHtml(j.state)" in block
+    assert "+ j.name +" not in block and "+ j.error +" not in block
+    # 점검에서 찾은 다른 innerHTML 자리들
+    assert "escHtml(d.note)" in html             # NDI 안내
+    assert "escHtml(d.message)" in html and "escHtml(w)" in html   # 포트 배정 메시지
+    assert "escHtml(d.folder)" in html and "escHtml(d.error)" in html  # 용량 안내
+    assert "escHtml(items[waiting].name)" in html   # 수동 넘김 스탠바이 버튼
+    assert "escHtml(codecText)" in html
+    # 존재하지 않는 #recList 코드는 지웠다 (JS·CSS 모두)
+    assert "recList" not in html
+    assert 'id="recList"' not in html
