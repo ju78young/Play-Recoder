@@ -838,8 +838,8 @@ def _index_html():
 
 
 def test_app_version_is_2_3_2():
-    assert server.APP_VERSION == "2.4.3"
-    assert 'PLAYRECODER_VERSION", "2.4.3"' in (
+    assert server.APP_VERSION == "2.4.4"
+    assert 'PLAYRECODER_VERSION", "2.4.4"' in (
         Path(server.BASE) / "server.py").read_text(encoding="utf-8")
 
 

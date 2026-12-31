@@ -35,7 +35,7 @@ class BroadcastApplication:
     재생 이벤트가 한 곳(링버퍼 이력)에 쌓이도록 한다.
     """
 
-    def __init__(self, app_version="2.4.3", *, event_bus=None, state_manager=None,
+    def __init__(self, app_version="2.4.4", *, event_bus=None, state_manager=None,
                  output_ownership=None, resource_manager=None, disk_path=None,
                  playlist=None, cue_manager=None, timeline=None, playout_engine=None,
                  playout_adapter=None, scheduler=None, transition_manager=None,

@@ -159,9 +159,9 @@ def test_black_threshold_matches_headless_measurement():
 # --- 버전 통일 -------------------------------------------------------------------
 
 def test_v2314_version_unified():
-    assert server.APP_VERSION == "2.4.3"
+    assert server.APP_VERSION == "2.4.4"
     root = Path(server.BASE)
     for rel in ("app/application.py", "app/bootstrap.py",
                 "installer/Play-Recoder.iss", "README.md"):
-        assert "2.4.3" in (root / rel).read_text(encoding="utf-8"), rel
-    assert 'PLAYRECODER_VERSION", "2.4.3"' in (root / "server.py").read_text(encoding="utf-8")
+        assert "2.4.4" in (root / rel).read_text(encoding="utf-8"), rel
+    assert 'PLAYRECODER_VERSION", "2.4.4"' in (root / "server.py").read_text(encoding="utf-8")

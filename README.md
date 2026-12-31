@@ -7,6 +7,11 @@ VCR 개념의 동영상 플레이리스트 플레이어 + 덱링크 녹화 프�
 
 ## 기능
 
+### v2.4.4 — 덱링크 출력 ON(OFF→ON) 순간 첫 항목 자동 PVW 스탠바이
+- **덱링크 출력 ON 전환 때 첫 항목 PVW 스탠바이**: `decklink_output_on()` 이 OFF→ON 으로 바뀌는 순간 PGM 이 비어 있는 초기 대기 상태면 목록의 첫 재생 가능 항목(빈 슬롯·제외 건너뜀)을 PVW 에 자동으로 세웁니다. 예전에는 정지 뒤 `current` 가 남아 있으면 다음 항목을 세우거나(마지막 항목이면 PVW 가 비었음) 첫 항목이 아니었습니다.
+- **`ProgramPlayer.cue_first_pvw_if_idle()`**: PGM 이 항목을 들고 있으면(play·standby·pause·end-hold) 기존 '다음 항목' 규칙을 그대로 유지합니다. 빈 목록·재생 가능 항목 없음은 오류 없이 대기 없음이며, 이미 ON 인 중복 호출은 기존 경로 그대로입니다.
+- 유지: v2.4.3 PVW 경합 근본 수정·서버 단일 엔진·덱링크 출력 ON/OFF 게이트는 변경 없습니다.
+
 ### v2.4.3 — PVW 경합 근본 수정 · 서버 단일 엔진 · 덱링크 출력 ON/OFF 게이트 · 관찰용 `app/` 정리
 - **PVW 간헐 미대기 경합 근본 수정(F1~F7)**: `app2/program_player.py` 에서 `cue_pvw` 예약 때 `pvw_path` 를 즉시 갱신하고, 항목이 있으면 물리 출력(`PROGRAM_OUT.running`)과 무관하게 PVW 를 늘 예약합니다(`v2.4.3` 의 `_pvw_epoch` 세대 가드로 `pause`·`seek` 뒤 취소 없음). `stop()`·낡은 결과 폐기 뒤 `force` 재예약, `load()` 는 서버 `current` 를 권위로 삼아 불일치로 `stop` 으로 내리지 않으며, PVW 워커 실패는 1회 재시도하고 `load` 로 처음 생긴 항목도 시계를 시작합니다.
 - **서버 `덱링크 출력 ON/OFF` 게이트 분리**: `decklink_output_on/off` 는 물리 SDI 출력(PGM·PVW)만 열고 닫습니다. 재생 엔진의 `mode`·`current`·PVW 스탠바이는 절대 건드리지 않으며, 상태 API 에 `sdi_on` 을 더했습니다(기존 `onair` 호환 유지). 앱 시작 기본값은 OFF, 업데이트 중 ON 차단은 그대로입니다.

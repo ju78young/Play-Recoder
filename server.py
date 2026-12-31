@@ -249,7 +249,7 @@ def _path_inside_uploads(path):
     except (OSError, RuntimeError, ValueError):
         return False
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.4.3")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.4.4")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
