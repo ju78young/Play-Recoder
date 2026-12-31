@@ -73,6 +73,8 @@ if str(PROJECT) not in sys.path:
     sys.path.insert(0, str(PROJECT))
 from PyInstaller.utils.hooks import collect_submodules  # noqa: E402
 hiddenimports = collect_submodules("app")
+# v2.4.2 #20: server.py 에서 분리한 실제 동작 모듈(app2/)도 통째로 번들에 넣는다.
+hiddenimports += collect_submodules("app2")
 
 a = Analysis(
     [str(PROJECT / "server.py")],

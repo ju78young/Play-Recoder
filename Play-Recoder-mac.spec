@@ -17,6 +17,7 @@
 
 import os
 import re
+import sys
 from pathlib import Path
 
 APP_NAME = "Play-Recoder"
@@ -31,6 +32,14 @@ APP_VERSION = (os.environ.get("PLAYRECODER_VERSION") or (_m.group(1) if _m else 
 datas = []
 binaries = []
 hiddenimports = []
+
+# v2.4.2 #20: server.py 에서 분리한 실제 동작 모듈(app2/)을 통째로 번들에 넣는다.
+# (server.py → app2.* 정적 import 를 PyInstaller 가 따라가지만, 동적 import 가
+#  생겨도 ModuleNotFoundError 없이 켜지게 명시한다)
+if str(PROJECT) not in sys.path:
+    sys.path.insert(0, str(PROJECT))
+from PyInstaller.utils.hooks import collect_submodules  # noqa: E402
+hiddenimports += collect_submodules("app2")
 
 static_dir = PROJECT / "static"
 if static_dir.is_dir():
