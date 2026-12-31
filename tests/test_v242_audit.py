@@ -6,6 +6,7 @@ import json
 import re
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -608,3 +609,84 @@ def test_v242_xdcam_backup_separates_discs_with_same_clip_names(tmp_path, monkey
     assert "건너뜀 2개" in job3["phase"] and "복사 0개" in job3["phase"], job3
     assert len([p for p in backup.iterdir() if p.is_dir()]) == 2
     assert not list(backup.rglob(".part_*"))
+
+
+# --------------------------------------------------------------------------
+# 8) /api/upload — 임시 파일 + Content-Length 일치 시만 rename + 동시 같은 이름 방지
+# --------------------------------------------------------------------------
+def _tiny_video_bytes(tmp_path):
+    p = tmp_path / "src.mp4"
+    subprocess.run([server.FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
+                    "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=25",
+                    "-t", "0.4", "-c:v", "libx264", "-preset", "ultrafast",
+                    "-pix_fmt", "yuv420p", str(p)], check=True, timeout=60)
+    return p.read_bytes()
+
+
+def _upload(client, name, data):
+    req = urllib.request.Request(
+        client.base + "/api/upload?name=" + urllib.parse.quote(name),
+        data=data,
+        headers={"Content-Type": "application/octet-stream", **_auth()})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return r.status, json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read().decode("utf-8"))
+
+
+def test_v242_upload_valid_video_lands_atomically(client, tmp_path):
+    data = _tiny_video_bytes(tmp_path)
+    code, d = _upload(client, "good.mp4", data)
+    assert code == 200 and d["ok"] is True and d["info"]["duration"] > 0, d
+    dest = server.UPLOAD_DIR / "good.mp4"
+    assert dest.read_bytes() == data
+    assert not [p for p in server.UPLOAD_DIR.iterdir() if p.name.startswith(".part_")]
+
+
+def test_v242_upload_truncated_body_is_not_saved(client, tmp_path):
+    import socket
+    data = _tiny_video_bytes(tmp_path)
+    cut = data[:max(50, len(data) // 3)]
+    s = socket.create_connection(("127.0.0.1", client.port), timeout=10)
+    head = (f"POST /api/upload?name=cut.mp4 HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{client.port}\r\n"
+            f"Content-Length: {len(data)}\r\n"
+            f"X-Session-Token: {_tok()}\r\n"
+            "Connection: close\r\n\r\n").encode()
+    s.sendall(head + cut)
+    s.shutdown(socket.SHUT_WR)
+    raw = b""
+    while True:
+        chunk = s.recv(4096)
+        if not chunk:
+            break
+        raw += chunk
+    s.close()
+    assert raw.startswith(b"HTTP/1.1 400"), raw[:120]
+    assert not (server.UPLOAD_DIR / "cut.mp4").exists(), "잘린 파일이 저장됐다"
+    assert not [p for p in server.UPLOAD_DIR.iterdir() if p.name.startswith(".part_")]
+
+
+def test_v242_upload_concurrent_same_name_gets_distinct_files(client, tmp_path):
+    data = _tiny_video_bytes(tmp_path)
+    results = []
+    barrier = threading.Barrier(2)
+
+    def go():
+        barrier.wait(5)
+        results.append(_upload(client, "same.mp4", data))
+
+    ts = [threading.Thread(target=go) for _ in range(2)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(30)
+    assert len(results) == 2 and all(c == 200 and d["ok"] for c, d in results), results
+    a = server.UPLOAD_DIR / "same.mp4"
+    b = server.UPLOAD_DIR / "same (2).mp4"
+    assert a.read_bytes() == data and b.read_bytes() == data
+    # 이름 예약은 겹치지 않는다
+    r1 = server._reserve_upload_path("r.mp4")
+    r2 = server._reserve_upload_path("r.mp4")
+    assert r1 != r2 and r1.name == "r.mp4" and r2.name == "r (2).mp4"

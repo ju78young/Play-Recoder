@@ -181,6 +181,29 @@ SESSION_GET_PATHS = ("/preview", "/stream", "/api/streamdeck/poll",
                      "/api/program/still")
 
 
+_UPLOAD_NAME_LOCK = threading.Lock()
+
+
+def _reserve_upload_path(name):
+    """업로드 파일 이름이 겹치지 않게 빈 자리를 먼저 잡는다 (동시 같은 이름 방지).
+
+    UPLOAD_DIR 안에 O_EXCL 로 빈 파일을 만들어 이름을 예약한다. 동시에 같은
+    이름을 올려도 서로 다른 이름(x.mp4 / x (2).mp4)을 받는다.
+    """
+    stem, suffix = Path(name).stem, Path(name).suffix
+    with _UPLOAD_NAME_LOCK:
+        dest = Path(UPLOAD_DIR) / name
+        counter = 2
+        while True:
+            try:
+                fd = os.open(str(dest), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                os.close(fd)
+                return dest
+            except FileExistsError:
+                dest = Path(UPLOAD_DIR) / f"{stem} ({counter}){suffix}"
+                counter += 1
+
+
 def _path_inside_uploads(path):
     """경로가 업로드 폴더(UPLOAD_DIR) 안을 가리키는지 (심볼릭 링크 포함)."""
     try:
@@ -9540,6 +9563,8 @@ class Handler(BaseHTTPRequestHandler):
             # 윈도우 탐색기에서 끌어다 놓은 파일 복사본을 받는다.
             # 같은 이름이 이미 있으면 덮어쓰지 않고 번호를 붙인다
             # (목록에 이미 들어간 같은 이름 파일이 바뀌면 안 된다).
+            # v2.4.2: 임시 파일에 받아 Content-Length 와 받은 바이트가 같을
+            # 때만 최종 이름으로 바꾼다 (잘린 업로드를 성공 처리하지 않음).
             q = urllib.parse.parse_qs(u.query)
             name = Path(q.get("name", ["upload.mp4"])[0]).name
             if Path(name).suffix.lower() not in VIDEO_EXTS:
@@ -9549,22 +9574,47 @@ class Handler(BaseHTTPRequestHandler):
                             "message": "영상 파일만 올릴 수 있습니다 "
                                        "(" + ", ".join(sorted(VIDEO_EXTS)) + ")"}, 400)
                 return
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = 0
+            if n <= 0:
+                self._json({"ok": False,
+                            "message": "업로드 파일 크기(Content-Length)를 알 수 없습니다."}, 411)
+                return
             UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-            dest = UPLOAD_DIR / name
-            stem, suffix = Path(name).stem, Path(name).suffix
-            counter = 2
-            while dest.exists():
-                dest = UPLOAD_DIR / f"{stem} ({counter}){suffix}"
-                counter += 1
-            n = int(self.headers.get("Content-Length") or 0)
-            with open(dest, "wb") as f:
-                remaining = n
-                while remaining > 0:
-                    chunk = self.rfile.read(min(1 << 20, remaining))
-                    if not chunk:
-                        break
-                    f.write(chunk)
-                    remaining -= len(chunk)
+            tmp = UPLOAD_DIR / (".part_" + secrets.token_hex(8) + "_" + name)
+            received = 0
+            dest = None
+            try:
+                with open(tmp, "wb") as f:
+                    remaining = n
+                    while remaining > 0:
+                        chunk = self.rfile.read(min(1 << 20, remaining))
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        remaining -= len(chunk)
+                        received += len(chunk)
+                if received != n:
+                    raise IOError(f"받은 크기가 Content-Length 와 다릅니다 "
+                                  f"({received}/{n}바이트)")
+                dest = _reserve_upload_path(name)
+                os.replace(tmp, dest)
+            except Exception as e:
+                try:
+                    if tmp.exists():
+                        tmp.unlink()
+                except OSError:
+                    pass
+                if dest is not None:
+                    try:
+                        dest.unlink()
+                    except OSError:
+                        pass
+                self._json({"ok": False,
+                            "message": f"업로드를 마치지 못해 저장하지 않았습니다: {e}"}, 400)
+                return
             info = probe(dest)
             self._json({"ok": bool(info), "info": info})
         else:
