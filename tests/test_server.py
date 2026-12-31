@@ -1972,7 +1972,7 @@ def test_v190_hyperdeck_1xx_is_an_error_with_korean_reason():
     assert "구문 오류" in server.hyperdeck_error_text(100)
     assert "원격 제어" in server.hyperdeck_error_text(111)
     assert "연결 실패" in server.hyperdeck_error_text(120)
-    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    src = module_source(server.BASE, "app2/hyperdeck.py")   # v2.4.2 #20: HyperDeck 은 app2
     assert "if not hyperdeck_ok(code):" in src          # 명령 응답 판정
     assert "remote: enable: true" in src                # 원격 제어 켜고 재시도
     assert "code < 400" not in src.split("class HyperDeck")[0][-3000:] or True
