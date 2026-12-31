@@ -38,7 +38,6 @@ from app.core.resource_manager import ResourceManager
 from app.output.device_manager import (
     DEFAULT_PORT_ROLES,
     PORT_ROLES,
-    DeviceManager,
 )
 
 DUO2 = [
@@ -169,18 +168,7 @@ def test_single_source_of_truth_default_port_roles():
     # server.py 기본 설정·정규화
     assert [e["role"] for e in server.DEFAULT_SETTINGS["decklink_ports"]] == expected
     assert [e["role"] for e in server.normalize_decklink_ports({})] == expected
-    # DeviceManager 자동 배정도 같은 기본값을 따른다
-    dm = DeviceManager(devices=DUO2)
-    a = dm.assign()
-    assert a["ok"] is True
-    assert a["roles"] == {
-        "pgm_out": "DeckLink Duo 2 (1)",
-        "rec_in": "DeckLink Duo 2 (2)",
-        "passthrough_out": "DeckLink Duo 2 (3)",
-    }
-    for port, role in DEFAULT_PORT_ROLES.items():
-        assert dm.port_for(role) == port
-    # v2.0.0 UBC 스위처 배치(1·2 입력 / 3 PGM / 4 PVW)는 설정으로 그대로 지정 가능
+    # v2.4.3: v2.0.0 UBC 스위처 배치(1·2 입력 / 3 PGM / 4 PVW)는 설정으로 그대로 지정 가능
     ubc_ports = [
         {"port": 1, "role": "rec_in", "device": "DeckLink Duo 2 (1)"},
         {"port": 2, "role": "rec_in", "device": "DeckLink Duo 2 (2)"},
@@ -189,12 +177,6 @@ def test_single_source_of_truth_default_port_roles():
     ]
     norm = server.normalize_decklink_ports({"decklink_ports": ubc_ports})
     assert [e["role"] for e in norm] == ["rec_in", "rec_in", "pgm_out", "pvw_out"]
-    dm_ubc = DeviceManager(devices=DUO2)
-    a_ubc = dm_ubc.assign(ports=ubc_ports)
-    assert a_ubc["ok"] is True
-    assert a_ubc["roles"]["pgm_out"] == "DeckLink Duo 2 (3)"
-    assert a_ubc["roles"]["pvw_out"] == "DeckLink Duo 2 (4)"
-    assert a_ubc["screen_pvw"] is False
 
 
 # 2. 잠금 단위 — 중복 PGM 거절·우선순위 보호·이벤트 -------------------------
@@ -430,10 +412,7 @@ def test_preview_request_while_pgm_active_keeps_pgm_untouched():
                                                engine="preview_engine")
         assert oo_deny["ok"] is False
         assert oo_deny["reason"] == "pvw_cannot_change_pgm"
-        assert app.preview_manager.request_pgm_ownership()[0] is False
-        assert app.preview_manager.pgm_untouched() is True
-        # 미리보기 화면 프레임 제출은 소유권을 건드리지 않는다
-        app.preview_manager.submit("pgm", b"frame")
+        # v2.4.3: 관찰 전용 PreviewManager 삭제 — PGM 소유권·임대는 미리보기로 변하지 않는다
         assert app.output_ownership.owner("pgm_video")["consumer_id"] == "playout"
         assert lm.owner_of("decklink.role:pgm_out")["lease_id"] == pgm_lease["lease_id"]
         assert server.PROGRAM_OUT.running is True
@@ -621,8 +600,8 @@ def test_hyperdeck_ack_without_state_confirmation_and_offline_honesty():
     assert lm.owner_of("hyperdeck:1") is None
 
 
-# 6. /api/os/status · HTTP 409 구조화 오류 · 장치 레지스트리 -----------------
-def test_os_status_exposes_live_owners_leases_conflicts_and_hyperdeck_registry(monkeypatch):
+# 6. /api/os/status · HTTP 409 구조화 오류 · 포트 역할 -----------------
+def test_os_status_exposes_live_owners_leases_conflicts_and_device_roles(monkeypatch):
     _reset_outputs()
     fake = FakeHyperDeck(auto_state=True)
     old_settings = server.SETTINGS_FILE
@@ -690,21 +669,15 @@ def test_os_status_exposes_live_owners_leases_conflicts_and_hyperdeck_registry(m
         assert any(e["event"] == EVENT_RESOURCE_LOCK_CONFLICT
                    and e.get("resource") == "hyperdeck:1"
                    for e in snap["events"])
-        # 통합 장치 레지스트리 — HyperDeck(type=hyperdeck) 과 현재 소유자·임대
-        reg = {d["device_id"]: d for d in snap["device_registry"]}
-        assert "hyperdeck:1" in reg and "hyperdeck:2" in reg
-        hd1 = reg["hyperdeck:1"]
-        assert hd1["device_type"] == "hyperdeck"
-        assert hd1["host"] == "127.0.0.1" and hd1["port"] == fake.port
-        assert hd1["capabilities"] == ["playback", "record"]
-        assert hd1["status"] == "online" and hd1["connected"] is True
-        assert hd1["hardware_required"] is False
-        assert hd1["current_owner"] == "playback"
-        assert hd1["lease_id"] == locks["active"]["hyperdeck:1"]["lease_id"]
-        assert "lease_expires_at" in hd1 and hd1["locked"] is True
-        hd2 = reg["hyperdeck:2"]
-        assert hd2["device_type"] == "hyperdeck"
-        assert hd2["status"] == "offline" and hd2["hardware_required"] is True
+        # v2.4.3: 최소 실상태 — 현재 포트 역할(device_roles)만 실으면 된다
+        roles = snap["device_roles"]
+        assert [e["role"] for e in roles] == [
+            DEFAULT_PORT_ROLES[i] for i in (1, 2, 3, 4)]
+        assert set(roles[0]) >= {"port", "role", "enabled"}
+        assert snap["playout"]["engine"] == "single"
+        # 삭제된 Phase 4/5 관찰 스냅샷 키는 더 이상 싣지 않는다
+        for gone in ("media", "output", "preview", "scheduler", "device_registry"):
+            assert gone not in snap, gone
 
         # 충돌난 /api/output/start 도 409 + RESOURCE_LOCKED 구조로 응답
         server.PROGRAM_OUT.stop()

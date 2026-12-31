@@ -7,6 +7,14 @@ VCR 개념의 동영상 플레이리스트 플레이어 + 덱링크 녹화 프�
 
 ## 기능
 
+### v2.4.3 — PVW 경합 근본 수정 · 서버 단일 엔진 · 덱링크 출력 ON/OFF 게이트 · 관찰용 `app/` 정리
+- **PVW 간헐 미대기 경합 근본 수정(F1~F7)**: `app2/program_player.py` 에서 `cue_pvw` 예약 때 `pvw_path` 를 즉시 갱신하고, 항목이 있으면 물리 출력(`PROGRAM_OUT.running`)과 무관하게 PVW 를 늘 예약합니다(`v2.4.3` 의 `_pvw_epoch` 세대 가드로 `pause`·`seek` 뒤 취소 없음). `stop()`·낡은 결과 폐기 뒤 `force` 재예약, `load()` 는 서버 `current` 를 권위로 삼아 불일치로 `stop` 으로 내리지 않으며, PVW 워커 실패는 1회 재시도하고 `load` 로 처음 생긴 항목도 시계를 시작합니다.
+- **서버 `덱링크 출력 ON/OFF` 게이트 분리**: `decklink_output_on/off` 는 물리 SDI 출력(PGM·PVW)만 열고 닫습니다. 재생 엔진의 `mode`·`current`·PVW 스탠바이는 절대 건드리지 않으며, 상태 API 에 `sdi_on` 을 더했습니다(기존 `onair` 호환 유지). 앱 시작 기본값은 OFF, 업데이트 중 ON 차단은 그대로입니다.
+- **프런트엔드 서버 단일 엔진**: 브라우저 로컬 `<video>` A/B 재생·미리 받기·콜드 스왑·`ended` 자동 넘김·로컬 스트림·`onair` 이원화를 삭제하고 모든 조작을 서버 `progCmd` 하나로 보냅니다. 플레이리스트 `load` 는 구조가 바뀔 때만 보내고 `current` 는 서버 권위를 따릅니다. 상단 버튼은 **`덱링크 출력 OFF (준비 중)`** ↔ **`덱링크 출력 ON (SDI 송출 중)`**, PGM 모니터 창은 OFF=기본 테두리+`미리보기 전용` / ON=빨간 테두리+`ON AIR` 입니다.
+- **PGM 머리말 다듬기**: SDI 장치 없이 화면 미리보기일 때 `3번 · 미리보기` 로 짧게 줄여 `재생 중` 배지가 잘리지 않습니다.
+- **관찰·시험 전용 `app/` 정리(약 5,240줄 삭제)**: 실송출 경로가 쓰지 않던 Phase 4·5 관찰 전용 모듈(`app/media/*`, `app/preview/*`, `app/output/{sdi_controller,decklink_adapter,passthrough}.py`, `DeviceManager` 클래스, `app/core/scheduler.py`, `app/playback/transition.py`)과 순수 관찰 전용 시험을 삭제했습니다. 실경로가 쓰는 `HardwareLockManager`·Core 4모듈·`PlayoutEngine`·`/api/os/status` 최소 실상태(`locks`·`device_roles` 등)·포트 역할 상수(`app/output/device_manager.py`)·`/api/program` 경로는 그대로 유지합니다.
+- 유지: v2.4.2 보안·안정성 일괄 수정·`server.py` → `app2/` 구조 분리·워크플로 SHA 고정·v2.4.1 실장비 자원 잠금은 변경 없습니다.
+
 ### v2.4.2 — 보안·안정성 일괄 수정 및 server.py 구조 분리
 - **보안(CSRF 차단 · 세션 토큰)**: 외부 웹페이지가 로컬 API를 호출하지 못하도록 실행마다 새 세션 토큰(`/` 화면의 `meta[name=pr-session-token]`)을 심고, 모든 POST 에 `X-Session-Token` 헤더를 요구합니다. `Origin: null`·cross-site 요청을 거부하고, `/preview`·`/stream`·패스스루·`/api/program/preview` 등 부작용 있는 GET 도 헤더 또는 `SameSite=Strict` 쿠키의 세션 토큰을 요구합니다(구글 OAuth 콜백·Stream Deck 키·E-VCR 포트는 유지). 업로드는 영상 확장자만, `ffmpeg_path` 설정은 업로드 폴더 안을 거부합니다.
 - **녹화·리먹스 원본 보존**: MKV→MP4 리먹스는 ffmpeg 종료 코드 0 · 타임아웃 없음 · ffprobe 길이 일치(±max(1초, 2%))를 모두 통과할 때만 MP4 로 교체하고, 실패하면 잘린 MP4 만 지우고 원본 `.part.mkv` 를 그대로 남겨 알림을 띄웁니다. 녹화 시작 파일 이름이 겹칠 때 무한 루프에 빠지던 문제(`.part.mkv` 까지 함께 검사)도 고쳤습니다.

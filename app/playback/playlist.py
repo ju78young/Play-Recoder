@@ -2,8 +2,7 @@
 
 뉴스 모드는 별도 재생 엔진이 아니다. **뉴스 큐시트 = 플레이리스트 데이터 +
 항목 정책(Item Policy)** 이며, 같은 재생 엔진(:class:`PlayoutEngine`) 위에서
-:class:`~app.playback.transition.TransitionManager` 와
-:class:`~app.core.scheduler.Scheduler` 가 해석한다.
+해석한다(v2.4.3: 관찰 전용 TransitionManager·Scheduler 삭제).
 
 항목 정책(``item_policy``)
 --------------------------

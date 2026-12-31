@@ -249,7 +249,7 @@ def _path_inside_uploads(path):
     except (OSError, RuntimeError, ValueError):
         return False
 # 자동 업데이트: 릴리즈할 때 이 버전과 GitHub 태그를 같이 올린다.
-APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.4.2")
+APP_VERSION = os.environ.get("PLAYRECODER_VERSION", "2.4.3")
 UPDATE_API_URL = os.environ.get(
     "PLAYRECODER_UPDATE_API_URL",
     "https://api.github.com/repos/ju78young/Play-Recoder/releases/latest")
@@ -1452,11 +1452,6 @@ from app2.broadcast_bridge import (  # noqa: E402
     _with_lock_conflict,
     _acquire_ownership_channels,
     _release_ownership_channels,
-    _attach_hardware_wiring,
-    _cached_decklink_probe,
-    _hyperdeck_registry_entries,
-    _sync_hyperdeck_registry,
-    _sync_decklink_registry,
     _hyperdeck_lock_owner,
     _HD_EXPECTED_STATE,
     _hyperdeck_acquire,
@@ -1466,8 +1461,6 @@ from app2.broadcast_bridge import (  # noqa: E402
     _ProgramPlayoutAdapter,
     _program_playout_adapter,
     _attach_program_adapter,
-    _program_media_status,
-    _attach_media_observer,
     _program_command,
     broadcast_os_status,
     stop_all_media,

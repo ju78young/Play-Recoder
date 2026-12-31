@@ -33,13 +33,11 @@ def handle_post(handler, u):
             return True
         S.save_settings({f"hyperdeck{deck}_ip": ip})
         ok, msg = S.HYPERDECKS.connect(deck, ip)
-        S._sync_hyperdeck_registry()
         handler._json({"ok": ok, "message": msg, **S.HYPERDECKS.status()})
         return True
     if u.path == "/api/hyperdeck/disconnect":
         d = handler._body_json()
         ok, msg = S.HYPERDECKS.disconnect(d.get("deck", 1))
-        S._sync_hyperdeck_registry()
         handler._json({"ok": ok, "message": msg, **S.HYPERDECKS.status()})
         return True
     if u.path == "/api/hyperdeck/command":

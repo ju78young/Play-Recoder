@@ -4,14 +4,12 @@
 ----
 :class:`~app.core.state_manager.StateManager`, :class:`~app.core.event_bus.EventBus`,
 :class:`~app.core.output_ownership.OutputOwnership`,
-:class:`~app.core.scheduler.Scheduler`, :class:`PlaylistManager`,
-:class:`CueManager`, :class:`TransitionManager`, :class:`TimelineTracker` 를 한
+:class:`PlaylistManager`, :class:`CueManager`, :class:`TimelineTracker` 를 한
 곳에서 조율하는 **단일 재생 엔진**이다.
 
-- 뉴스 모드도 별도 엔진으로 만들지 않는다. 뉴스 큐시트는 플레이리스트 데이터 +
-  항목 정책(``news_cue``/``hold``/``auto_next``/``loop``)이며, 같은
-  :class:`PlayoutEngine` 위에서 :class:`TransitionManager` 와
-  :class:`Scheduler` 가 해석한다.
+- v2.4.3: 관찰 전용이던 Phase 3 전환 정책(TransitionManager)·예약 스케줄러
+  (Scheduler)·Phase 4/5 미디어·출력 관문(MediaPipeline·SDIController)을 삭제했다.
+  ``scheduler``/``transition`` 인자는 호환을 위해서만 남겨 두며 기본값은 None 이다.
 - 명령은 반드시 ``StateManager.submit()`` 을 거친다(7단계 단방향 제어 흐름).
   ``ON_AIR`` 전이는 ``confirm_output`` 이 실제 출력 어댑터의 상태를 확인한
   경우에만 일어난다(fail-closed).
@@ -33,7 +31,6 @@ from collections import deque
 
 from ..core.event_bus import EventBus
 from ..core.output_ownership import OutputChannel, OutputOwnership
-from ..core.scheduler import Scheduler
 from ..core.state_manager import (
     ALLOWED_TRANSITIONS,
     COMMAND_TARGETS,
@@ -43,7 +40,6 @@ from ..core.state_manager import (
 from .cue_manager import CueManager
 from .playlist import PlaylistManager
 from .timeline import TimelineTracker
-from .transition import TransitionManager
 
 EVENT_PLAYOUT_STARTED = "PLAYOUT_STARTED"
 EVENT_PLAYOUT_TRANSITION_APPLIED = "PLAYOUT_TRANSITION_APPLIED"
@@ -208,10 +204,7 @@ class PlayoutEngine:
                                  else OutputOwnership(event_bus=self.event_bus))
         self.playlist = (playlist if playlist is not None
                          else PlaylistManager(event_bus=self.event_bus))
-        if transition is None:
-            transition = TransitionManager(self.event_bus, playlist=self.playlist)
-        else:
-            transition.set_playlist(self.playlist)
+        # v2.4.3: TransitionManager·Scheduler 는 삭제 — 호환 인자만 받는다
         self.transition = transition
         self.adapter = adapter if adapter is not None else NullPlayoutAdapter()
         if cue_manager is None:
@@ -221,10 +214,6 @@ class PlayoutEngine:
         self.cue_manager = cue_manager
         self.timeline = (timeline if timeline is not None
                          else TimelineTracker(self.event_bus))
-        if scheduler is None:
-            scheduler = Scheduler(self.event_bus, self.state_manager)
-        elif scheduler.state_manager is None:
-            scheduler.set_state_manager(self.state_manager)
         self.scheduler = scheduler
         self.consumer_id = str(consumer_id or "playout")
         self.media_pipeline = media_pipeline
@@ -970,7 +959,12 @@ class PlayoutEngine:
     # ---- 항목 끝 전환(뉴스 큐시트 정책 포함) ----------------------------
     def on_item_end(self, *, loop_mode=None, manual_hold=None, apply=True,
                     next_index=None):
-        """현재 항목이 끝났을 때 전환 정책을 판정하고(기본) 적용한다."""
+        """현재 항목이 끝났을 때 전환 정책을 판정하고(기본) 적용한다.
+
+        v2.4.3: Phase 3 TransitionManager 삭제로 전환 정책이 없으면 판정 없이 돌아간다.
+        """
+        if self.transition is None:
+            return {"decision": None, "applied": None}
         with self.lock:
             idx = self.playlist.current
             lm = self._loop_mode if loop_mode is None else loop_mode
@@ -1310,12 +1304,11 @@ class PlayoutEngine:
                          for ch in ("pgm_video", "pgm_audio")}
             pvw_owner = {ch: (owners.get(ch) or {}).get("consumer_id")
                          for ch in ("pvw_video", "pvw_audio")}
-            sched = self.scheduler.snapshot(history_limit=0)
+            sched = (self.scheduler.snapshot(history_limit=0)
+                     if self.scheduler is not None else {})
             return {
                 "engine": "single",
                 "phase": "phase3-playout",
-                "phase4": PHASE4_MEDIA,
-                "phase5": PHASE5_OUTPUT,
                 "adapter": getattr(self.adapter, "name",
                                    type(self.adapter).__name__),
                 "consumer_id": self.consumer_id,
@@ -1337,8 +1330,6 @@ class PlayoutEngine:
                 "last_command": (dict(self._last_command)
                                  if self._last_command else None),
                 "counters": dict(self._counters),
-                "media": self._media_snapshot(),
-                "output": self._output_snapshot(),
                 "hardware": HARDWARE_REQUIRED_NOTE,
             }
 

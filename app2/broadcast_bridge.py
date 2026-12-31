@@ -1,10 +1,14 @@
 """Broadcast OS 브리지·잠금 연결·미디어 정리·서버 종료 예약 (v2.4.2 #20: server.py 에서 분리).
 
-- ``broadcast_os()`` / ``broadcast_os_status()``: app/ Broadcast OS(관찰·시험 전용) 인스턴스 조회
+- ``broadcast_os()`` / ``broadcast_os_status()``: app/ Broadcast OS 인스턴스 조회·최소 실상태 스냅샷
 - ``_hardware_locks``·``_acquire_ownership_channels``·``_hyperdeck_acquire`` 등 실장비 잠금 연결
 - ``_ProgramPlayoutAdapter``·``_program_command``: /api/program 명령을 PlayoutEngine 경유로 보내되
   결과 문구는 기존 ProgramPlayer 응답 그대로 보존
 - ``stop_all_media``·``schedule_server_shutdown``: 종료·업데이트 전 방송 작업 정리
+
+v2.4.3: 관찰 전용이던 Phase 4 미디어 파이프라인·Phase 5 장치 레지스트리 연결부
+(``_attach_hardware_wiring``·``_sync_hyperdeck_registry``·``_sync_decklink_registry``·
+``_program_media_status``·``_attach_media_observer``)를 삭제했다.
 
 출력 객체·설정·SERVER/_EXIT 등 server.py 전역은 ``S.<이름>`` 으로 읽고 쓴다.
 """
@@ -25,14 +29,6 @@ def broadcast_os():
     if S._BROADCAST_OS is not None:
         try:
             S._attach_program_adapter(S._BROADCAST_OS)
-        except Exception:
-            pass
-        try:
-            S._attach_media_observer(S._BROADCAST_OS)
-        except Exception:
-            pass
-        try:
-            S._attach_hardware_wiring(S._BROADCAST_OS)
         except Exception:
             pass
     return S._BROADCAST_OS
@@ -169,103 +165,6 @@ def _release_ownership_channels(channels, owner, reason="released"):
             oo.release(ch, owner, reason=reason)
         except Exception:
             pass
-
-
-def _attach_hardware_wiring(app):
-    """Broadcast OS 앱의 DeviceManager 를 서버 실장비 목록·HyperDeck 레지스트리에 연결."""
-    dm = getattr(app, "device_manager", None)
-    if dm is not None and not getattr(dm, "_server_wired", False):
-        try:
-            dm.set_probes(probe=S._cached_decklink_probe, gpu_probe=S.detect_gpu)
-            dm._server_wired = True
-        except Exception:
-            pass
-    S._sync_hyperdeck_registry(app)
-
-
-def _cached_decklink_probe(force=False):
-    """서버 DeckLink 장치 캐시만 돌려준다 (상태 조회가 ffmpeg 를 새로 띄우지 않게)."""
-    if force:
-        detail, _note = S.decklink_devices_detail(force=True)
-        return detail
-    cache = S._DECKLINK_DETAIL_CACHE
-    if cache.get("detail") is not None:
-        return [dict(d) for d in cache["detail"]]
-    return []
-
-
-def _hyperdeck_registry_entries():
-    entries = []
-    try:
-        settings = S.load_settings()
-    except Exception:
-        settings = {}
-    for idx, deck in sorted(getattr(S.HYPERDECKS, "decks", {}).items()):
-        try:
-            st = deck.status(refresh=False)
-        except Exception:
-            st = {"connected": False, "state": "연결 안 됨"}
-        ip_text = (getattr(deck, "ip_text", "") or
-                   str(settings.get(f"hyperdeck{idx}_ip", "") or ""))
-        host, port = S.parse_hyperdeck_host(ip_text)
-        connected = bool(st.get("connected"))
-        entries.append({
-            "device_id": f"hyperdeck:{idx}",
-            "device_type": "hyperdeck",
-            "name": f"HyperDeck {idx}",
-            "model": str(st.get("model") or getattr(deck, "model", "") or ""),
-            "host": host, "port": port,
-            "input_channels": 0, "output_channels": 1, "audio_channels": 2,
-            "capabilities": ["playback", "record"],
-            "resources": [f"hyperdeck:{idx}"],
-            "status": "online" if connected else "offline",
-            "device_status": ("connect" if connected else "offline"),
-            "connected": connected,
-            "current_mode": str(st.get("raw_status") or st.get("state") or ""),
-            "hardware_required": not connected,
-            "metadata": {
-                "state": st.get("state", ""),
-                "raw_status": st.get("raw_status", ""),
-                "timecode": st.get("timecode", ""),
-                "remaining": st.get("remaining"),
-                "slot_status": st.get("slot_status", ""),
-                "volume": st.get("volume", ""),
-                "video_format": st.get("video_format", ""),
-                "clip_name": st.get("clip_name", ""),
-                "error": st.get("error", ""),
-                "control_protocol": "tcp",
-                "last_command": dict(getattr(deck, "last_command", {}) or {}),
-            },
-        })
-    return entries
-
-
-def _sync_hyperdeck_registry(app=None):
-    app = app if app is not None else S._BROADCAST_OS
-    if app is None:
-        return
-    dm = getattr(app, "device_manager", None)
-    if dm is None:
-        return
-    try:
-        for entry in S._hyperdeck_registry_entries():
-            dm.register_device(entry)
-    except Exception:
-        pass
-
-
-def _sync_decklink_registry(detail=None):
-    """DeckLink 상세 목록을 이미 떠 있는 Broadcast OS 레지스트리에 반영한다."""
-    app = S._BROADCAST_OS
-    if app is None:
-        return
-    dm = getattr(app, "device_manager", None)
-    if dm is None or detail is None:
-        return
-    try:
-        dm.sync_decklink_detail(detail)
-    except Exception:
-        pass
 
 
 def _hyperdeck_lock_owner(action):
@@ -406,59 +305,6 @@ def _attach_program_adapter(app):
                 set_adapter(adapter)
 
 
-def _program_media_status():
-    """기존 ProgramPlayer·FFmpeg 상태를 읽기 전용으로 요약한다(동작 변경 없음).
-
-    Phase 4 미디어 파이프라인은 아직 실제 재생을 대체하지 않으므로,
-    서버에서는 이 관찰값만 ``/api/os/status`` 의 ``media.legacy`` 로 노출한다.
-    """
-    p = S.PROGRAM
-    ff = S.ffmpeg_status()
-    with p.lock:
-        std = dict(p.std or {})
-        decs = getattr(p, "decoders", None) or {}
-        decoders_alive = {}
-        for slot in ("A", "B"):
-            dec = decs.get(slot) if isinstance(decs, dict) else None
-            try:
-                decoders_alive[slot] = bool(dec is not None and dec.alive)
-            except Exception:
-                decoders_alive[slot] = False
-        item = p.current_item()
-        lipsync = S._decoder_audio_stats(
-            decs.get(getattr(p, "active", "A")) if isinstance(decs, dict) else None)
-        return {
-            "source": "ProgramPlayer",
-            "mode": p.mode,
-            "standard": f"{std.get('num', 0)}/{std.get('den', 1)}",
-            "width": std.get("w", 0),
-            "height": std.get("h", 0),
-            "current": p.current,
-            "item": (item or {}).get("name", ""),
-            "decoders_alive": decoders_alive,
-            "frames_out": int(getattr(p, "frames_out", 0) or 0),
-            "dropped": int(getattr(p, "dropped", 0) or 0),
-            "audio_rate": S.AUDIO_RATE,
-            "av_offset_ms": lipsync["av_offset_ms"],
-            "audio_late_ms": lipsync["audio_late_ms"],
-            "audio_dropped_bytes": lipsync["audio_dropped_bytes"],
-            "audio_delay_ms": lipsync["audio_delay_ms"],
-            "lipsync": lipsync,
-            "ffmpeg": {"ok": bool(ff.get("ok")),
-                        "path": ff.get("path", ""),
-                        "message": ff.get("message", "")},
-            "clock": "time.monotonic",
-        }
-
-
-def _attach_media_observer(app):
-    """Phase 4 미디어 파이프라인에 읽기 전용 관찰자를 연결한다(관문 아님)."""
-    mp = getattr(app, "media_pipeline", None)
-    fn = getattr(mp, "set_legacy_observer", None)
-    if callable(fn):
-        fn(S._program_media_status)
-
-
 def _program_command(action, legacy):
     """핵심 ProgramPlayer 조작을 Broadcast OS 경로로 보내고 기존 결과를 그대로 돌려준다.
 
@@ -484,19 +330,21 @@ def _program_command(action, legacy):
 
 
 def broadcast_os_status():
-    """GET /api/os/status 응답: Core 상태·출력 소유권·자원 요약·잠금·장치 레지스트리·최근 이벤트."""
+    """GET /api/os/status 응답: Core 상태·출력 소유권·자원 요약·실장비 잠금·포트 역할·최근 이벤트.
+
+    v2.4.3: 삭제된 Phase 4/5 관찰 스냅샷(media·output·preview·scheduler·device_registry) 대신
+    실상태(``locks``·``device_roles`` 등)만 돌려준다.
+    """
     try:
         app = S.broadcast_os()
         if app is None:
             return {"ok": False, "message": "Broadcast OS Core를 초기화하지 못했습니다.",
                     "error": S._BROADCAST_OS_ERROR}
-        # v2.4.1: HyperDeck·DeckLink 장치 레지스트리를 최신으로 맞춘 뒤 읽기 전용 스냅샷
-        S._sync_hyperdeck_registry(app)
-        try:
-            app.device_manager.discover()
-        except Exception:
-            pass
         snap = app.status_snapshot()
+        try:
+            snap["device_roles"] = S.normalize_decklink_ports(S.load_settings())
+        except Exception as exc:
+            snap["device_roles"] = {"error": str(exc)}
         return {"ok": True, **snap}
     except Exception as e:  # 방어용
         return {"ok": False, "message": f"Broadcast OS 상태 조회 실패: {e}"}

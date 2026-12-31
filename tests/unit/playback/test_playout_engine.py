@@ -1,20 +1,20 @@
-"""PlayoutEngine 단위 시험 — 단일 엔진 조율·출력 확인·소유권·정책 전환·타임라인."""
+"""PlayoutEngine 단위 시험 — 단일 엔진 조율·출력 확인·소유권·레거시 경로·타임라인.
+
+v2.4.3: 삭제된 TransitionManager·Scheduler 의존 시험(항목 전환 정책·예약 실행)은 제거했다.
+"""
 from app.application import BroadcastApplication
 from app.core.event_bus import EventBus
 from app.core.output_ownership import OutputChannel, OutputOwnership
-from app.core.scheduler import Scheduler
 from app.core.state_manager import State, StateManager
 from app.playback.cue_manager import CueManager
 from app.playback.playlist import PlaylistManager
 from app.playback.playout_engine import (
     EVENT_PLAYOUT_LEGACY_FALLBACK,
     EVENT_PLAYOUT_STARTED,
-    EVENT_PLAYOUT_TRANSITION_APPLIED,
     NullPlayoutAdapter,
     PlayoutEngine,
 )
 from app.playback.timeline import TimelineTracker
-from app.playback.transition import TransitionManager
 
 
 ITEMS = [
@@ -43,13 +43,11 @@ def make_engine(adapter=None, clock=None, kind="playlist"):
     own = OutputOwnership(bus)
     pl = PlaylistManager(kind=kind, event_bus=bus)
     adapter = adapter if adapter is not None else NullPlayoutAdapter()
-    sched = Scheduler(bus, sm, clock=clock)
     cm = CueManager(bus, adapter=adapter)
-    tr = TransitionManager(bus, playlist=pl)
     tl = TimelineTracker(bus, clock=clock)
     eng = PlayoutEngine(event_bus=bus, state_manager=sm, output_ownership=own,
-                        scheduler=sched, playlist=pl, cue_manager=cm,
-                        transition=tr, timeline=tl, adapter=adapter)
+                        playlist=pl, cue_manager=cm,
+                        timeline=tl, adapter=adapter)
     return eng, bus, sm, own, adapter
 
 
@@ -57,7 +55,7 @@ def test_assembly_shares_bus_and_installs_state_callbacks():
     eng, bus, sm, own, adapter = make_engine()
     assert sm.event_bus is bus
     assert own.event_bus is bus
-    assert eng.scheduler.event_bus is bus
+    assert eng.scheduler is None and eng.transition is None
     assert eng.playlist.event_bus is bus
     assert eng.cue_manager.event_bus is bus
     assert eng.timeline.event_bus is bus
@@ -281,96 +279,6 @@ def test_legacy_routing_preserves_legacy_result_and_state():
     assert fb and fb[0]["command"] == "PLAY"
 
 
-def test_item_end_transition_policies_are_applied_by_engine():
-    bus = EventBus()
-    sm = StateManager(bus)
-    own = OutputOwnership(bus)
-    pl = PlaylistManager(kind="news_cue", event_bus=bus)
-    adapter = NullPlayoutAdapter()
-    eng = PlayoutEngine(event_bus=bus, state_manager=sm,
-                        output_ownership=own, playlist=pl, adapter=adapter,
-                        scheduler=Scheduler(bus, sm))
-    eng.load_items([
-        {"path": "/n/1.mp4", "duration": 5, "item_policy": "hold"},
-        {"path": "/n/2.mp4", "duration": 5, "item_policy": "auto_next"},
-        {"path": "/n/3.mp4", "duration": 5, "item_policy": "news_cue"},
-        {"path": "/n/4.mp4", "duration": 5, "item_policy": "loop"},
-    ])
-    for cmd in ("LOAD", "READY", "PLAY"):
-        assert eng.submit_command(cmd)["routed"] is True
-    assert eng.playlist.current == 0 and adapter.mode == "play"
-
-    # hold: 다음 항목 첫 화면에서 대기(운영자 재생 대기)
-    out = eng.on_item_end()
-    assert out["decision"]["action"] == "standby_next"
-    assert out["applied"]["ok"] is True and adapter.mode == "standby"
-    assert eng.playlist.current == 1
-    assert sm.submit({"command": "PLAY"})["ok"]       # 운영자 ▶ 재생
-    assert adapter.mode == "play" and eng.playlist.current == 1
-
-    # auto_next: PVW 에 준비된 2번을 자동으로 이어 재생
-    out = eng.on_item_end()
-    assert out["decision"]["action"] == "auto_next"
-    assert out["decision"]["swap_from_pvw"] is True
-    assert out["applied"]["via"] == "pvw"
-    assert adapter.mode == "play" and adapter.active_sessions == 1
-    assert eng.playlist.current == 2
-    take_before = adapter.take_calls
-
-    # news_cue: PVW 에만 3번을 대기(자동 송출 금지, PGM 변경 없음)
-    out = eng.on_item_end()
-    assert out["decision"]["action"] == "news_standby"
-    assert out["applied"]["pgm_untouched"] is True
-    assert eng.playlist.current == 2
-    assert adapter.take_calls == take_before
-    assert eng.cue_manager.pvw_index == 3 and eng.cue_manager.pvw_ready is True
-    # 운영자 TAKE 로 3번을 PGM 에 올린다(같은 단일 엔진 경로)
-    r = eng.submit_command("TAKE")
-    assert r["routed"] is True
-    assert eng.playlist.current == 3
-    assert adapter.active_sessions == 1
-    assert own.owners()["pgm_video"]["consumer_id"] == "playout"
-
-    # loop 정책: 같은 항목 반복
-    out = eng.on_item_end()
-    assert out["decision"]["action"] == "loop_same"
-    assert eng.playlist.current == 3 and adapter.mode == "play"
-    assert any(e["event"] == EVENT_PLAYOUT_TRANSITION_APPLIED
-               for e in bus.history())
-
-    # 전체 loop_mode=one 도 같은 항목 반복
-    eng.set_item_policy(0, "hold")
-    eng.playlist.select(0)
-    eng.set_loop_mode("one")
-    out = eng.on_item_end()
-    assert out["decision"]["action"] == "loop_same"
-    # 수동 넘김 ON + hold → 끝 화면 유지
-    eng.set_loop_mode("off")
-    eng.set_item_policy(0, "hold")
-    eng.set_manual_hold(True)
-    out = eng.on_item_end()
-    assert out["decision"]["action"] == "hold_wait"
-    assert eng.timeline.paused is True
-
-
-def test_scheduler_fires_play_through_engine_on_air():
-    clock = FakeClock(500.0)
-    eng, bus, sm, own, adapter = make_engine(clock=clock)
-    eng.load_items(ITEMS)
-    eng.submit_command("LOAD")
-    eng.submit_command("READY")
-    tid = eng.scheduler.schedule({"command": "PLAY", "item_id": "a.mp4"},
-                                 delay=2.0)
-    assert eng.scheduler.tick() == []
-    clock.advance(2.0)
-    results = eng.scheduler.tick()
-    assert results and results[0]["ok"] is True
-    assert sm.state is State.ON_AIR
-    assert adapter.mode == "play"
-    assert own.owners()["pgm_video"]["consumer_id"] == "playout"
-    assert eng.scheduler.get(tid) is None
-
-
 def test_mark_cue_ready_stale_ignored_and_async_ready_transitions():
     eng, bus, sm, own, adapter = make_engine()
     eng.load_items(ITEMS)
@@ -408,7 +316,7 @@ def test_application_assembles_playout_and_status_snapshot():
     assert snap["phase"] == "phase2-core"     # Phase 2 호환 값 유지
     assert snap["phase3"] == "phase3-playout"
     assert snap["playout"]["engine"] == "single"
-    assert "scheduler" in snap and "pending_count" in snap["scheduler"]
-    assert snap["events"] == []
+    assert "locks" in snap and "events" in snap
+    assert "scheduler" not in snap and "media" not in snap
     assert app.playout_engine.state_manager is app.state_manager
-    assert app.playout_engine.scheduler is app.scheduler
+    assert app.playout_engine.scheduler is None

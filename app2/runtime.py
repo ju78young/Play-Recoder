@@ -743,10 +743,6 @@ def decklink_devices_detail(force=False):
         else:
             note = "덱링크 장치가 보이지 않습니다. 카드와 드라이버(Desktop Video)를 확인하세요."
     cache.update(at=now, ffmpeg=S.FFMPEG, detail=[dict(d) for d in detail], note=note)
-    try:
-        S._sync_decklink_registry(detail)
-    except Exception:
-        pass
     return detail, note
 
 

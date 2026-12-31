@@ -20,7 +20,6 @@ import pytest
 
 import server
 from frontend_bundle import frontend_source
-from app.media import ffmpeg_backend as fb
 
 
 # ---------------------------------------------------------------- 1) setpts
@@ -68,12 +67,6 @@ def test_video_filter_has_setpts_in_progressive_and_interlaced():
     dec_v = server.RawDecoder("t", ["-i", "x"], std, has_audio=False, info=prog)
     vcmd = dec_v.build_cmd()
     assert vcmd[vcmd.index("-vf") + 1].startswith("setpts=PTS-STARTPTS,")
-
-    # app/media 의 같은 필터 사슬도 서버와 똑같이 맞춘다
-    assert fb.video_filter_chain(std, prog) == vf
-    assert fb.video_filter_chain(std, inter) == vf_i
-    assert fb.video_filter_chain(std, bff) == vf_b
-    assert fb.video_filter_chain(std, dict(inter, fps="25/1"), deinterlace=True) == vf_y
 
 
 # ------------------------------------------------- 2) _audio_late 락·리셋
@@ -314,6 +307,7 @@ class _StatsDec:
 
 
 def test_program_status_and_os_media_expose_lipsync_metrics(monkeypatch):
+    """v2.4.3: 관찰 전용 app/media·`_program_media_status` 삭제 — ProgramPlayer.status 만 검증한다."""
     prog = server.ProgramPlayer()
     old_bus = prog.bus
     with prog.lock:
@@ -341,21 +335,6 @@ def test_program_status_and_os_media_expose_lipsync_metrics(monkeypatch):
     st3 = prog.status()
     assert st3["av_offset_ms"] == 0.0 and st3["audio_dropped_bytes"] == 0
 
-    # /api/os/status media.legacy 에도 같은 값이 보인다
-    old_decs, old_active = server.PROGRAM.decoders, server.PROGRAM.active
-    try:
-        with server.PROGRAM.lock:
-            server.PROGRAM.decoders = {"A": _StatsDec(), "B": None}
-            server.PROGRAM.active = "A"
-        media = server._program_media_status()
-        assert media["av_offset_ms"] == 20.0
-        assert media["audio_late_ms"] == 5.0
-        assert media["audio_dropped_bytes"] == 1920
-        assert media["audio_delay_ms"] == 25
-    finally:
-        with server.PROGRAM.lock:
-            server.PROGRAM.decoders = old_decs
-            server.PROGRAM.active = old_active
 
 
 def test_settings_ui_has_audio_delay_control():

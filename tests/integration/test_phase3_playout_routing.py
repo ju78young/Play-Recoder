@@ -1,4 +1,7 @@
-"""통합 시험 — Phase 3 Playout 모듈화·명령 라우팅·뉴스 정책·v2.2.8 호환."""
+"""통합 시험 — Phase 3 Playout 모듈화·명령 라우팅·v2.2.8 호환.
+
+v2.4.3: 삭제된 TransitionManager·Scheduler 의존 시험(뉴스 항목 정책 전환)은 제거했다.
+"""
 import json
 import threading
 import urllib.request
@@ -7,13 +10,8 @@ from http.server import ThreadingHTTPServer
 import server
 from app.application import BroadcastApplication
 from app.bootstrap import reset_application
-from app.core.scheduler import Scheduler
 from app.core.state_manager import State, StateManager
-from app.playback.cue_manager import CueManager
-from app.playback.playlist import PlaylistManager
-from app.playback.playout_engine import NullPlayoutAdapter, PlayoutEngine
-from app.playback.timeline import TimelineTracker
-from app.playback.transition import TransitionManager
+from app.playback.playout_engine import NullPlayoutAdapter
 
 ITEMS = [
     {"path": "/v/a.mp4", "name": "a.mp4", "duration": 4.0, "item_policy": "hold"},
@@ -146,88 +144,6 @@ def test_pvw_cue_then_take_switches_ownership_without_pvw_invading_pgm():
                                for t in transitions)
 
 
-def test_news_cue_sheet_item_policies_on_single_playout_engine():
-    """뉴스 큐시트 항목별 정책(hold/auto_next/news_cue)이 단일 엔진 위에서 동작."""
-    bus = None
-    app, eng, adapter = _make_app()
-    bus = app.event_bus
-    sm = app.state_manager
-    own = app.output_ownership
-    eng.playlist.kind = "news_cue"
-    eng.load_items([
-        {"path": "/news/1.mp4", "name": "뉴스1", "duration": 5,
-         "item_policy": "hold"},
-        {"path": "/news/2.mp4", "name": "뉴스2", "duration": 5,
-         "item_policy": "auto_next"},
-        {"path": "/news/3.mp4", "name": "뉴스3", "duration": 5,
-         "item_policy": "news_cue"},
-        {"path": "/news/4.mp4", "name": "뉴스4", "duration": 5,
-         "item_policy": "auto_next"},
-    ])
-    assert eng.playlist.policy(0) == "hold"
-    assert eng.playlist.policy(1) == "auto_next"
-    assert eng.playlist.policy(2) == "news_cue"
-    # 뉴스 전용 별도 엔진/상태관리자가 없다 — 단일 PlayoutEngine·StateManager
-    assert eng.state_manager is sm
-    assert eng.scheduler.state_manager is sm
-    for cmd in ("LOAD", "READY", "PLAY"):
-        assert eng.submit_command(cmd)["routed"] is True
-    assert sm.state is State.ON_AIR
-    assert eng.playlist.current == 0 and adapter.mode == "play"
-
-    # 1) hold: 항목이 끝나면 다음 첫 화면 대기(운영자 ▶ 재생 대기)
-    out = eng.on_item_end()
-    assert out["decision"]["policy"] == "hold"
-    assert out["decision"]["action"] == "standby_next"
-    assert out["decision"]["needs_operator"] is True
-    assert adapter.mode == "standby"             # 자동 재생 아님
-    assert eng.playlist.current == 1
-    assert own.owners()["pgm_video"]["consumer_id"] == "playout"
-    assert eng.submit_command("PLAY")["routed"] is True   # 운영자 재생
-    assert adapter.mode == "play" and eng.playlist.current == 1
-
-    # 2) auto_next: 항목이 끝나면 PVW 에 준비된 다음을 자동으로 이어 재생
-    take_before = adapter.take_calls
-    out = eng.on_item_end()
-    assert out["decision"]["policy"] == "auto_next"
-    assert out["decision"]["action"] == "auto_next"
-    assert out["decision"]["needs_operator"] is False
-    assert out["decision"]["swap_from_pvw"] is True
-    assert adapter.take_calls == take_before + 1  # TAKE 경로로 즉시 전환
-    assert adapter.mode == "play" and adapter.active_sessions == 1
-    assert eng.playlist.current == 2
-
-    # 3) news_cue: 자동 송출 없이 PVW 에만 다음을 큐잉, PGM 은 그대로
-    pgm_before = (adapter.mode, adapter.current, eng.playlist.current)
-    take_before = adapter.take_calls
-    out = eng.on_item_end()
-    assert out["decision"]["policy"] == "news_cue"
-    assert out["decision"]["action"] == "news_standby"
-    assert out["decision"]["needs_operator"] is True
-    assert out["applied"]["pgm_untouched"] is True
-    assert (adapter.mode, adapter.current, eng.playlist.current) == pgm_before
-    assert adapter.take_calls == take_before       # 자동 TAKE 없음
-    assert eng.cue_manager.pvw_index == 3 and eng.cue_manager.pvw_ready
-    assert own.owners()["pgm_video"]["consumer_id"] == "playout"
-    # 운영자 TAKE → 같은 단일 엔진 경로로 3번이 PGM 에 올라간다
-    res = eng.submit_command("TAKE")
-    assert res["routed"] and sm.state is State.ON_AIR
-    assert eng.playlist.current == 3 and adapter.current == 3
-    assert adapter.active_sessions == 1
-    assert own.owners()["pgm_video"]["consumer_id"] == "playout"
-    assert own.owners()["pgm_audio"]["consumer_id"] == "playout"
-
-    # 모든 이벤트가 하나의 공유 버스(단일 엔진)에 engine 이름과 함께 쌓인다
-    engines = {e["engine"] for e in bus.history()}
-    assert "core" in engines and "playback" in engines
-    assert "COMMAND_COMPLETED" in {e["event"] for e in bus.history()}
-    assert "OUTPUT_OWNER_CHANGED" in {e["event"] for e in bus.history()}
-    snap = eng.snapshot()
-    assert snap["engine"] == "single"
-    assert snap["playlist"]["kind"] == "news_cue"
-    assert snap["transition"]["action"] == "news_standby"
-
-
 def test_v228_program_status_and_os_status_http_compatibility():
     old_port = server.PORT
     old_app = server._BROADCAST_OS
@@ -294,8 +210,9 @@ def test_v228_program_status_and_os_status_http_compatibility():
             assert key in os_body["state"]
         assert os_body["playout"]["engine"] == "single"
         assert os_body["playout"]["adapter"] == "ProgramPlayer"
-        assert "pending_count" in os_body["scheduler"]
-        assert "next_due" in os_body["scheduler"]
+        # v2.4.3: 삭제된 Phase 4/5·scheduler 관찰 스냅샷 대신 최소 실상태만 싣는다
+        assert "scheduler" not in os_body and "media" not in os_body
+        assert "locks" in os_body and isinstance(os_body["device_roles"], list)
     finally:
         httpd.shutdown()
         httpd.server_close()

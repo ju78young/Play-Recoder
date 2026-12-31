@@ -186,15 +186,17 @@ Play-Recoder/
 | `app/core/event_bus.py` | 없음(로그·폴링 분산) | 공통 이벤트 버스·이력 링버퍼 신설 | Phase 2 구현 |
 | `app/core/output_ownership.py` | `PROGRAM_OUT`/`PVW_OUT`/`PROGRAM_OUTPUTS`/`program_onair` | PGM 영상·오디오 단일 소유권, PVW 독립 | Phase 2 구현(논리) |
 | `app/core/resource_manager.py` | `disk_guard`, `record_capacity`, `detect_gpu` | 자원 감시·경고·가드 | Phase 2 구현(읽기·논리) |
-| `app/core/scheduler.py` | `PLAY`/뉴스 예약 없음 | 큐시트 자동 진행 | Phase 3 구현 |
+| `app/core/scheduler.py` | `PLAY`/뉴스 예약 없음 | 큐시트 자동 진행 | Phase 3 구현 — **v2.4.3 삭제(관찰 전용)** |
 | `app/core/recovery_manager.py` | 업데이트·SDI 복구 일부 | 통합 복구 정책 | v2.4.2 #19 삭제(빈 골격) |
 | `app/playback/*` | `ProgramPlayer`, `RawDecoder`, `ProgramBus`, 플레이리스트 API | 단일 Playout Engine 유지하며 분리 | Phase 3 구현(호환 추출·어댑터) — **관찰·시험 전용(실송출 경로 아님)** |
-| `app/media/*` | FFmpeg 명령·디코더·오디오 보정 | FFmpeg 어댑터·파이프라인 분리(기존 코드 보존형) | Phase 4 구현 — **관찰·시험 전용(실송출 경로 아님)** |
-| `app/output/*` | `ProgramOut`, `PassthroughOut`, DeckLink 탐지 | 장치·SDI 어댑터 분리 | Phase 5 구현(어댑터·상태 노출) — **관찰·시험 전용(실송출 경로 아님)** |
-| `app/preview/*` | `ProgramFeed`, `FeedBroker` | drop-oldest 큐 유지·SDI 경로 격리 | Phase 5 구현(Preview Engine) — **관찰·시험 전용(실송출 경로 아님)** |
+| `app/media/*` | FFmpeg 명령·디코더·오디오 보정 | FFmpeg 어댑터·파이프라인 분리(기존 코드 보존형) | Phase 4 구현 — **v2.4.3 삭제(관찰·시험 전용)** |
+| `app/output/*` | `ProgramOut`, `PassthroughOut`, DeckLink 탐지 | 장치·SDI 어댑터 분리 | Phase 5 구현 — **v2.4.3 삭제(관찰·시험 전용)**. 포트 역할 상수·`normalize_port_role` (device_manager.py) 은 실경로라 유지 |
+| `app/preview/*` | `ProgramFeed`, `FeedBroker` | drop-oldest 큐 유지·SDI 경로 격리 | Phase 5 구현(Preview Engine) — **v2.4.3 삭제(관찰·시험 전용)** |
 | `app/recording/*` · `app/streaming/*` · `app/devices/*` · `app/monitoring/*` · `app/storage/*` · `app/api/*` | `Recorder`, `StreamManager`, `HyperDeck*`/`XdcamManager`, `log_event`, `load_settings`/`save_settings`, `Handler.do_GET/do_POST` | — | v2.4.2 #19 삭제(빈 스텁 12개 모듈 + 패키지 `__init__` 6개). 실제 구현은 `server.py`·`app2/` 에 있다 |
 
 > **중요 (v2.4.2 #19 기준)**: `app/playback`·`app/media`·`app/preview`·`app/output`·`app/core` 의 Broadcast OS 엔진은 `BroadcastApplication` 이 조립해 `GET /api/os/status` 스냅샷과 단위 시험에만 쓰는 **관찰·시험 전용(실송출 경로 아님)** 자산이다. 실제 송출·녹화·재생·업데이트 경로는 `server.py` 와 `app2/`(v2.4.2 #20 분리)가 담당하며, `app/` 중 실경로가 쓰는 것은 `app/core/hardware_lock.py`(실장비 잠금)·`app/output/device_manager.py` 의 포트 역할 상수·`app/bootstrap.py`(브리지) 뿐이다.
+>
+> **v2.4.3 정리**: 관찰·시험 전용이던 `app/media/*`·`app/preview/*`·`app/output/{sdi_controller,decklink_adapter,passthrough}.py`·`DeviceManager` 클래스·`app/core/scheduler.py`·`app/playback/transition.py` 를 삭제했다. 실경로가 쓰는 `app/core/hardware_lock.py`·Core 4모듈·`app/playback`(PlayoutEngine·Playlist·Cue·Timeline)·`app/output/device_manager.py` 상수부·`app/bootstrap.py`·`app/application.py` 최소 조립부만 남았고, `GET /api/os/status` 도 `locks`·`device_roles`·`playout` 등 최소 실상태만 돌려준다. `app/` 에서 약 5,240줄을 삭제했다.
 >
 > Phase 2 에서 새로 구현한 Core 4대 모듈은 기존 재생·녹화·송출 경로를 바꾸지 않는다. `server.py` 는 `app.bootstrap → app.application` 으로 인스턴스를 만들고 `GET /api/os/status` 를 노출한다.
 > Phase 3 에서는 `Handler._program_post_locked` 의 핵심 명령(`play`·`take`·`pause`·`stop`)을 `_program_command → PlayoutEngine.submit_command → StateManager.submit` 경로로 연결했다. 기존 `ProgramPlayer` 는 어댑터(`_ProgramPlayoutAdapter`)로 결과·상태를 그대로 보존하며, 상태가 맞지 않으면 기존 동작으로 폴백한다. 자세한 내용은 §7 참조.

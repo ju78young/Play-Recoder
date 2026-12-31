@@ -8,7 +8,7 @@
 <link rel="shortcut icon" href="/favicon.ico">
 <link rel="apple-touch-icon" href="/icon.png">
 <title>플레이리스트 플레이어 · VCR</title>
-<!-- v2.4.2: 표시 버전은 /api/update/status 의 current(서버 APP_VERSION)를 쓴다. 화면 규칙은 v2.4.0 그대로, v2.4.2 는 보안·안정성 일괄 수정(CSRF 세션 토큰 · 리먹스 원본 보존 · 송출/업로드 보호)과 server.py → app2/ 구조 분리. -->
+<!-- v2.4.3: 표시 버전은 /api/update/status 의 current(서버 APP_VERSION)를 쓴다. 화면 규칙은 v2.4.0 그대로, v2.4.3 은 PVW 경합 근본 수정·서버 단일 엔진·덱링크 출력 ON/OFF 게이트와 관찰 전용 app/ 정리. -->
 <style>
   * { box-sizing: border-box; }
   /* v1.8.4: 1600×900을 기준 화면으로 잡고 화면 크기에 맞춰 통째로 비율만 키우거나 줄인다.
@@ -4529,7 +4529,7 @@ function renderSwitcher(st){
     if (o.reconnecting) return label + " · 재연결 중…";
     if (o.hardware) return label + " · " + (o.device || "SDI 장치");
     if (o.mode === "file") return label + " · 파일 기록";
-    return label + " · 화면 미리보기 (SDI 장치 없음)";
+    return label + " · 미리보기";
   };
   if ($("pgmOut")) $("pgmOut").textContent = outText("3번", pgmOut, "3번 출력 (꺼짐)");
   if ($("pvwOut")) $("pvwOut").textContent = outText("4번", pvwOut, "4번 출력 (꺼짐)");
