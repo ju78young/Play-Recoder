@@ -310,6 +310,11 @@ def decklink_output_on():
 
     v2.4.3 단일 엔진: 재생 엔진(mode·current·PVW)은 절대 건드리지 않는다
     (스탠바이·재생은 Enter/Space·재생 버튼이 따로 한다). 실패하면 켠 출력을 되돌린다.
+
+    v2.4.4: OFF→ON 으로 켜는 순간 PGM 이 비어 있는 초기 대기 상태면 첫 번째
+    재생 가능한 항목을 PVW 에 스탠바이한다(기존 상태가 남아 current 가 있어도
+    '무조건 첫 항목'). PGM 이 이미 항목을 들고 있으면(재생·스탠바이·일시정지·홀드)
+    기존 '다음 항목' 규칙을 지킨다. 이미 ON 인 중복 호출은 예전 그대로 둔다.
     """
     def _run():
         was_running = S.PROGRAM_OUT.running
@@ -325,7 +330,15 @@ def decklink_output_on():
                     if pvw_ok else
                     " · PVW 출력은 시작하지 못했습니다: " + pvw_msg)
         S.PROGRAM.start_clock()
-        S.PROGRAM._cue_pvw_async(force=True)
+        # v2.4.4: OFF→ON 순간이면 먼저 '무조건 첫 항목' PVW 를 동기로 건다.
+        # (위 pgm/pvw_output_start 가 띄운 비동기 force 예약은 이 세대 올림에 무효화된다.)
+        first_cued = False
+        if not was_running:
+            cue_first = getattr(S.PROGRAM, "cue_first_pvw_if_idle", None)
+            if callable(cue_first):
+                first_cued = bool(cue_first())
+        if not first_cued:
+            S.PROGRAM._cue_pvw_async(force=True)
         if S.PROGRAM_OUT.status().get("hardware"):
             return True, "덱링크 출력 ON · SDI 송출 중"
         return True, "덱링크 출력 ON · SDI 장치 없이 화면 미리보기"

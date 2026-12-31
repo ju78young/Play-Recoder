@@ -397,6 +397,31 @@ class ProgramPlayer:
         t.start()
         return True, f"PVW {index + 1}번 {item['name']} 준비 중"
 
+    def cue_first_pvw_if_idle(self):
+        """v2.4.4: 덱링크 출력 OFF→ON 순간 — PGM 이 비어 있는 초기 대기 상태면
+        '무조건 첫 항목'을 PVW 에 스탠바이한다.
+
+        - 반환 True: 처리함(재생 가능한 첫 항목(빈 슬롯·제외 건너뜀)을 PVW 에 셈,
+          또는 세울 항목이 없어 대기 없음 유지).
+        - 반환 False: PGM 이 이미 항목을 들고 있음(재생 play·스탠바이 standby·
+          일시정지 pause·종료 홀드 end-hold). 이때는 기존 '다음 항목' 규칙을 지킨다.
+          재생 중인 PGM·PVW 세대는 건드리지 않는다.
+        """
+        with self.lock:
+            if not self.items:
+                return True
+            engaged = (self.mode != "stop" and 0 <= self.current < len(self.items)
+                       and self._playable(self.current))
+            if engaged:
+                return False
+            first = self.first_playable()
+            if first is None:
+                # 빈 슬롯·제외뿐이라 세울 항목이 없다 — 오류 없이 대기 없음
+                self._clear_pvw_locked()
+                return True
+        self.cue_pvw(first)
+        return True
+
     def _clear_pvw_locked(self):
         self.pvw_token += 1
         self._pvw_epoch += 1
