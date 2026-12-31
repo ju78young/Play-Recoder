@@ -2274,7 +2274,7 @@ def test_v192_thumbnail_codec_inline_not_overlay():
     assert '<img alt="" loading="lazy" decoding="async"></div>' in tpl
     assert "'<span class=\"dims\">'+it.width+\"×\"+it.height+'</span>'" in tpl
     assert "'<span class=\"sep\">·</span>'" in tpl
-    assert "'<span class=\"codecmeta\">' + codecText + '</span>'" in tpl
+    assert "'<span class=\"codecmeta\">' + escHtml(codecText) + '</span>'" in tpl   # v2.4.2 이스케이프
     assert "thumbcodec" not in tpl
 
 

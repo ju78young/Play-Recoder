@@ -54,7 +54,7 @@ def test_quit_and_update_buttons_not_duplicated():
 def test_quit_endpoint_shuts_down_process():
     src = (BASE / "server.py").read_text(encoding="utf-8")
     i = src.index('elif u.path == "/api/quit":')
-    seg = src[i:i + 600]
+    seg = src[i:i + 1600]          # v2.4.2: 녹화·저장 확인 문구가 늘어 범위 확대
     assert "schedule_server_shutdown()" in seg
 
 

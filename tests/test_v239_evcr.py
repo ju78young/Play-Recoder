@@ -299,7 +299,8 @@ def test_playlist_api_roundtrip_keeps_empty_slots_and_evcr(clip_env, monkeypatch
     def post(path, body):
         req = urllib.request.Request(f"http://127.0.0.1:{port}{path}",
                                      data=json.dumps(body).encode("utf-8"),
-                                     headers={"Content-Type": "application/json"})
+                                     headers={"Content-Type": "application/json",
+                                              "X-Session-Token": server.SESSION_TOKEN})
         return json.loads(urllib.request.urlopen(req, timeout=10).read())
 
     try:
@@ -352,7 +353,8 @@ def test_evcr_endpoints_import_and_fetch(clip_env, monkeypatch):
     def post(path, body):
         req = urllib.request.Request(f"http://127.0.0.1:{port}{path}",
                                      data=json.dumps(body).encode("utf-8"),
-                                     headers={"Content-Type": "application/json"})
+                                     headers={"Content-Type": "application/json",
+                                              "X-Session-Token": server.SESSION_TOKEN})
         return json.loads(urllib.request.urlopen(req, timeout=10).read())
 
     try:

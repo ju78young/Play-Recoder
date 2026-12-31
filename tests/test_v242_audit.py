@@ -163,6 +163,9 @@ def test_v242_upload_rejects_non_video_extensions(client):
 
 def test_v242_settings_rejects_ffmpeg_path_inside_uploads(client, monkeypatch):
     """업로드 폴더 안을 ffmpeg 경로로 지정하면 거부한다 (원격 코드 실행 차단)."""
+    # 실제 ffmpeg 전역을 건드리지 않게 (다른 시험이 영향받지 않도록)
+    monkeypatch.setattr(server, "refresh_ffmpeg",
+                        lambda: (server.FFMPEG, server.FFPROBE))
     uploaded = server.UPLOAD_DIR / "ffmpeg.exe"
     server.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     uploaded.write_bytes(b"MZ")
