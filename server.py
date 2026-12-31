@@ -1652,6 +1652,36 @@ def pump_fmp4(stdout, on_init, on_box, on_ready=None):
             buf = bytearray()
 
 
+def _remux_duration_ok(work, tmp):
+    """리먹스 결과(tmp MP4)의 길이가 원본(work MKV)과 맞는지 ffprobe 로 확인한다.
+
+    반환: (ok, 사유). 길이를 읽지 못하거나 너무 짧으면 실패 — 잘린 MP4 로
+    원본 MKV 를 대신하지 않게 한다.
+    """
+    try:
+        if not Path(tmp).exists() or Path(tmp).stat().st_size <= 0:
+            return False, "리먹스 결과 파일이 비어 있습니다"
+    except OSError as e:
+        return False, f"리먹스 결과를 확인할 수 없습니다: {e}"
+    src = probe(str(work)) or {}
+    dst = probe(str(tmp)) or {}
+    try:
+        src_d = float(src.get("duration") or 0)
+        dst_d = float(dst.get("duration") or 0)
+    except (TypeError, ValueError):
+        return False, "길이를 읽지 못했습니다"
+    if src_d <= 0:
+        return False, "원본 길이를 읽지 못해 확인할 수 없습니다"
+    if dst_d <= 0:
+        return False, "리먹스 결과의 길이를 읽지 못했습니다"
+    # 컨테이너 경계에서 1~2프레임 차이는 날 수 있어, 1초 또는 2% 중 큰 값까지 허용
+    tol = max(1.0, src_d * 0.02)
+    if abs(src_d - dst_d) > tol:
+        return False, (f"길이가 맞지 않습니다 (원본 {src_d:.1f}초 → "
+                            f"리먹스 {dst_d:.1f}초)")
+    return True, ""
+
+
 class Recorder:
     """채널 하나를 녹화한다. 2채널 동시 녹화는 Recorder 두 개로 한다.
 
@@ -2229,13 +2259,29 @@ class Recorder:
                        "-i", work, "-c", "copy", "-movflags", "+faststart",
                        "-f", "mp4", str(tmp)]
                 remux_err = ""
+                remux_ok = False
                 try:
                     r = _run_hidden(cmd, capture_output=True, text=True,
                                        timeout=3600)
                     remux_err = (r.stderr or "").strip()
+                    if r.returncode == 0:
+                        remux_ok = True
+                    else:
+                        remux_err = (remux_err.splitlines()[-1]
+                                     if remux_err else "") \
+                            or f"ffmpeg 종료 코드 {r.returncode}"
+                except subprocess.TimeoutExpired:
+                    remux_err = "MP4 마무리 시간 초과(3600초)"
                 except Exception as e:
                     remux_err = str(e)
-                if tmp.exists() and tmp.stat().st_size > 0:
+                # 종료 코드 0 이어도 길이를 확인한다: 디스크 부족·중단으로
+                # 잘린 MP4 를 성공으로 보고 원본 MKV 를 지우면 녹화가 사라진다.
+                if remux_ok:
+                    len_ok, len_err = _remux_duration_ok(work, tmp)
+                    if not len_ok:
+                        remux_ok = False
+                        remux_err = len_err
+                if remux_ok and tmp.exists() and tmp.stat().st_size > 0:
                     try:
                         os.replace(tmp, dest_p)
                         ok = True
@@ -2248,14 +2294,22 @@ class Recorder:
                     except OSError as e:
                         message = f"파일을 옮기지 못했습니다: {e}"
                 else:
-                    # 리먹스가 실패해도 MKV는 조각 단위라 그대로 재생된다
+                    # 리먹스가 실패해도 MKV는 조각 단위라 그대로 재생된다.
+                    # 잘린 .remux.mp4 는 지우고 원본 MKV 를 그대로 보존한다.
+                    try:
+                        if tmp.exists():
+                            tmp.unlink()
+                    except OSError:
+                        pass
+                    reason = (mask_secrets(remux_err.splitlines()[-1])
+                              if remux_err else "알 수 없는 오류")
                     with self.lock:
                         self.outfile = work
                     ok = True
                     message = ("MP4로 마무리하지 못해 MKV 파일로 남겼습니다(재생 가능): "
-                               f"{work} · 사유: "
-                               + (mask_secrets(remux_err.splitlines()[-1])
-                                  if remux_err else "알 수 없는 오류"))
+                               f"{work} · 사유: " + reason)
+                    self._set_alert(f"채널 {self.channel} MP4 마무리 실패 — "
+                                    f"원본 MKV 를 보존했습니다: {reason}")
             elif dest and Path(dest).exists():
                 ok = Path(dest).stat().st_size > 0
                 message = (("녹화 파일이 비어 있습니다: " + dest) if not ok

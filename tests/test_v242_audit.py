@@ -194,3 +194,100 @@ def test_v242_frontend_sends_session_header_and_sets_cookie():
     assert '"/api/streamdeck/poll"' in src
     assert 'elif u.path == "/oauth/callback":' in src
     assert "class ClipsHandler" in src
+
+
+# --------------------------------------------------------------------------
+# 2) _finalize — MP4 리잭스 실패 시 원본 .part.mkv 보존
+# --------------------------------------------------------------------------
+import subprocess
+import types
+
+
+def _make_mkv(path, seconds=2.0):
+    cmd = [server.FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
+           "-f", "lavfi", "-i", f"testsrc2=size=160x120:rate=25",
+           "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+           "-t", str(seconds), "-c:v", "libx264", "-preset", "ultrafast",
+           "-pix_fmt", "yuv420p", "-c:a", "aac", "-f", "matroska",
+           str(path)]
+    subprocess.run(cmd, check=True, timeout=60)
+    return path
+
+
+def _new_recorder(tmp_path):
+    rec = server.Recorder(7)
+    work = tmp_path / "clip_CH7.part.mkv"
+    dest = tmp_path / "clip_CH7.mp4"
+    rec.workfile = str(work)
+    rec.outfile = str(dest)
+    rec.state = "saving"
+    rec.proc = None
+    return rec, work, dest
+
+
+def test_v242_finalize_keeps_mkv_when_remux_exit_code_fails(tmp_path, monkeypatch):
+    """리잭스 ffmpeg 이 0 이 아닌 코드로 끝나면 잘린 mp4 로 바꾸지 않는다."""
+    rec, work, dest = _new_recorder(tmp_path)
+    _make_mkv(work, 2.0)
+    seen = []
+
+    def fake_run(cmd, **kw):
+        seen.append(cmd)
+        if "-c" in cmd and "copy" in cmd:      # 리잭스 명령만 이 시험에서 실패시킨다
+            out = Path(cmd[-1])
+            out.write_bytes(b"partial")         # 0 보다 큰 잘린 결과가 남았다고 가정
+            return types.SimpleNamespace(returncode=1, stderr="disk full",
+                                         stdout="")
+        return real_run(cmd, **kw)
+
+    real_run = server._run_hidden
+    monkeypatch.setattr(server, "_run_hidden", fake_run)
+    ok, msg = rec._finalize(forced=False)
+    assert seen, "리잭스 명령을 부르지 않았다"
+    assert work.exists(), ".part.mkv 가 지워졌다"
+    assert work.stat().st_size > 0
+    assert not dest.exists(), "실패한 리잭스를 MP4 로 옮겼다"
+    assert not (tmp_path / "clip_CH7.remux.mp4").exists()
+    assert rec.outfile == str(work)
+    assert rec.state == "idle"
+    assert ok is True and "MKV" in msg and "disk full" in msg, msg
+    assert rec.status()["alert"].get("text"), "실패를 알리지 않았다"
+    assert "MKV" in rec.status()["alert"]["text"]
+
+
+def test_v242_finalize_keeps_mkv_when_remux_is_truncated(tmp_path, monkeypatch):
+    """종료 코드 0 이여도 ffprobe 길이가 원본과 다르면(잘린 mp4) 교체하지 않는다."""
+    rec, work, dest = _new_recorder(tmp_path)
+    _make_mkv(work, 2.5)
+    short = tmp_path / "short.mp4"
+    subprocess.run([server.FFMPEG, "-hide_banner", "-loglevel", "error",
+                    "-y", "-i", str(work), "-t", "0.4", "-c", "copy",
+                    "-movflags", "+faststart", "-f", "mp4", str(short)],
+                   check=True, timeout=60)
+    real_run = server._run_hidden
+
+    def fake_run(cmd, **kw):
+        if "-c" in cmd and "copy" in cmd:
+            Path(cmd[-1]).write_bytes(short.read_bytes())
+            return types.SimpleNamespace(returncode=0, stderr="", stdout="")
+        return real_run(cmd, **kw)
+
+    monkeypatch.setattr(server, "_run_hidden", fake_run)
+    ok, msg = rec._finalize(forced=False)
+    assert work.exists(), ".part.mkv 가 지워졌다"
+    assert not dest.exists()
+    assert not (tmp_path / "clip_CH7.remux.mp4").exists()
+    assert rec.outfile == str(work)
+    assert "길이" in msg and "MKV" in msg, msg
+    assert rec.status()["alert"].get("text")
+
+
+def test_v242_finalize_replaces_mkv_when_remux_is_valid(tmp_path):
+    """정상 리잭스(종료 코드 0 · 길이 일치)은 MP4 로 교체하고 MKV 를 정리한다."""
+    rec, work, dest = _new_recorder(tmp_path)
+    _make_mkv(work, 1.5)
+    ok, msg = rec._finalize(forced=False)
+    assert ok and dest.exists() and not work.exists(), (ok, msg)
+    info = server.probe(str(dest))
+    assert info and info["duration"] > 1.0
+    assert rec.state == "idle" and not rec.status()["alert"]
