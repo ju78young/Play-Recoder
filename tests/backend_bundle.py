@@ -25,6 +25,15 @@ def backend_files(base):
     return files
 
 
+def routes_source(base):
+    """HTTP 라우트 모듈(app2/routes/*.py)만 이어 붙인 글."""
+    base = Path(base)
+    rdir = base / "app2" / "routes"
+    if not rdir.is_dir():
+        return ""
+    return "\n".join(p.read_text(encoding="utf-8") for p in sorted(rdir.glob("*.py")))
+
+
 def backend_source(base):
     base = Path(base)
     parts = [(base / "server.py").read_text(encoding="utf-8")]

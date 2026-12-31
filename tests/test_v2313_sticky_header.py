@@ -52,8 +52,9 @@ def test_quit_and_update_buttons_not_duplicated():
 
 
 def test_quit_endpoint_shuts_down_process():
-    src = (BASE / "server.py").read_text(encoding="utf-8")
-    i = src.index('elif u.path == "/api/quit":')
+    # v2.4.2 #20: 종료 라우트는 app2/routes/update.py 로 옮겼다.
+    src = (BASE / "app2" / "routes" / "update.py").read_text(encoding="utf-8")
+    i = src.index('u.path == "/api/quit":')
     seg = src[i:i + 1600]          # v2.4.2: 녹화·저장 확인 문구가 늘어 범위 확대
     assert "schedule_server_shutdown()" in seg
 

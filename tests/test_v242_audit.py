@@ -197,7 +197,9 @@ def test_v242_frontend_sends_session_header_and_sets_cookie():
     assert "SESSION_GET_PATHS" in src
     # Stream Deck 버튼(자체 key)과 OAuth 콜백·E-VCR 읽기 포트는 세션 검사 대상에서 빠진다
     assert '"/api/streamdeck/poll"' in src
-    assert 'elif u.path == "/oauth/callback":' in src
+    # v2.4.2 #20: 라우트는 app2/routes/ 로 나뉘었다 (OAuth 콜백은 stream)
+    assert 'u.path == "/oauth/callback":' in (
+        Path(server.BASE) / "app2" / "routes" / "stream.py").read_text(encoding="utf-8")
     assert "class ClipsHandler" in src
 
 

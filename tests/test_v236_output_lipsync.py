@@ -12,6 +12,7 @@ import server
 
 
 from frontend_bundle import frontend_source
+from backend_bundle import backend_source
 def test_clear_queues_empties_both():
     out = server.ProgramOut(server.ProgramBus(), "PGM", "port_pgm_out")
     for i in range(4):
@@ -59,5 +60,6 @@ def test_quit_endpoint_and_button_exist():
     html = open(f"{server.BASE}/static/index.html", encoding="utf-8").read()
     assert 'id="btnQuit"' in html
     assert "/api/quit" in html
-    server_src = open(f"{server.BASE}/server.py", encoding="utf-8").read()
+    # v2.4.2 #20: 종료 라우트는 app2/routes/update.py 로 옮겼다.
+    server_src = backend_source(server.BASE)
     assert '"/api/quit"' in server_src

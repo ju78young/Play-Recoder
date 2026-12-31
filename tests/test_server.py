@@ -12,7 +12,7 @@ import urllib.request
 from pathlib import Path
 
 from frontend_bundle import frontend_source
-from backend_bundle import backend_source, backend_files, module_source
+from backend_bundle import backend_source, backend_files, module_source, routes_source
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import server  # noqa: E402
 
@@ -721,8 +721,8 @@ def test_app_icon_files_and_screen_display():
     assert 'class="appicon" src="/icon.png"' in html
     assert 'rel="icon" type="image/png" href="/icon.png"' in html
     assert 'rel="shortcut icon" href="/favicon.ico"' in html
-    # 서버가 아이콘 경로를 내보낸다
-    src = (root / "server.py").read_text(encoding="utf-8")
+    # 서버가 아이콘 경로를 내보낸다 (v2.4.2 #20: 정적 라우트는 app2/routes/static.py)
+    src = backend_source(root)
     assert '"/icon.png", "/favicon.ico"' in src
     # 빌드 명령에 exe 아이콘 지정
     readme = (root / "README.md").read_text(encoding="utf-8")
@@ -1499,12 +1499,13 @@ def test_v190_record_status_reports_state_saving_and_hyperdeck():
     for key in ("saving", "state_label", "alert", "disk_warning", "exit_code"):
         assert key in st, key
     assert st["state_label"] == "녹화 대기"
-    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
-    status_block = src[src.index('elif u.path == "/api/record/status":'):
-                       src.index('elif u.path == "/api/logs":')]
+    # v2.4.2 #20: 라우트는 app2/routes/ 로 나뉘었다 (record 상태·로그 라우트)
+    src = module_source(server.BASE, "app2/routes/record.py")
+    status_block = src[src.index('u.path == "/api/record/status":'):
+                       src.index('u.path == "/api/output/status":')]
     assert '"saving"' in status_block and '"alerts"' in status_block
     assert '"hyperdecks"' in status_block
-    assert src.count('elif u.path == "/api/logs":') == 1
+    assert routes_source(server.BASE).count('u.path == "/api/logs":') == 1
     html = _index_html()
     assert 'id="alertBar"' in html and 'id="alertMsg"' in html
     assert "function beep(times)" in html
@@ -1832,9 +1833,9 @@ def test_v190_monitor_out_switches_source_without_restart():
 
 def test_v190_program_api_and_ui_wiring():
     """브라우저는 /api/program/* 로 조작하고, 미리보기는 방송 화면을 받는다."""
-    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    src = backend_source(server.BASE)   # v2.4.2 #20: 라우트는 app2/routes/
     for path in ('"/api/program/status"', '"/api/program/preview"',
-                 'self._program_post(u.path)'):
+                 'handler._program_post(u.path)'):
         assert path in src, path
     for action in ("load", "play", "pause", "stop", "standby", "next", "prev",
                    "seek", "trim", "loop", "output", "monitor", "goto",
@@ -1929,8 +1930,9 @@ def test_v190_device_check_reports_everything():
     assert {"port_pgm_out", "port_pvw_out", "port_monitor_out",
             "port_record_in", "port_record_in2"} <= set(d["ports"])
     assert d["gpu"].get("auto")
-    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
-    assert 'elif u.path == "/api/devices/check":' in src
+    # v2.4.2 #20: 라우트는 app2/routes/ (misc) 로 나뉘었다
+    src = backend_source(server.BASE)
+    assert 'u.path == "/api/devices/check"' in src
     assert "def device_report(forces=False)" not in src
 
 
@@ -3305,11 +3307,11 @@ def test_v200_status_reports_switcher_and_outputs():
         assert key in st, key
     assert st["tally"] is False        # 탈리 신호는 받지 않는다
     assert set(st["outputs"]) == {"pgm", "pvw"}
-    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    src = backend_source(server.BASE)   # v2.4.2 #20: 라우트는 app2/routes/
     for action in ('action == "take"', 'action == "pvw"', 'action == "skip"',
                    'action == "seekrel"', 'action == "length"'):
         assert action in src, action
-    assert 'elif u.path == "/api/program/still":' in src
+    assert 'u.path == "/api/program/still"' in src
 
 
 
@@ -3724,7 +3726,7 @@ def test_v202_ui_pgm_preview_visible_and_self_healing():
     assert "function checkProgPreview()" in html
     assert "function openProgPreview()" in html
     assert "progPreviewTimer = setInterval(checkProgPreview, 1500)" in html
-    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    src = backend_source(server.BASE)   # v2.4.2 #20: 라우트는 app2/routes/
     assert 'u.path == "/api/program/preview/info"' in src
     assert "def _program_preview_info" in src
     # 빈 200(검은 화면으로 굳는 응답) 대신 이유를 알린다
@@ -4131,7 +4133,7 @@ def test_v213_hyperdeck_only_playlist():
                   "하이퍼덱 1 플레이리스트", "tabHyper1", "tabHyper2", "selectHyperDeck",
                   "hdthumb", "hdClipCard", "hdQueueCard"):
         assert token in html, token
-    src = pathlib.Path(server.__file__).read_text(encoding="utf-8")
+    src = backend_source(pathlib.Path(server.__file__).parent)   # v2.4.2 #20: 라우트는 app2/routes/
     assert '"/api/hyperdeck/play-clip"' in src and "def play_clip" in src
     # 가짜 덱으로 goto+play 전송 확인
     import socket, threading
@@ -4683,7 +4685,7 @@ def test_v214_xdcam_tab_fetch_and_backup():
                   "/api/xdcam/backup", "/api/xdcam/upload",
                   "pdw-hd1500", "pdw-f1600"):
         assert token in html, token
-    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    src = backend_source(server.BASE)   # v2.4.2 #20: 라우트는 app2/routes/
     assert '"/api/xdcam/files"' in src and "class XdcamManager" in src
     assert server.DEFAULT_SETTINGS["xdcam_user"] == "admin"
     # 비밀번호를 비우면 모델명이 기본값
@@ -5043,7 +5045,7 @@ def test_v221_second_launch_opens_no_new_tab_when_window_open():
         raise OSError("no server")
     assert server.ui_window_already_open(
         "http://127.0.0.1:8090/", fetcher=boom) is None
-    src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+    src = backend_source(server.BASE)   # v2.4.2 #20: 라우트는 app2/routes/
     assert "화면 창이 이미 열려 있어 새 창을 열지 않습니다" in src
     assert '"/api/ui/claim"' in src and '"/api/ui/status"' in src
 
@@ -6049,9 +6051,9 @@ def test_v227_update_guard_blocks_new_broadcast_while_updating():
             server.UPDATER.state = st
             reason = server.update_guard_reason()
             assert "업데이트" in reason, reason
-        src = (Path(server.BASE) / "server.py").read_text(encoding="utf-8")
+        src = backend_source(server.BASE)   # v2.4.2 #20: 녹화·송출·출력 라우트는 app2/routes/
         # 녹화·송출·출력·프로그램 조작 시작 경로에 가드가 걸려 있다
-        assert src.count("blocked = update_guard_reason()") >= 4
+        assert src.count("blocked = S.update_guard_reason()") >= 4
         assert "with _UPDATE_WORK_LOCK:" in src
     finally:
         server.UPDATER.state = old
