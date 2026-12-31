@@ -1652,6 +1652,21 @@ def pump_fmp4(stdout, on_init, on_box, on_ready=None):
             buf = bytearray()
 
 
+def _unique_recording_outfile(folder_p, base, ext):
+    """녹화 파일 이름이 겹치지 않게 <base>, <base>_1, <base>_2 … 를 고른다.
+
+    최종 파일(.mp4/.mxf)과 MKV 작업 파일(.part.mkv) 둘 다 검사한다.
+    (예전에는 base.part.mkv 만 검사해서, 끝내기 번호(_1 등)의 .part.mkv 가
+    남아 있으면 같은 이름을 반복해 고르며 무한 링을 돌았다.)
+    """
+    outfile = folder_p / (base + ext)
+    n = 1
+    while outfile.exists() or outfile.with_suffix(".part.mkv").exists():
+        outfile = folder_p / f"{base}_{n}{ext}"
+        n += 1
+    return outfile
+
+
 def _remux_duration_ok(work, tmp):
     """리먹스 결과(tmp MP4)의 길이가 원본(work MKV)과 맞는지 ffprobe 로 확인한다.
 
@@ -1982,11 +1997,7 @@ class Recorder:
         base = re.sub(r'[\\/:*?"<>|]', "_", (name or "").strip()) or f"REC_{stamp}"
         base = f"{base}_CH{self.channel}"  # 파일 이름에 채널 구분
         ext = ".mxf" if codec == "xdcam" else ".mp4"
-        outfile = folder_p / (base + ext)
-        n = 1
-        while outfile.exists() or (folder_p / (base + ".part.mkv")).exists():
-            outfile = folder_p / f"{base}_{n}{ext}"
-            n += 1
+        outfile = _unique_recording_outfile(folder_p, base, ext)
         # H.264/H.265는 MKV에 먼저 쓰고, 정지할 때 MP4로 리먹스한다
         workfile = "" if codec == "xdcam" else str(outfile.with_suffix(".part.mkv"))
 

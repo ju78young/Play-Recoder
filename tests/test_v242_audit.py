@@ -291,3 +291,54 @@ def test_v242_finalize_replaces_mkv_when_remux_is_valid(tmp_path):
     info = server.probe(str(dest))
     assert info and info["duration"] > 1.0
     assert rec.state == "idle" and not rec.status()["alert"]
+
+
+# --------------------------------------------------------------------------
+# 3) 녹화 시작 파일 이름 중복 — 번호 붙은 .part.mkv 까지 검사 (무한 루프 방지)
+# --------------------------------------------------------------------------
+def test_v242_unique_outfile_checks_numbered_part_mkv(tmp_path):
+    folder = tmp_path / "rec"
+    folder.mkdir()
+    # 기본 이름의 작업 파일이 남아 있으면 _1 로
+    (folder / "X_CH1.part.mkv").write_bytes(b"x")
+    got = server._unique_recording_outfile(folder, "X_CH1", ".mp4")
+    assert got.name == "X_CH1_1.mp4"
+    # 번호 붙은 후보의 .part.mkv 가 남아 있으면 예전에는 base 만 검사해 무한 링을 돌았다
+    (folder / "X_CH1_1.part.mkv").write_bytes(b"x")
+    got = server._unique_recording_outfile(folder, "X_CH1", ".mp4")
+    assert got.name == "X_CH1_2.mp4"
+    (folder / "X_CH1_2.mp4").write_bytes(b"x")
+    (folder / "X_CH1_2.part.mkv").write_bytes(b"x")
+    got = server._unique_recording_outfile(folder, "X_CH1", ".mp4")
+    assert got.name == "X_CH1_3.mp4"
+
+
+def test_v242_recorder_start_with_stale_part_mkv_finishes_and_numbers():
+    """번 호 붙은 .part.mkv 가 남아 있어도 녹화 시작이 끊기지 않고 _1 이름을 고른다."""
+    import shutil
+    import tempfile
+    import time
+    r = server.Recorder(1)
+    folder = Path(tempfile.mkdtemp(prefix="prtest_v242_", dir=str(server.BASE)))
+    (folder / "loop_CH1.part.mkv").write_bytes(b"stale")
+    result = {}
+
+    def go():
+        result["r"] = r.start("__test__", "h264", str(folder), "loop", gpu="cpu")
+
+    th = threading.Thread(target=go, daemon=True)
+    th.start()
+    th.join(25)
+    try:
+        assert not th.is_alive(), "녹화 시작이 끝나지 않았다 (이름 고르기 무한 루프)"
+        ok, msg = result["r"]
+        assert ok, msg
+        assert r.outfile.endswith("loop_CH1_1.mp4"), r.outfile
+        time.sleep(1.0)
+        ok2, msg2, outfile = r.stop()
+        assert ok2, msg2
+        assert Path(outfile).exists()
+    finally:
+        if r.status()["recording"]:
+            r.stop()
+        shutil.rmtree(folder, ignore_errors=True)
